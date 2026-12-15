@@ -1,6 +1,6 @@
 # T0-R1 复测入口
 
-在 Windows 11 x64、PowerShell 7 和 Git for Windows 2.56.0 上运行。仅用维护者提供的解压副本。工作目录为本文件所在目录。主程序和网络测试分别使用两个 go.mod，不建跨模块工作区。先运行文件校验。仅准备依赖时联网。使用短路径和全新临时输出目录。不要从测试终端输入任何密码或个人数据。
+在 Windows 11 x64、PowerShell 7 和 Git for Windows 2.56.0 上运行。仅用维护者提供的解压副本。工作目录为本文件所在目录。逐条检查原生命令退出码，非零立即停止并保留失败日志。对 measure.ps1 还需核对每个子进程的 exit 行。隔离 Agent 若超时，先核对本次专用 socket 与子进程归属再清理，勿触碰已有 Agent。主程序和网络测试分别使用两个 go.mod，不建跨模块工作区。先运行文件校验。仅准备依赖时联网。使用短路径和全新临时输出目录。不要从测试终端输入任何密码或个人数据。
 
 ## 来源
 
@@ -14,6 +14,7 @@
 
 ```powershell
 $ErrorActionPreference='Stop'
+if($PSVersionTable.PSVersion -ge [version]'7.3'){$PSNativeCommandUseErrorActionPreference=$true}
 $src=$PWD.Path
 Get-Content SHA256SUMS | ForEach-Object {
   $h,$p=$_ -split '  ',2
