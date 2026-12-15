@@ -1,0 +1,4 @@
+assets/* -text
+*.go text eol=lf
+*.ps1 text eol=lf
+*.log text eol=lf

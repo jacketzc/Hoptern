@@ -1,0 +1,6 @@
+284a87db1dcf8dfaa09f71e0 2026-12-15T15:33:04.2993258+08:00 exit=-1 session has no primary repository; use repo add PATH and specify --repo ID_OR_PATH
+f25ac6ab684f3672fb4f663a 2026-12-15T15:40:37.8815161+08:00 exit=-1 session has no primary repository; use repo add PATH and specify --repo ID_OR_PATH
+65d0943a2f334b574e8ac554 2026-12-15T15:46:53.6307186+08:00 exit=-1 session has no primary repository; use repo add PATH and specify --repo ID_OR_PATH
+d0a5716e2693794a5289d377 2026-12-15T15:39:30.6549536+08:00 exit=0
+1791b5a405d8430a4be4bbaf 2026-12-15T15:53:26.5114367+08:00 exit=-1 session has no primary repository; use repo add PATH and specify --repo ID_OR_PATH
+fcce7d13553d3bdd0a4e32fa 2026-12-15T15:56:36.790686+08:00 exit=1 stopped=True exit status 1

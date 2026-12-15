@@ -1,0 +1,13 @@
+16:35:27.905571 mode=check os=windows arch=amd64
+16:35:27.922066 server resize=115x37
+16:35:27.923578 SSH echo ctrl-c PTY resize and UTF8 markers verified
+16:35:27.923578 alternate screen roundtrip verified
+16:35:27.924082 OSC52 read returned empty
+16:35:27.940595 20 concurrent channels, 19 peer closes, survivor echoed
+16:35:27.981230 cycles=20 heapAlloc=917920 goroutines=20
+16:35:28.020368 cycles=40 heapAlloc=920072 goroutines=20
+16:35:28.060600 cycles=60 heapAlloc=924712 goroutines=20
+16:35:28.101695 cycles=80 heapAlloc=916536 goroutines=20
+16:35:28.142362 cycles=100 heapAlloc=903624 goroutines=20
+16:35:28.142866 server drained
+exit=0

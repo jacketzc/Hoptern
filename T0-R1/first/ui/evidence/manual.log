@@ -1,0 +1,8 @@
+15:43:44.840237 mode=manual os=windows arch=amd64
+15:43:44.871277 tray=true err=<nil>
+15:43:44.892808 FRAME scale=2.00
+15:43:44.900815 rows=100000 filtered=10000 generate_sort_filter=8.0071ms
+15:43:44.912805 server resize=128x36
+15:43:52.529547 server resize=128x36
+15:44:07.151417 server resize=40x10
+15:44:08.493782 server resize=75x19

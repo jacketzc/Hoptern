@@ -1,0 +1,5 @@
+2026/12/15 16:46:48 server resize=76x20
+2026/12/15 16:46:48 exact empty reply BEL=true
+2026/12/15 16:46:50 OSC52 deny empty read response=true clipboard sequence unchanged=true
+2026/12/15 16:46:50 server drained
+exit=0

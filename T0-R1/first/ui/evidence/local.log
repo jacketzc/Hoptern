@@ -1,0 +1,11 @@
+vet=0
+=== RUN   TestSessionItem
+    local_windows_test.go:62: session-only random item round trip
+    local_windows_test.go:52: deleted; absence confirmed
+--- PASS: TestSessionItem (0.00s)
+=== RUN   TestEnumeration
+    local_windows_test.go:79: os.ReadDir local empty files=2048 sorted duration=3.4986ms
+--- PASS: TestEnumeration (0.39s)
+PASS
+ok  	hoptern.local/t0	0.478s
+exit=0
