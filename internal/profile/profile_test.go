@@ -1,0 +1,60 @@
+package profile
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestQuick(t *testing.T) {
+	for addr, host := range map[string]string{"me@host:22": "host", "me@[::1]:22": "::1", "ssh://me@[::1]": "::1", "::1": "::1", "host": "host"} {
+		p, e := Parse(addr)
+		if e != nil || p.Host != host || p.Port != 22 {
+			t.Fatal(addr, p, e)
+		}
+	}
+	for _, s := range []string{"u:pass@host", "a@b@h", "u@host:0", "u@[::1]:65536", "u@", "ssh://x:y@host", "host/path", "*:22", "u@h:abc"} {
+		if _, e := Parse(s); e == nil {
+			t.Error("invalid address accepted")
+		}
+	}
+}
+func TestRestart(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hoptern")
+	d, f, e := Load(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e = Load(dir); e == nil {
+		t.Fatal("missing lock")
+	}
+	p, _ := Parse("me@[::1]:2022")
+	p.KeyPath = "/example/id"
+	p.Group = "lab"
+	if e = p.Prepare(); e != nil {
+		t.Fatal(e)
+	}
+	d = d.With(p, false)
+	p.Name = "edited"
+	d = d.With(p, false)
+	if e = d.Save(dir); e != nil {
+		t.Fatal(e)
+	}
+	f.Close()
+	got, f, e := Load(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	if !reflect.DeepEqual(d, got) || len(got.Profiles) != 1 || len(got.With(p, true).Profiles) != 0 {
+		t.Fatal(got)
+	}
+	path := filepath.Join(dir, "profiles.json")
+	b, _ := os.ReadFile(path)
+	info, _ := os.Stat(path)
+	if strings.ContainsAny(string(b), "\x00") || strings.Contains(strings.ToLower(string(b)), "pass") || info.Mode().Perm() != 0600 {
+		t.Fatal("unsafe file")
+	}
+}

@@ -1,0 +1,154 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/remote"
+)
+
+type app struct {
+	dir                                      string
+	data                                     profile.Data
+	saves                                    chan profile.Data
+	jobs                                     sync.WaitGroup
+	ssh                                      *remote.Manager
+	c                                        *ui.Context
+	w                                        *mygo.Window
+	closing                                  bool
+	tabs                                     []*tab
+	current                                  *ui.Signal[*tab]
+	revision, treeRev                        *ui.Signal[int]
+	theme                                    *ui.Signal[*ui.Theme]
+	language, selected, query, quick, notice *ui.Signal[string]
+	sidebar, modal                           *ui.Signal[bool]
+	dialogs                                  []*dialog
+	folds                                    map[string]bool
+}
+
+func loadLibrary() error {
+	exe, e := os.Executable()
+	if e != nil {
+		return e
+	}
+	path := filepath.Join(filepath.Dir(exe), "libghostty-vt.so")
+	b, e := os.ReadFile(path)
+	if e != nil {
+		return e
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(b)) != "9dcd8af0de67778a561f436cb673a9fb1738be8fa00849dad49606baed1e57d7" {
+		return fmt.Errorf("invalid libghostty-vt.so")
+	}
+	if e = os.Setenv("MYGO_GHOSTTY_VT", path); e != nil {
+		return e
+	}
+	return terminal.Load()
+}
+func main() {
+	if e := run(); e != nil {
+		fmt.Fprintln(os.Stderr, "Hoptern:", e)
+		os.Exit(1)
+	}
+}
+func run() error {
+	if e := loadLibrary(); e != nil {
+		return e
+	}
+	base, e := os.UserConfigDir()
+	if e != nil {
+		return e
+	}
+	dir := filepath.Join(base, "hoptern")
+	data, lock, e := profile.Load(dir)
+	if e != nil {
+		return fmt.Errorf("cannot open profiles (already running or invalid configuration): %w", e)
+	}
+	defer lock.Close()
+	if data.Settings.Language == "" {
+		data.Settings.Language = "en"
+		if strings.HasPrefix(os.Getenv("LANG"), "zh") {
+			data.Settings.Language = "zh"
+		}
+	}
+	a := &app{dir: dir, data: data, ssh: remote.New(dir), saves: make(chan profile.Data, 1), folds: map[string]bool{}}
+	mygo.App.WhenReady(func() {
+		a.w = mygo.NewWindow(mygo.WindowOptions{Title: "Hoptern", Width: 1280, Height: 800, MinWidth: 800, MinHeight: 520, Content: ui.View(a.mount)})
+		a.w.OnClose(func(e *mygo.CloseEvent) {
+			if a.closing {
+				return
+			}
+			e.PreventDefault()
+			if a.modal.Peek() {
+				a.modal.Set(false)
+				return
+			}
+			if len(a.tabs) == 0 {
+				a.quit()
+				return
+			}
+			a.ask(a.tr("断开所有会话并退出？", "Disconnect all sessions and quit?"), a.tr("退出", "Quit"), a.quit, nil)
+		})
+		a.w.OnClosed(func() { mygo.App.Quit() })
+	})
+	e = mygo.App.Run()
+	a.shutdown()
+	a.jobs.Wait()
+	return e
+}
+func (a *app) shutdown() {
+	if a.closing {
+		return
+	}
+	a.closing = true
+	for _, t := range a.tabs {
+		a.dispose(t)
+	}
+	close(a.saves)
+	a.jobs.Go(a.ssh.Close)
+}
+func (a *app) quit() {
+	a.shutdown()
+	go func() { a.jobs.Wait(); a.c.Post(func() { a.w.Destroy() }) }()
+}
+func (a *app) post(fn func()) {
+	a.c.Post(func() {
+		if !a.closing {
+			fn()
+		}
+	})
+}
+func (a *app) writer() {
+	for d := range a.saves {
+		if err := d.Save(a.dir); err != nil {
+			a.post(func() { a.notice.Set(a.tr("写入失败，改动尚未保存", "Write failed, changes unsaved")) })
+		}
+	}
+}
+
+// One pending snapshot is enough. Published profile slices are immutable.
+func (a *app) save() {
+	if a.closing {
+		return
+	}
+	select {
+	case <-a.saves:
+	default:
+	}
+	a.saves <- a.data
+	bump(a.treeRev)
+}
+func bump(v *ui.Signal[int]) { v.Set(v.Peek() + 1) }
+func (a *app) tr(zh, en string) string {
+	if a.language.Peek() == "zh" {
+		return zh
+	}
+	return en
+}

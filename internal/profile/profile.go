@@ -1,0 +1,169 @@
+package profile
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"golang.org/x/sys/unix"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+type Profile struct {
+	ID, Name, Group, Host, User, KeyPath string
+	Port                                 int
+}
+type Settings struct {
+	Language, Theme string
+	Zoom, Points    int
+}
+type Data struct {
+	Version  int
+	Profiles []Profile
+	Settings Settings
+}
+
+var Invalid = errors.New("invalid SSH address or profile")
+
+func Parse(addr string) (Profile, error) {
+	p := Profile{Port: 22}
+	addr = strings.TrimPrefix(strings.TrimSpace(addr), "ssh://")
+	if u, h, ok := strings.Cut(addr, "@"); ok {
+		if u == "" || strings.ContainsAny(u, ":/%") {
+			return Profile{}, Invalid
+		}
+		p.User = u
+		addr = h
+	}
+	host := addr
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+		host = addr[1 : len(addr)-1]
+	} else if strings.Contains(addr, ":") && net.ParseIP(addr) == nil {
+		h, port, e := net.SplitHostPort(addr)
+		if e != nil {
+			return Profile{}, Invalid
+		}
+		n, e := strconv.Atoi(port)
+		if e != nil {
+			return Profile{}, Invalid
+		}
+		host = h
+		p.Port = n
+	}
+	if strings.HasPrefix(addr, "[") && net.ParseIP(host) == nil {
+		return Profile{}, Invalid
+	}
+	p.Host = host
+	if !p.validAddress() {
+		return Profile{}, Invalid
+	}
+	return p, nil
+}
+func (p Profile) validAddress() bool {
+	return p.Host != "" && p.Port > 0 && p.Port <= 65535 &&
+		!strings.ContainsAny(p.Host+p.User, "@/\\?#[]%,*!|") && !strings.Contains(p.User, ":") &&
+		!strings.ContainsFunc(p.Host+p.User, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) &&
+		(!strings.Contains(p.Host, ":") || net.ParseIP(p.Host) != nil)
+}
+func (p *Profile) Prepare() error {
+	p.Host = strings.TrimSpace(p.Host)
+	p.User = strings.TrimSpace(p.User)
+	if strings.HasPrefix(p.Host, "[") && strings.HasSuffix(p.Host, "]") && net.ParseIP(p.Host[1:len(p.Host)-1]) != nil {
+		p.Host = p.Host[1 : len(p.Host)-1]
+	}
+	if !p.validAddress() || p.User == "" || (p.KeyPath != "" && !filepath.IsAbs(p.KeyPath)) {
+		return Invalid
+	}
+	if p.Name = strings.TrimSpace(p.Name); p.Name == "" {
+		p.Name = p.User + "@" + p.Host
+	}
+	if p.ID == "" {
+		p.ID = rand.Text()
+	}
+	return nil
+}
+func (d Data) With(p Profile, remove bool) Data {
+	list := make([]Profile, 0, len(d.Profiles)+1)
+	for _, old := range d.Profiles {
+		if old.ID == p.ID {
+			if !remove {
+				list = append(list, p)
+			}
+			remove = true
+		} else {
+			list = append(list, old)
+		}
+	}
+	if !remove {
+		list = append(list, p)
+	}
+	d.Profiles = list
+	return d
+}
+
+// Keep an exclusive lock for the application lifetime to prevent lost updates.
+func Load(dir string) (Data, *os.File, error) {
+	d := Data{Version: 1, Settings: Settings{Zoom: 100, Points: 12}}
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return d, nil, e
+	}
+	if e := os.Chmod(dir, 0700); e != nil {
+		return d, nil, e
+	}
+	f, e := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return d, nil, e
+	}
+	if e = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); e != nil {
+		f.Close()
+		return d, nil, e
+	}
+	b, e := os.ReadFile(filepath.Join(dir, "profiles.json"))
+	if errors.Is(e, os.ErrNotExist) {
+		return d, f, nil
+	}
+	if e == nil {
+		var saved Data
+		e = json.Unmarshal(b, &saved)
+		if e == nil {
+			seen := map[string]bool{}
+			if saved.Version != 1 || saved.Settings.Zoom < 75 || saved.Settings.Zoom > 200 || saved.Settings.Points < 8 || saved.Settings.Points > 32 {
+				e = Invalid
+			}
+			for _, p := range saved.Profiles {
+				if p.ID == "" || seen[p.ID] || p.Prepare() != nil {
+					e = Invalid
+					break
+				}
+				seen[p.ID] = true
+			}
+			if e == nil {
+				return saved, f, nil
+			}
+		}
+	}
+	f.Close()
+	return d, nil, e
+}
+func (d Data) Save(dir string) error {
+	f, e := os.CreateTemp(dir, ".profiles-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	e = json.NewEncoder(f).Encode(d)
+	if e == nil {
+		e = f.Sync()
+	}
+	if err := f.Close(); e == nil {
+		e = err
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, "profiles.json"))
+}

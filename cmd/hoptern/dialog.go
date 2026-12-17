@@ -1,0 +1,221 @@
+package main
+
+import (
+	"context"
+	"strconv"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/profile"
+)
+
+type dialog struct {
+	ctx    context.Context
+	build  func()
+	cancel func()
+}
+
+func (a *app) show(d *dialog) {
+	a.dialogs = append(a.dialogs, d)
+	if len(a.dialogs) == 1 {
+		a.modal.Set(true)
+	}
+}
+func (a *app) finish() {
+	a.dialogs[0].cancel = nil
+	a.modal.Set(false)
+}
+func (a *app) dialogHost() {
+	ui.Dialog(a.modal, func(panel ui.Element) {
+		d := a.dialogs[0]
+		panel.Style(s.Width(490), s.MaxWidth(s.Percent(96)), s.MaxHeight(s.Percent(95)), s.Padding(16), s.Gap(10), s.Radius(8)).Children(d.build)
+	})
+	ui.Effect(func() {
+		if a.modal.Get() || len(a.dialogs) == 0 {
+			return
+		}
+		d := a.dialogs[0]
+		a.dialogs[0] = nil
+		a.dialogs = a.dialogs[1:]
+		if d.cancel != nil {
+			d.cancel()
+		}
+		for len(a.dialogs) > 0 {
+			next := a.dialogs[0]
+			if next.ctx == nil || next.ctx.Err() == nil {
+				a.post(func() { a.modal.Set(true) })
+				break
+			}
+			a.dialogs = a.dialogs[1:]
+		}
+	})
+}
+func (a *app) actions(fn func()) {
+	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+		ui.Button(a.tr("取消", "Cancel")).OnClick(func() { a.modal.Set(false) })
+		fn()
+	})
+}
+func (a *app) ask(message, verb string, yes, no func()) *dialog {
+	d := &dialog{cancel: no, build: func() {
+		ui.Text(message).Style(s.FontSize(14), s.Overflow(s.Scroll), s.Shrink(1))
+		a.actions(func() { ui.PrimaryButton(verb).OnClick(func() { a.finish(); yes() }) })
+	}}
+	a.show(d)
+	return d
+}
+func (a *app) authLabel(key bool) string {
+	if key {
+		return a.tr("私钥口令（可空）", "Key passphrase (optional)")
+	}
+	return a.tr("密码", "Password")
+}
+func (a *app) authenticate(p profile.Profile, old *tab) {
+	secret := ui.NewSignal("")
+	a.show(&dialog{cancel: func() { secret.Set("") }, build: func() {
+		submit := func() { v := secret.Peek(); secret.Set(""); a.finish(); a.connect(p, v, old) }
+		ui.Text(p.User + "@" + p.Host + " · " + strconv.Itoa(p.Port)).Style(s.FontWeight(s.Bold))
+		ui.Text(a.authLabel(p.KeyPath != ""))
+		ui.TextInput(secret).Password(true).OnSubmit(submit).Style(s.Width(s.Fill)).Focus()
+		a.actions(func() { ui.PrimaryButton(a.tr("连接", "Connect")).OnClick(submit) })
+	}})
+}
+func field(label string, value *ui.Signal[string]) *ui.TextInputElement {
+	var input *ui.TextInputElement
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Text(label).Style(s.Width(106))
+		input = ui.TextInput(value)
+		input.Style(s.Grow(1), s.Height(32))
+	})
+	return input
+}
+func (a *app) editor(p profile.Profile) {
+	if p.Port == 0 {
+		p.Port = 22
+	}
+	name, group, host, port, user, path, secret := ui.NewSignal(p.Name), ui.NewSignal(p.Group), ui.NewSignal(p.Host), ui.NewSignal(strconv.Itoa(p.Port)), ui.NewSignal(p.User), ui.NewSignal(p.KeyPath), ui.NewSignal("")
+	key := ui.NewSignal(p.KeyPath != "")
+	problem := ui.NewSignal("")
+	a.show(&dialog{cancel: func() { secret.Set("") }, build: func() {
+		submit := func(save, connect bool) {
+			q := profile.Profile{ID: p.ID, Name: name.Peek(), Group: strings.Trim(group.Peek(), " /"), User: user.Peek(), Host: host.Peek()}
+			q.Port, _ = strconv.Atoi(port.Peek())
+			if key.Peek() {
+				q.KeyPath = strings.TrimSpace(path.Peek())
+			}
+			if q.Prepare() != nil || key.Peek() && q.KeyPath == "" {
+				problem.Set(a.tr("请检查主机、端口、用户和密钥绝对路径", "Check host, port, user and absolute key path"))
+				return
+			}
+			v := secret.Peek()
+			secret.Set("")
+			a.finish()
+			if save {
+				a.data = a.data.With(q, false)
+				a.selected.Set(q.ID)
+				a.save()
+			}
+			if connect {
+				a.connect(q, v, nil)
+			}
+		}
+		ui.Text(a.tr("SSH 连接", "SSH connection")).Style(s.FontSize(16), s.FontWeight(s.Bold))
+		ui.Column().Style(s.Gap(8), s.Overflow(s.Scroll), s.Shrink(1), s.Width(s.Fill)).Children(func() {
+			field(a.tr("名称", "Name"), name)
+			field(a.tr("分组", "Group"), group).Placeholder(a.tr("例如 工作/开发", "Work/Dev"))
+			h := field(a.tr("主机", "Host"), host)
+			field(a.tr("端口", "Port"), port)
+			u := field(a.tr("用户", "User"), user)
+			ui.Switch(key, a.tr("使用私钥", "Use private key"))
+			ui.Show(key, func() { field(a.tr("私钥路径", "Key path"), path) })
+			ui.DynamicOn(key.Get, func(useKey bool) {
+				input := field(a.authLabel(useKey), secret).Password(true).OnSubmit(func() { submit(true, true) })
+				if host.Peek() != "" && user.Peek() != "" {
+					input.Focus()
+				}
+			})
+			if host.Peek() == "" {
+				h.Focus()
+			} else if user.Peek() == "" {
+				u.Focus()
+			}
+			ui.Text(a.tr("密码和口令仅用于本次认证", "Secrets are used for this sign-in only.")).Style(s.FontSize(12))
+			ui.Text(problem).Style(s.TextColor(danger))
+		})
+		a.actions(func() {
+			ui.Button(a.tr("保存", "Save")).OnClick(func() { submit(true, false) })
+			if p.ID == "" && p.Host != "" {
+				ui.Button(a.tr("仅连接", "Once")).OnClick(func() { submit(false, true) })
+			}
+			ui.PrimaryButton(a.tr("保存并连接", "Save & connect")).OnClick(func() { submit(true, true) })
+		})
+	}})
+}
+func (a *app) settings() {
+	pref := a.data.Settings
+	lang := ui.NewSignal(map[bool]string{true: "中文", false: "English"}[pref.Language == "zh"])
+	themes := []string{a.tr("系统", "System"), a.tr("浅色", "Light"), a.tr("深色", "Dark")}
+	theme := ui.NewSignal(themes[map[string]int{"light": 1, "dark": 2}[pref.Theme]])
+	zoom := ui.NewSignal(strconv.Itoa(pref.Zoom))
+	points := ui.NewSignal(strconv.Itoa(pref.Points))
+	a.show(&dialog{build: func() {
+		ui.Text(a.tr("设置", "Settings")).Style(s.FontWeight(s.Bold))
+		ui.Column().Style(s.Gap(8), s.Overflow(s.Scroll), s.Shrink(1)).Children(func() {
+			for _, item := range []struct {
+				label   string
+				v       *ui.Signal[string]
+				options []string
+			}{
+				{"语言 · Language", lang, []string{"中文", "English"}},
+				{a.tr("界面主题", "Theme"), theme, themes},
+				{a.tr("界面缩放 %", "UI zoom %"), zoom, []string{"75", "90", "100", "110", "125", "150", "175", "200"}},
+				{a.tr("终端字号 pt", "Terminal pt"), points, fontSizes()},
+			} {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() { ui.Text(item.label).Style(s.Width(140)); ui.Select(item.v, item.options).Style(s.Width(160)) })
+			}
+		})
+		a.actions(func() {
+			ui.PrimaryButton(a.tr("应用", "Apply")).OnClick(func() {
+				a.finish()
+				pref.Language = map[string]string{"中文": "zh", "English": "en"}[lang.Peek()]
+				pref.Theme = map[string]string{themes[0]: "system", themes[1]: "light", themes[2]: "dark"}[theme.Peek()]
+				pref.Zoom, _ = strconv.Atoi(zoom.Peek())
+				pref.Points, _ = strconv.Atoi(points.Peek())
+				for _, t := range a.tabs {
+					if pref.Points != a.data.Settings.Points {
+						t.points = pref.Points
+					}
+				}
+				a.data.Settings = pref
+				a.preferences()
+				a.save()
+			})
+		})
+	}})
+}
+func fontSizes() []string {
+	var v []string
+	for i := 8; i <= 32; i++ {
+		v = append(v, strconv.Itoa(i))
+	}
+	return v
+}
+func (a *app) preferences() {
+	p := a.data.Settings
+	a.language.Set(p.Language)
+	switch p.Theme {
+	case "light":
+		a.theme.Set(ui.LightTheme())
+	case "dark":
+		a.theme.Set(ui.DarkTheme())
+	default:
+		a.theme.Set(nil)
+	}
+	a.c.SetZoom(float32(p.Zoom) / 100)
+	for _, t := range a.tabs {
+		if t.term != nil {
+			t.term.SetFont(a.font(t.points))
+		}
+	}
+}

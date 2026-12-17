@@ -1,0 +1,282 @@
+package main
+
+import (
+	"fmt"
+	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/assets"
+	"github.com/jacketzc/Hoptern/internal/profile"
+	"slices"
+	"strings"
+)
+
+func pair(light, dark string) s.Color { return s.LightDark(s.Hex(light), s.Hex(dark)) }
+
+var (
+	bg       = pair("#FAFBFC", "#181B20")
+	side     = pair("#F4F5F7", "#20242B")
+	bar      = pair("#E9ECF0", "#282D35")
+	border   = pair("#D5DAE2", "#363C46")
+	fg       = pair("#344153", "#D7DCE4")
+	muted    = pair("#667281", "#909BA9")
+	selected = pair("#DCE7F5", "#344257")
+	accent   = pair("#3C6AA6", "#85A9DA")
+	danger   = pair("#B84444", "#E18585")
+	success  = pair("#31845C", "#76BC98")
+	icons    = map[string]*ui.SVG{}
+)
+
+func icon(name string, n int) ui.Element {
+	if icons[name] == nil {
+		file := "icons/" + name + ".svg"
+		if name == "hoptern" {
+			file = "brand/hoptern.svg"
+		}
+		b, _ := assets.Files.ReadFile(file)
+		icons[name] = ui.MustParseSVG(b)
+	}
+	if name == "hoptern" {
+		return ui.Image(icons[name]).Style(s.Width(n), s.Height(n), s.NoShrink(true))
+	}
+	return ui.Icon(icons[name]).Style(s.Width(n), s.Height(n), s.NoShrink(true))
+}
+func tool(name, label string, n int, click func()) {
+	ui.Box().Style(s.Width(n+12), s.Height(n+12), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Tooltip(label).OnClick(click).Children(func() { icon(name, n) })
+}
+func (a *app) mount() {
+	a.c = ui.Current()
+	a.sidebar = ui.NewSignal(true)
+	a.modal = ui.NewSignal(false)
+	a.theme = ui.NewSignal[*ui.Theme](nil)
+	a.current = ui.NewSignal[*tab](nil)
+	a.language = ui.NewSignal("")
+	a.selected = ui.NewSignal("")
+	a.query = ui.NewSignal("")
+	a.quick = ui.NewSignal("")
+	a.notice = ui.NewSignal("")
+	a.revision = ui.NewSignal(0)
+	a.treeRev = ui.NewSignal(0)
+	a.jobs.Go(a.writer)
+	a.preferences()
+	width := ui.NewSignal(float32(248))
+	ui.Themed(a.theme).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(bg), s.FontSize(13), s.TextColor(fg)).Children(func() {
+		ui.DynamicOn(a.language.Get, func(string) {
+			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Width(44), s.Height(s.Fill), s.Background(bar), s.PaddingY(8), s.Gap(12), s.Align(s.Center)).Children(func() {
+					icon("hoptern", 28).Tooltip("Hoptern")
+					tool("server", a.tr("连接", "Connections"), 20, func() { a.sidebar.Set(!a.sidebar.Peek()) })
+					ui.Box().Style(s.Grow(1))
+					tool("settings", a.tr("设置", "Settings"), 20, a.settings)
+				})
+				ui.Show(a.sidebar, func() {
+					ui.Split(width, a.tree, a.workspace).Limits(ui.SplitLimits{FirstMin: 190, SecondMin: 130}).Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill))
+				}, a.workspace)
+			})
+			a.status()
+		})
+		a.dialogHost()
+	})
+}
+func (a *app) quickConnect() {
+	p, e := profile.Parse(a.quick.Peek())
+	a.quick.Set("")
+	if e != nil {
+		a.notice.Set(a.tr("地址格式错误", "Invalid SSH address"))
+		return
+	}
+	a.notice.Set("")
+	a.editor(p)
+}
+func (a *app) tree() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(side), s.Gap(8), s.PaddingX(8)).Children(func() {
+		ui.Row().Style(s.Height(36), s.Align(s.Center)).Children(func() {
+			ui.Text(a.tr("连接", "Connections")).Style(s.FontWeight(s.Bold), s.Grow(1))
+			tool("plus", a.tr("新建连接", "New connection"), 16, func() { a.editor(profile.Profile{}) })
+			ui.Dynamic(func() {
+				a.treeRev.Get()
+				id := a.selected.Get()
+				for _, p := range a.data.Profiles {
+					if p.ID == id {
+						tool("pencil", a.tr("编辑", "Edit"), 16, func() { a.editor(p) })
+						tool("trash-2", a.tr("删除", "Delete"), 16, func() { a.remove(p) })
+					}
+				}
+			})
+		})
+		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+			ui.TextInput(a.quick).Placeholder("user@host:port").OnSubmit(a.quickConnect).Style(s.Grow(1), s.MinWidth(0))
+			tool("terminal", a.tr("快速连接", "Quick connect"), 16, a.quickConnect)
+		})
+		ui.TextInput(a.query).Placeholder(a.tr("查找连接", "Find connections")).Search().Style(s.Width(s.Fill))
+		ui.Column().Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).Children(func() {
+			ui.Dynamic(func() {
+				a.treeRev.Get()
+				q := strings.ToLower(a.query.Get())
+				list := slices.Clone(a.data.Profiles)
+				slices.SortStableFunc(list, func(p, r profile.Profile) int { return strings.Compare(p.Group, r.Group) })
+				shown := map[string]bool{}
+				for _, p := range list {
+					if !strings.Contains(strings.ToLower(p.Name+" "+p.Host+" "+p.User+" "+p.Group), q) {
+						continue
+					}
+					depth := 0
+					hidden := false
+					prefix := ""
+					for _, part := range strings.Split(p.Group, "/") {
+						if part == "" {
+							continue
+						}
+						prefix += "/" + part
+						path := prefix
+						folded := a.folds[path] && q == ""
+						if !shown[path] {
+							shown[path] = true
+							ui.Row().Style(s.Align(s.Center), s.Height(28), s.Gap(5), s.PaddingLeft(4+depth*12), s.Hover(s.Background(bar))).OnClick(func() { a.folds[path] = !folded; bump(a.treeRev) }).Children(func() {
+								if folded {
+									icon("chevron-right", 16)
+								} else {
+									icon("chevron-down", 16)
+								}
+								icon("folder", 16)
+								ui.Text(part)
+							})
+						}
+						if folded {
+							hidden = true
+							break
+						}
+						depth++
+					}
+					if !hidden {
+						a.node(p, depth)
+					}
+				}
+			})
+		})
+	})
+}
+func (a *app) remove(p profile.Profile) {
+	a.ask(a.tr("删除连接档案？", "Delete saved profile?")+"\n"+p.Name, a.tr("删除", "Delete"), func() {
+		a.data = a.data.With(p, true)
+		a.selected.Set("")
+		a.save()
+	}, nil)
+}
+func (a *app) node(p profile.Profile, depth int) {
+	open := func() { a.open(p, nil) }
+	ui.Row().Style(s.Height(28), s.Width(s.Fill), s.PaddingLeft(6+12*depth), s.Align(s.Center), s.Gap(6), s.Radius(4), s.Background(func() s.Color {
+		if a.selected.Get() == p.ID {
+			return selected
+		}
+		return side
+	}), s.Hover(s.Background(bar))).Tooltip(p.User + "@" + p.Host).OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress {
+			a.selected.Set(p.ID)
+			if ev.Button == 0 && ev.Clicks == 2 {
+				open()
+			}
+		}
+	}).ContextMenu(func(m *ui.Menu) {
+		m.Item(a.tr("新终端", "New terminal")).OnClick(open)
+		m.Item(a.tr("编辑", "Edit")).OnClick(func() { a.editor(p) })
+		m.Item(a.tr("断开主机", "Disconnect host")).OnClick(func() { a.disconnect(p.ID) })
+		m.Item(a.tr("删除", "Delete")).OnClick(func() { a.remove(p) })
+	}).Children(func() {
+		icon("server", 16)
+		ui.Text(p.Name).Style(s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.Ellipsis("…"))
+		ui.Show(func() bool {
+			a.revision.Get()
+			a.treeRev.Get()
+			for _, t := range a.tabs {
+				if t.p.ID == p.ID && t.term != nil && !t.failed.Get() {
+					return true
+				}
+			}
+			return false
+		}, func() { ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(success)) })
+	})
+}
+func (a *app) workspace() {
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(bg)).Children(func() {
+		ui.Row().Style(s.Height(34), s.Align(s.Center), s.Background(bar), s.Width(s.Fill)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.ScrollX), s.Height(s.Fill)).Children(func() {
+				ui.Dynamic(func() {
+					a.revision.Get()
+					for _, t := range a.tabs {
+						ui.Row().Style(s.PaddingLeft(10), s.Gap(6), s.Height(34), s.Align(s.Center), s.Background(func() s.Color {
+							if a.current.Get() == t {
+								return bg
+							}
+							return bar
+						}), s.Hover(s.Background(selected))).Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Height(34)).OnClick(func() { a.current.Set(t) }).Children(func() {
+								icon("terminal", 16)
+								ui.Text(t.p.Name).Style(s.MaxWidth(180), s.NoWrap(true), s.Ellipsis("…"))
+							})
+							tool("x", a.tr("关闭标签", "Close tab"), 16, func() { a.closeTab(t) })
+						})
+					}
+				})
+			})
+			ui.Dynamic(func() {
+				if t := a.current.Get(); t != nil {
+					if t.failed.Get() {
+						tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.open(t.p, t) })
+					}
+					tool("copy", a.tr("复制为新会话", "Duplicate session"), 16, func() { a.open(t.p, nil) })
+					tool("square", a.tr("断开主机", "Disconnect host"), 16, func() { a.disconnect(t.p.ID) })
+				}
+			})
+			tool("plus", a.tr("新建连接", "New connection"), 16, func() { a.editor(profile.Profile{}) })
+		})
+		ui.Dynamic(func() {
+			a.revision.Get()
+			t := a.current.Get()
+			if t == nil {
+				a.welcome()
+				return
+			}
+			if t.term != nil {
+				terminal.View(t.term).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Focus()
+			} else {
+				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(20)).Children(func() {
+					ui.Text(t.state)
+					ui.Show(t.failed, func() { ui.Button(a.tr("重连", "Reconnect")).OnClick(func() { a.open(t.p, t) }) })
+				})
+			}
+		})
+	})
+}
+func (a *app) welcome() {
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
+		icon("hoptern", 64)
+		ui.Text("Hoptern").Style(s.FontWeight(s.Bold), s.FontSize(26))
+		ui.Text("Lightweight SSH Workspace").Style(s.TextColor(muted))
+		ui.Row().Style(s.Width(380), s.MaxWidth(s.Percent(94)), s.Gap(8)).Children(func() {
+			ui.TextInput(a.quick).Placeholder("user@host:port").OnSubmit(a.quickConnect).Style(s.Grow(1), s.MinWidth(0)).Focus()
+			ui.PrimaryButton(a.tr("快速连接", "Quick connect")).OnClick(a.quickConnect)
+		})
+		ui.Button(a.tr("新建连接", "New connection")).OnClick(func() { a.editor(profile.Profile{}) })
+	})
+}
+func (a *app) status() {
+	ui.Row().Style(s.Height(24), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.PaddingX(10), s.Gap(10), s.FontSize(12), s.Background(bar)).Children(func() {
+		ui.Text(func() string {
+			t := a.current.Get()
+			if t == nil {
+				return "Hoptern   ·   v0.1.0 M1"
+			}
+			return fmt.Sprintf("%s   %s@%s:%d", t.state.Get(), t.p.User, t.p.Host, t.p.Port)
+		}).Style(s.Grow(1), s.NoWrap(true), s.Ellipsis("…"))
+		ui.Text(a.notice).Style(s.TextColor(danger))
+		ui.Text(func() string {
+			a.treeRev.Get()
+			t := a.current.Get()
+			if t == nil {
+				return fmt.Sprintf("UI  %d%%", a.data.Settings.Zoom)
+			}
+			return fmt.Sprintf("UTF-8    %s    %d pt", t.size.Get(), t.points)
+		})
+	})
+}
