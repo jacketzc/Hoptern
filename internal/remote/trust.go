@@ -22,6 +22,9 @@ var (
 func hostVerifier(ctx context.Context, dir string, confirm func(context.Context, string, string) bool) ssh.HostKeyCallback {
 	var pinned string
 	return func(addr string, remote net.Addr, key ssh.PublicKey) error {
+		if _, cert := key.(*ssh.Certificate); cert {
+			return errUntrusted
+		}
 		fp := ssh.FingerprintSHA256(key)
 		// Rekey is independent of the opening tab's lifetime.
 		if pinned != "" {

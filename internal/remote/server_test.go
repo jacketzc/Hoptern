@@ -30,6 +30,8 @@ type peer struct {
 	active      atomic.Int32
 	terminals   chan size
 	resizes     chan size
+	holdOpen    atomic.Bool
+	pending     chan ssh.NewChannel
 	holdPTY     atomic.Bool
 	exit        chan struct{}
 }
@@ -77,7 +79,11 @@ func (p *peer) rotate(t *testing.T) {
 func newPeer(t *testing.T) *peer {
 	t.Helper()
 	key, _ := identity(t)
-	p := &peer{identity: key, password: rand.Text(), terminals: make(chan size, 32), resizes: make(chan size, 32), exit: make(chan struct{})}
+	p := &peer{
+		identity: key, password: rand.Text(), exit: make(chan struct{}),
+		terminals: make(chan size, 32), resizes: make(chan size, 32),
+		pending: make(chan ssh.NewChannel, maxPendingSetups+1),
+	}
 	p.rotate(t)
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -106,6 +112,10 @@ func newPeer(t *testing.T) *peer {
 				for ch := range chans {
 					if ch.ChannelType() != "session" {
 						ch.Reject(ssh.UnknownChannelType, "session only")
+						continue
+					}
+					if p.holdOpen.Load() {
+						p.pending <- ch
 						continue
 					}
 					stream, reqs, err := ch.Accept()

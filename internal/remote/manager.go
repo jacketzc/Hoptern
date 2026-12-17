@@ -11,6 +11,10 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+const maxPendingSetups = 8
+
+var errSetupBusy = errors.New("too many pending SSH sessions on this connection")
+
 type Target struct {
 	ID, Host, User, KeyPath string
 	Port                    int
@@ -24,13 +28,14 @@ type Manager struct {
 }
 
 // A transport is one generation of a profile and its connection settings.
-// Manager.mu protects the map, client and reference counts, never SSH I/O.
+// Manager.mu protects the map, client and counts, never SSH I/O.
 type transport struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	dialing chan struct{}
 	client  *ssh.Client
 	refs    int // includes pending opens
+	pending int // setup workers, including any still blocked after cancellation
 }
 
 func New(dir string) *Manager {
@@ -118,6 +123,11 @@ func (m *Manager) Open(ctx context.Context, t Target, secret string, confirm fun
 		p = &transport{ctx: lifetime, cancel: cancel, dialing: make(chan struct{}, 1)}
 		m.transports[t] = p
 	}
+	if p.pending >= maxPendingSetups {
+		m.mu.Unlock()
+		return nil, errSetupBusy
+	}
+	p.pending++
 	p.refs++
 	m.mu.Unlock()
 
@@ -129,14 +139,19 @@ func (m *Manager) Open(ctx context.Context, t Target, secret string, confirm fun
 		m.release(t, p, false)
 	}}
 
-	// SSH channel setup has no context API. Let cancellation return immediately
-	// and close any late channel without disrupting other tabs.
+	// NewSession cannot be interrupted before the server answers without
+	// dropping sibling channels. Only the worker can free its setup slot.
+	// A canceled caller still releases its reference so the last tab can
+	// close the transport and unblock all remaining workers.
 	result := make(chan error, 1)
 	go func() {
 		client, err := m.connect(ctx, t, p, secret, confirm)
 		if err == nil {
 			err = s.start(client, cols, rows)
 		}
+		m.mu.Lock()
+		p.pending--
+		m.mu.Unlock()
 		result <- err
 	}()
 	var err error

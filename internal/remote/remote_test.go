@@ -174,6 +174,58 @@ func TestExplicitKey(t *testing.T) {
 	}
 }
 
+func TestRawHostKeyNegotiationAndReconnect(t *testing.T) {
+	p := newPeer(t)
+	dir := t.TempDir()
+	m := manager(t, dir)
+	_, ca := identity(t)
+	cert := &ssh.Certificate{
+		Key: p.signer.PublicKey(), CertType: ssh.HostCert,
+		ValidPrincipals: []string{p.target.Host}, ValidBefore: ssh.CertTimeInfinity,
+	}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	certSigner, err := ssh.NewCertSigner(cert, p.signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With only a certificate, negotiation must stop before trust or auth.
+	onlyCert := &ssh.ServerConfig{PasswordCallback: p.host.Load().PasswordCallback}
+	onlyCert.AddHostKey(certSigner)
+	p.host.Store(onlyCert)
+	var prompts atomic.Int32
+	confirm := func(_ context.Context, _, fingerprint string) bool {
+		prompts.Add(1)
+		return fingerprint == ssh.FingerprintSHA256(p.signer.PublicKey())
+	}
+	if _, err := m.Open(t.Context(), p.target, p.password, confirm, 80, 24); !errors.Is(err, errNegotiation) {
+		t.Fatalf("expected no common host key algorithm, got %v", err)
+	}
+	if prompts.Load() != 0 || p.passwords.Load() != 0 {
+		t.Fatal("certificate-only host reached trust or authentication")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "known_hosts")); !os.IsNotExist(err) {
+		t.Fatal("certificate-only host created trust file")
+	}
+
+	both := &ssh.ServerConfig{PasswordCallback: onlyCert.PasswordCallback}
+	both.AddHostKey(certSigner)
+	both.AddHostKey(p.signer)
+	p.host.Store(both)
+	for range 2 {
+		s, err := m.Open(t.Context(), p.target, p.password, confirm, 80, 24)
+		if err != nil {
+			t.Fatal(err)
+		}
+		echo(t, s, "raw key")
+		s.Close()
+	}
+	if prompts.Load() != 1 || p.passwords.Load() != 2 {
+		t.Fatal("raw host key was not reused on reconnect")
+	}
+}
+
 func TestSharedShellsAndResize(t *testing.T) {
 	p := newPeer(t)
 	m := manager(t, t.TempDir())
@@ -252,6 +304,62 @@ func TestDisconnectAndGenerations(t *testing.T) {
 		t.Fatal("reopened manager", err)
 	}
 	eventually(t, func() bool { return p.active.Load() == 0 })
+}
+
+func TestCancelBeforeChannelAcceptance(t *testing.T) {
+	p := newPeer(t)
+	m := manager(t, t.TempDir())
+	sibling := open(t, t.Context(), m, p.target, p.password)
+	m.mu.Lock()
+	generation := m.transports[p.target]
+	m.mu.Unlock()
+	pending := func() int {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return generation.pending
+	}
+	p.holdOpen.Store(true)
+	var late ssh.NewChannel
+	for range maxPendingSetups {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, err := m.Open(ctx, p.target, "", nil, 80, 24)
+			done <- err
+		}()
+		late = receive(t, p.pending)
+		cancel()
+		if err := receive(t, done); !errors.Is(err, context.Canceled) {
+			t.Fatal("cancel before acceptance", err)
+		}
+	}
+	// Canceled callers have returned, but their SSH requests are still pending.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := m.Open(ctx, p.target, "", nil, 80, 24); !errors.Is(err, errSetupBusy) {
+		t.Fatal("unbounded channel setup", err)
+	}
+	echo(t, sibling, "unaffected")
+
+	// A late acceptance must be closed without starting a PTY and free a slot.
+	stream, reqs, err := late.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if req := receive(t, reqs); req != nil {
+		t.Fatal("canceled session issued", req.Type)
+	}
+	p.holdOpen.Store(false)
+	eventually(t, func() bool { return pending() == maxPendingSetups-1 })
+	next := open(t, t.Context(), m, p.target, "")
+	next.Close()
+	if p.connections.Load() != 1 {
+		t.Fatal("live transport replaced")
+	}
+	echo(t, sibling, "still usable")
+	sibling.Close()
+	eventually(t, func() bool { return p.active.Load() == 0 && pending() == 0 })
 }
 
 func TestPendingPTYCancellation(t *testing.T) {

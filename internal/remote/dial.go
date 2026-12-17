@@ -14,6 +14,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+var errNegotiation = errors.New("SSH algorithm negotiation failed")
+
 func validSize(cols, rows int) bool {
 	return cols > 0 && rows > 0 && cols <= 65535 && rows <= 65535
 }
@@ -65,6 +67,21 @@ func auth(path, secret string) (ssh.AuthMethod, error) {
 }
 
 func dial(ctx context.Context, dir string, t Target, secret string, confirm func(context.Context, string, string) bool) (*ssh.Client, error) {
+	// The private known_hosts file pins raw keys and has no CA trust model.
+	// Keep the library's secure preference order. An empty list would enable
+	// its defaults, including certificates, so fail closed in that case.
+	algs := ssh.SupportedAlgorithms()
+	rawKeys := []string{
+		ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512,
+		ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
+		ssh.KeyAlgoED25519,
+	}
+	algs.HostKeys = slices.DeleteFunc(algs.HostKeys, func(name string) bool {
+		return !slices.Contains(rawKeys, name)
+	})
+	if len(algs.HostKeys) == 0 {
+		return nil, errors.New("no supported raw SSH host key algorithms")
+	}
 	method, err := auth(t.KeyPath, secret)
 	if err != nil {
 		return nil, err
@@ -76,7 +93,6 @@ func dial(ctx context.Context, dir string, t Target, secret string, confirm func
 		return nil, errors.New("cannot connect to SSH server")
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	algs := ssh.SupportedAlgorithms()
 	cfg := &ssh.ClientConfig{
 		Config:            ssh.Config{KeyExchanges: algs.KeyExchanges, Ciphers: algs.Ciphers, MACs: algs.MACs},
 		HostKeyAlgorithms: algs.HostKeys,
@@ -99,7 +115,7 @@ func dial(ctx context.Context, dir string, t Target, secret string, confirm func
 		}
 		var mismatch *ssh.AlgorithmNegotiationError
 		if errors.As(err, &mismatch) {
-			return nil, errors.New("SSH algorithm negotiation failed")
+			return nil, errNegotiation
 		}
 		return nil, errors.New("SSH handshake or authentication failed")
 	}
