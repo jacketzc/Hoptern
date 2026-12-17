@@ -252,7 +252,9 @@ func (a *app) workspace() {
 				return
 			}
 			if t.term != nil {
-				terminal.View(t.term).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Focus()
+				// Handle workspace keys before the terminal records a pending key.
+				// A tab switch may deliver the release to a different view.
+				terminal.View(t.term).OnKey(func(e ui.KeyEvent) bool { return a.shortcut(e.Mods, e.Key) }).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Focus()
 			} else {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(20)).Children(func() {
 					ui.Text(t.state)

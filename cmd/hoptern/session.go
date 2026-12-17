@@ -114,7 +114,6 @@ func (a *app) attach(ctx context.Context, t *tab, shell *remote.Shell) {
 	term, err := terminal.New(terminal.Options{
 		Conn: shell, Font: a.font(t.points), Scrollback: 10 << 20,
 		NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny,
-		OnKey:  a.shortcut,
 		OnDrop: func([]string) bool { return true },
 		OnPaste: func(d transfer.Data) bool {
 			b, e := d.Read(transfer.Text)
