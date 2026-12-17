@@ -25,13 +25,15 @@ type tab struct {
 func target(p profile.Profile) remote.Target {
 	return remote.Target{ID: p.ID, Host: p.Host, User: p.User, Port: p.Port, KeyPath: p.KeyPath}
 }
+
 func (a *app) open(p profile.Profile, old *tab) {
-	if a.ssh.Connected(target(p)) {
+	if a.disconnecting[p.ID] == nil && a.ssh.Connected(target(p)) {
 		a.connect(p, "", old)
 		return
 	}
 	a.authenticate(p, old)
 }
+
 func (a *app) connect(p profile.Profile, secret string, old *tab) {
 	if a.closing {
 		return
@@ -55,7 +57,12 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 	if a.c.Size().Peek().Width < 700 {
 		a.sidebar.Set(false)
 	}
+	// Only a previous disconnect for this profile can block a new open.
+	pending := a.disconnecting[p.ID]
 	a.jobs.Go(func() {
+		if !waitDisconnect(ctx, pending) {
+			return
+		}
 		shell, err := a.ssh.Open(ctx, target(p), secret, a.trust, 80, 24)
 		secret = ""
 		if ctx.Err() != nil {
@@ -77,6 +84,7 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 		})
 	})
 }
+
 func (a *app) trust(ctx context.Context, addr, fp string) bool {
 	answer := make(chan bool, 1)
 	a.post(func() {
@@ -100,11 +108,13 @@ func (a *app) trust(ctx context.Context, addr, fp string) bool {
 		return false
 	}
 }
+
 func (a *app) attach(ctx context.Context, t *tab, shell *remote.Shell) {
 	live := func() bool { return ctx.Err() == nil && !t.failed.Peek() }
 	term, err := terminal.New(terminal.Options{
 		Conn: shell, Font: a.font(t.points), Scrollback: 10 << 20,
 		NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny,
+		OnKey:  a.shortcut,
 		OnDrop: func([]string) bool { return true },
 		OnPaste: func(d transfer.Data) bool {
 			b, e := d.Read(transfer.Text)
@@ -161,15 +171,18 @@ func (a *app) attach(ctx context.Context, t *tab, shell *remote.Shell) {
 	t.state.Set("SSH")
 	bump(a.revision)
 }
+
 func (a *app) font(pt int) terminal.Font {
 	return terminal.Font{Size: float32(pt) * 96 / 72 / a.c.Zoom()}
 }
+
 func (a *app) dispose(t *tab) {
 	t.cancel()
 	if term := t.term; term != nil {
 		a.jobs.Go(func() { term.Close() })
 	}
 }
+
 func (a *app) closeTab(t *tab) {
 	i := slices.Index(a.tabs, t)
 	if i < 0 {
@@ -186,6 +199,7 @@ func (a *app) closeTab(t *tab) {
 	}
 	bump(a.revision)
 }
+
 func (a *app) disconnect(id string) {
 	for _, t := range a.tabs {
 		if t.p.ID == id {
@@ -194,5 +208,25 @@ func (a *app) disconnect(id string) {
 			t.state.Set(a.tr("已断开", "Disconnected"))
 		}
 	}
-	a.jobs.Go(func() { a.ssh.Disconnect(id) })
+	if a.disconnecting[id] != nil {
+		return
+	}
+	done := make(chan struct{})
+	a.disconnecting[id] = done
+	a.jobs.Go(func() {
+		a.ssh.Disconnect(id)
+		close(done)
+		a.post(func() { delete(a.disconnecting, id) })
+	})
+}
+
+func waitDisconnect(ctx context.Context, done <-chan struct{}) bool {
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return ctx.Err() == nil
 }

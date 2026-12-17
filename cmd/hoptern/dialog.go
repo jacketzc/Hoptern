@@ -22,10 +22,12 @@ func (a *app) show(d *dialog) {
 		a.modal.Set(true)
 	}
 }
+
 func (a *app) finish() {
 	a.dialogs[0].cancel = nil
 	a.modal.Set(false)
 }
+
 func (a *app) dialogHost() {
 	ui.Dialog(a.modal, func(panel ui.Element) {
 		d := a.dialogs[0]
@@ -51,12 +53,14 @@ func (a *app) dialogHost() {
 		}
 	})
 }
+
 func (a *app) actions(fn func()) {
 	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
 		ui.Button(a.tr("取消", "Cancel")).OnClick(func() { a.modal.Set(false) })
 		fn()
 	})
 }
+
 func (a *app) ask(message, verb string, yes, no func()) *dialog {
 	d := &dialog{cancel: no, build: func() {
 		ui.Text(message).Style(s.FontSize(14), s.Overflow(s.Scroll), s.Shrink(1))
@@ -65,12 +69,14 @@ func (a *app) ask(message, verb string, yes, no func()) *dialog {
 	a.show(d)
 	return d
 }
+
 func (a *app) authLabel(key bool) string {
 	if key {
 		return a.tr("私钥口令（可空）", "Key passphrase (optional)")
 	}
 	return a.tr("密码", "Password")
 }
+
 func (a *app) authenticate(p profile.Profile, old *tab) {
 	secret := ui.NewSignal("")
 	a.show(&dialog{cancel: func() { secret.Set("") }, build: func() {
@@ -81,6 +87,7 @@ func (a *app) authenticate(p profile.Profile, old *tab) {
 		a.actions(func() { ui.PrimaryButton(a.tr("连接", "Connect")).OnClick(submit) })
 	}})
 }
+
 func field(label string, value *ui.Signal[string]) *ui.TextInputElement {
 	var input *ui.TextInputElement
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -90,6 +97,7 @@ func field(label string, value *ui.Signal[string]) *ui.TextInputElement {
 	})
 	return input
 }
+
 func (a *app) editor(p profile.Profile) {
 	if p.Port == 0 {
 		p.Port = 22
@@ -127,6 +135,7 @@ func (a *app) editor(p profile.Profile) {
 			h := field(a.tr("主机", "Host"), host)
 			field(a.tr("端口", "Port"), port)
 			u := field(a.tr("用户", "User"), user)
+			ui.Effect(func() { key.Get(); secret.Set("") })
 			ui.Switch(key, a.tr("使用私钥", "Use private key"))
 			ui.Show(key, func() { field(a.tr("私钥路径", "Key path"), path) })
 			ui.DynamicOn(key.Get, func(useKey bool) {
@@ -152,6 +161,7 @@ func (a *app) editor(p profile.Profile) {
 		})
 	}})
 }
+
 func (a *app) settings() {
 	pref := a.data.Settings
 	lang := ui.NewSignal(map[bool]string{true: "中文", false: "English"}[pref.Language == "zh"])
@@ -194,6 +204,7 @@ func (a *app) settings() {
 		})
 	}})
 }
+
 func fontSizes() []string {
 	var v []string
 	for i := 8; i <= 32; i++ {
@@ -201,14 +212,15 @@ func fontSizes() []string {
 	}
 	return v
 }
+
 func (a *app) preferences() {
 	p := a.data.Settings
 	a.language.Set(p.Language)
 	switch p.Theme {
 	case "light":
-		a.theme.Set(ui.LightTheme())
+		a.theme.Set(ui.LightTheme().WithAccent(accent))
 	case "dark":
-		a.theme.Set(ui.DarkTheme())
+		a.theme.Set(ui.DarkTheme().WithAccent(accent))
 	default:
 		a.theme.Set(nil)
 	}

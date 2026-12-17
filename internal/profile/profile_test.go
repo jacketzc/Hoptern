@@ -21,6 +21,7 @@ func TestQuick(t *testing.T) {
 		}
 	}
 }
+
 func TestRestart(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "hoptern")
 	d, f, e := Load(dir)
@@ -56,5 +57,22 @@ func TestRestart(t *testing.T) {
 	info, _ := os.Stat(path)
 	if strings.ContainsAny(string(b), "\x00") || strings.Contains(strings.ToLower(string(b)), "pass") || info.Mode().Perm() != 0600 {
 		t.Fatal("unsafe file")
+	}
+}
+
+func TestCorruptProfilesArePreserved(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "profiles.json")
+	for _, bad := range []string{"{", "null", `{"Version":99}`} {
+		if e := os.WriteFile(file, []byte(bad), 0600); e != nil {
+			t.Fatal(e)
+		}
+		if _, lock, e := Load(dir); e == nil {
+			lock.Close()
+			t.Fatal("invalid store accepted")
+		}
+		if b, e := os.ReadFile(file); e != nil || string(b) != bad {
+			t.Fatal("invalid store overwritten")
+		}
 	}
 }

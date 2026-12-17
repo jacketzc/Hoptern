@@ -4,23 +4,26 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"golang.org/x/sys/unix"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/sys/unix"
 )
 
 type Profile struct {
 	ID, Name, Group, Host, User, KeyPath string
 	Port                                 int
 }
+
 type Settings struct {
 	Language, Theme string
 	Zoom, Points    int
 }
+
 type Data struct {
 	Version  int
 	Profiles []Profile
@@ -63,12 +66,14 @@ func Parse(addr string) (Profile, error) {
 	}
 	return p, nil
 }
+
 func (p Profile) validAddress() bool {
 	return p.Host != "" && p.Port > 0 && p.Port <= 65535 &&
 		!strings.ContainsAny(p.Host+p.User, "@/\\?#[]%,*!|") && !strings.Contains(p.User, ":") &&
 		!strings.ContainsFunc(p.Host+p.User, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) &&
 		(!strings.Contains(p.Host, ":") || net.ParseIP(p.Host) != nil)
 }
+
 func (p *Profile) Prepare() error {
 	p.Host = strings.TrimSpace(p.Host)
 	p.User = strings.TrimSpace(p.User)
@@ -86,6 +91,7 @@ func (p *Profile) Prepare() error {
 	}
 	return nil
 }
+
 func (d Data) With(p Profile, remove bool) Data {
 	list := make([]Profile, 0, len(d.Profiles)+1)
 	for _, old := range d.Profiles {
@@ -111,10 +117,18 @@ func Load(dir string) (Data, *os.File, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return d, nil, e
 	}
+	// Refuse a redirected profile root before changing permissions.
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return d, nil, err
+	}
+	if !info.IsDir() {
+		return d, nil, Invalid
+	}
 	if e := os.Chmod(dir, 0700); e != nil {
 		return d, nil, e
 	}
-	f, e := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
+	f, e := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
 	if e != nil {
 		return d, nil, e
 	}
@@ -122,7 +136,12 @@ func Load(dir string) (Data, *os.File, error) {
 		f.Close()
 		return d, nil, e
 	}
-	b, e := os.ReadFile(filepath.Join(dir, "profiles.json"))
+	path := filepath.Join(dir, "profiles.json")
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		f.Close()
+		return d, nil, Invalid
+	}
+	b, e := os.ReadFile(path)
 	if errors.Is(e, os.ErrNotExist) {
 		return d, f, nil
 	}
@@ -149,6 +168,7 @@ func Load(dir string) (Data, *os.File, error) {
 	f.Close()
 	return d, nil, e
 }
+
 func (d Data) Save(dir string) error {
 	f, e := os.CreateTemp(dir, ".profiles-*")
 	if e != nil {

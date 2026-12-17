@@ -2,13 +2,14 @@ package main
 
 import (
 	"fmt"
+	"slices"
+	"strings"
+
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/assets"
 	"github.com/jacketzc/Hoptern/internal/profile"
-	"slices"
-	"strings"
 )
 
 func pair(light, dark string) s.Color { return s.LightDark(s.Hex(light), s.Hex(dark)) }
@@ -41,9 +42,11 @@ func icon(name string, n int) ui.Element {
 	}
 	return ui.Icon(icons[name]).Style(s.Width(n), s.Height(n), s.NoShrink(true))
 }
+
 func tool(name, label string, n int, click func()) {
 	ui.Box().Style(s.Width(n+12), s.Height(n+12), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Tooltip(label).OnClick(click).Children(func() { icon(name, n) })
 }
+
 func (a *app) mount() {
 	a.c = ui.Current()
 	a.sidebar = ui.NewSignal(true)
@@ -60,8 +63,14 @@ func (a *app) mount() {
 	a.jobs.Go(a.writer)
 	a.preferences()
 	width := ui.NewSignal(float32(248))
-	ui.Themed(a.theme).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(bg), s.FontSize(13), s.TextColor(fg)).Children(func() {
+	ui.Themed(func() *ui.Theme {
+		if t := a.theme.Get(); t != nil {
+			return t
+		}
+		return a.c.Theme().WithAccent(accent)
+	}).OnKey(func(e ui.KeyEvent) bool { return a.shortcut(e.Mods, e.Key) }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(bg), s.FontSize(13), s.TextColor(fg)).Children(func() {
 		ui.DynamicOn(a.language.Get, func(string) {
+			a.menus()
 			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(44), s.Height(s.Fill), s.Background(bar), s.PaddingY(8), s.Gap(12), s.Align(s.Center)).Children(func() {
 					icon("hoptern", 28).Tooltip("Hoptern")
@@ -78,6 +87,7 @@ func (a *app) mount() {
 		a.dialogHost()
 	})
 }
+
 func (a *app) quickConnect() {
 	p, e := profile.Parse(a.quick.Peek())
 	a.quick.Set("")
@@ -88,6 +98,7 @@ func (a *app) quickConnect() {
 	a.notice.Set("")
 	a.editor(p)
 }
+
 func (a *app) tree() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(side), s.Gap(8), s.PaddingX(8)).Children(func() {
 		ui.Row().Style(s.Height(36), s.Align(s.Center)).Children(func() {
@@ -108,7 +119,7 @@ func (a *app) tree() {
 			ui.TextInput(a.quick).Placeholder("user@host:port").OnSubmit(a.quickConnect).Style(s.Grow(1), s.MinWidth(0))
 			tool("terminal", a.tr("快速连接", "Quick connect"), 16, a.quickConnect)
 		})
-		ui.TextInput(a.query).Placeholder(a.tr("查找连接", "Find connections")).Search().Style(s.Width(s.Fill))
+		a.search = ui.TextInput(a.query).Placeholder(a.tr("查找连接", "Find connections")).Search().Style(s.Width(s.Fill))
 		ui.Column().Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
 				a.treeRev.Get()
@@ -156,6 +167,7 @@ func (a *app) tree() {
 		})
 	})
 }
+
 func (a *app) remove(p profile.Profile) {
 	a.ask(a.tr("删除连接档案？", "Delete saved profile?")+"\n"+p.Name, a.tr("删除", "Delete"), func() {
 		a.data = a.data.With(p, true)
@@ -163,6 +175,7 @@ func (a *app) remove(p profile.Profile) {
 		a.save()
 	}, nil)
 }
+
 func (a *app) node(p profile.Profile, depth int) {
 	open := func() { a.open(p, nil) }
 	ui.Row().Style(s.Height(28), s.Width(s.Fill), s.PaddingLeft(6+12*depth), s.Align(s.Center), s.Gap(6), s.Radius(4), s.Background(func() s.Color {
@@ -197,9 +210,10 @@ func (a *app) node(p profile.Profile, depth int) {
 		}, func() { ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(success)) })
 	})
 }
+
 func (a *app) workspace() {
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(bg)).Children(func() {
-		ui.Row().Style(s.Height(34), s.Align(s.Center), s.Background(bar), s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(s.Height(34), s.Align(s.Center), s.Background(bar), s.Width(s.Fill), s.BorderColor(border)).Children(func() {
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.ScrollX), s.Height(s.Fill)).Children(func() {
 				ui.Dynamic(func() {
 					a.revision.Get()
@@ -248,6 +262,7 @@ func (a *app) workspace() {
 		})
 	})
 }
+
 func (a *app) welcome() {
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
 		icon("hoptern", 64)
@@ -260,6 +275,7 @@ func (a *app) welcome() {
 		ui.Button(a.tr("新建连接", "New connection")).OnClick(func() { a.editor(profile.Profile{}) })
 	})
 }
+
 func (a *app) status() {
 	ui.Row().Style(s.Height(24), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.PaddingX(10), s.Gap(10), s.FontSize(12), s.Background(bar)).Children(func() {
 		ui.Text(func() string {

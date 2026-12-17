@@ -16,6 +16,8 @@ import (
 )
 
 type app struct {
+	search                                   ui.Element
+	disconnecting                            map[string]chan struct{}
 	dir                                      string
 	data                                     profile.Data
 	saves                                    chan profile.Data
@@ -52,12 +54,14 @@ func loadLibrary() error {
 	}
 	return terminal.Load()
 }
+
 func main() {
 	if e := run(); e != nil {
 		fmt.Fprintln(os.Stderr, "Hoptern:", e)
 		os.Exit(1)
 	}
 }
+
 func run() error {
 	if e := loadLibrary(); e != nil {
 		return e
@@ -78,14 +82,14 @@ func run() error {
 			data.Settings.Language = "zh"
 		}
 	}
-	a := &app{dir: dir, data: data, ssh: remote.New(dir), saves: make(chan profile.Data, 1), folds: map[string]bool{}}
+	a := &app{disconnecting: make(map[string]chan struct{}), dir: dir, data: data, ssh: remote.New(dir), saves: make(chan profile.Data, 1), folds: map[string]bool{}}
 	mygo.App.WhenReady(func() {
 		a.w = mygo.NewWindow(mygo.WindowOptions{Title: "Hoptern", Width: 1280, Height: 800, MinWidth: 800, MinHeight: 520, Content: ui.View(a.mount)})
 		a.w.OnClose(func(e *mygo.CloseEvent) {
+			e.PreventDefault()
 			if a.closing {
 				return
 			}
-			e.PreventDefault()
 			if a.modal.Peek() {
 				a.modal.Set(false)
 				return
@@ -103,6 +107,7 @@ func run() error {
 	a.jobs.Wait()
 	return e
 }
+
 func (a *app) shutdown() {
 	if a.closing {
 		return
@@ -114,10 +119,12 @@ func (a *app) shutdown() {
 	close(a.saves)
 	a.jobs.Go(a.ssh.Close)
 }
+
 func (a *app) quit() {
 	a.shutdown()
 	go func() { a.jobs.Wait(); a.c.Post(func() { a.w.Destroy() }) }()
 }
+
 func (a *app) post(fn func()) {
 	a.c.Post(func() {
 		if !a.closing {
@@ -125,6 +132,7 @@ func (a *app) post(fn func()) {
 		}
 	})
 }
+
 func (a *app) writer() {
 	for d := range a.saves {
 		if err := d.Save(a.dir); err != nil {
@@ -145,6 +153,7 @@ func (a *app) save() {
 	a.saves <- a.data
 	bump(a.treeRev)
 }
+
 func bump(v *ui.Signal[int]) { v.Set(v.Peek() + 1) }
 func (a *app) tr(zh, en string) string {
 	if a.language.Peek() == "zh" {
