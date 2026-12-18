@@ -2,15 +2,16 @@ package main
 
 import (
 	"context"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-	"github.com/jacketzc/Hoptern/internal/profile"
-	"github.com/jacketzc/Hoptern/internal/remote"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/remote"
 )
 
 func fixtureWindow(t *testing.T) (*app, *ui.Tester) {
@@ -20,7 +21,7 @@ func fixtureWindow(t *testing.T) (*app, *ui.Tester) {
 		t.Fatal(err)
 	}
 	d.Settings.Language = "en"
-	a := &app{dir: dir, data: d, ssh: remote.New(dir), saves: make(chan profile.Data, 1), folds: map[string]bool{}}
+	a := &app{dir: dir, data: d, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
 	window := ui.NewTester(a.mount, 1100, 720)
 	t.Cleanup(func() { a.shutdown(); a.jobs.Wait(); window.Close(); f.Close() })
 	window.Frame()
@@ -145,7 +146,7 @@ func TestConfirmChangedMembers(t *testing.T) {
 	p := profile.Profile{ID: "stable", Host: "fixture.invalid", User: "tester", Port: 22, Name: "fixture"}
 	add := func() *tab {
 		tab, ctx := a.newTab(p, nil)
-		tab.actual = target(p)
+		tab.actual = destination(a.data, p)
 		r, err := a.ssh.Reserve(ctx, tab.actual, 80, 24)
 		if err != nil {
 			t.Fatal(err)
@@ -214,7 +215,7 @@ func TestReopenChangedKey(t *testing.T) {
 	a, w := fixtureWindow(t)
 	p := profile.Profile{ID: "stable", User: "tester", Host: "fixture.invalid", Port: 22}
 	old, _ := a.newTab(p, nil)
-	old.actual = target(p)
+	old.actual = destination(a.data, p)
 	old.failed.Set(true)
 	p.KeyPath = "/fixture/key"
 	a.data = a.data.With(p, false)
@@ -268,6 +269,9 @@ func TestStripCenterDrag(t *testing.T) {
 		from := ui.Point{X: width / 2, Y: 16}
 		to := ui.Point{X: width * 2.5, Y: 16}
 		w.PressButton(from, 0, 1)
+		if a.current.Peek() != active {
+			t.Fatal("drag press changed selection")
+		}
 		w.Frame()
 		w.MoveTo(to)
 		w.Frame()

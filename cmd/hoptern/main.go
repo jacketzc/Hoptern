@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -16,10 +17,12 @@ import (
 )
 
 type app struct {
+	writing                                  bool
+	testing                                  context.CancelFunc
 	search                                   ui.Element
 	dir                                      string
 	data                                     profile.Data
-	saves                                    chan profile.Data
+	saves                                    chan writeRequest
 	jobs                                     sync.WaitGroup
 	ssh                                      *remote.Manager
 	c                                        *ui.Context
@@ -32,7 +35,7 @@ type app struct {
 	language, selected, query, quick, notice *ui.Signal[string]
 	sidebar, modal                           *ui.Signal[bool]
 	dialogs                                  []*dialog
-	folds                                    map[string]bool
+	marked                                   map[string]bool
 }
 
 func loadLibrary() error {
@@ -81,12 +84,15 @@ func run() error {
 			data.Settings.Language = "zh"
 		}
 	}
-	a := &app{dir: dir, data: data, ssh: remote.New(dir), saves: make(chan profile.Data, 1), folds: map[string]bool{}}
+	a := &app{dir: dir, data: data, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
 	mygo.App.WhenReady(func() {
 		a.w = mygo.NewWindow(mygo.WindowOptions{Title: "Hoptern", Width: 1280, Height: 800, MinWidth: 800, MinHeight: 520, Content: ui.View(a.mount)})
 		a.w.OnClose(func(e *mygo.CloseEvent) {
 			e.PreventDefault()
 			if a.closing {
+				return
+			}
+			if a.writing {
 				return
 			}
 			if a.modal.Peek() {
@@ -112,6 +118,9 @@ func (a *app) shutdown() {
 		return
 	}
 	a.closing = true
+	if a.testing != nil {
+		a.testing()
+	}
 	for _, t := range a.tabs {
 		a.dispose(t)
 	}
@@ -132,28 +141,8 @@ func (a *app) post(fn func()) {
 	})
 }
 
-func (a *app) writer() {
-	for d := range a.saves {
-		if err := d.Save(a.dir); err != nil {
-			a.post(func() { a.notice.Set(a.tr("写入失败，改动尚未保存", "Write failed, changes unsaved")) })
-		}
-	}
-}
-
-// One pending snapshot is enough. Published profile slices are immutable.
-func (a *app) save() {
-	if a.closing {
-		return
-	}
-	select {
-	case <-a.saves:
-	default:
-	}
-	a.saves <- a.data
-	bump(a.treeRev)
-}
-
 func bump(v *ui.Signal[int]) { v.Set(v.Peek() + 1) }
+
 func (a *app) tr(zh, en string) string {
 	if a.language.Peek() == "zh" {
 		return zh

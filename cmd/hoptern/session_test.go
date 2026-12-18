@@ -15,11 +15,11 @@ func TestReconnectBarrier(t *testing.T) {
 	a := &app{}
 	add := func(host string) *tab {
 		p := profile.Profile{ID: "same", Host: host, User: "test", Port: 22}
-		r, err := m.Reserve(t.Context(), target(p), 80, 24)
+		r, err := m.Reserve(t.Context(), destination(a.data, p), 80, 24)
 		if err != nil {
 			t.Fatal(err)
 		}
-		tab := &tab{p: p, generation: r.Generation, actual: target(p), failed: ui.NewSignal(false)}
+		tab := &tab{p: p, generation: r.Generation, actual: destination(a.data, p), failed: ui.NewSignal(false)}
 		a.tabs = append(a.tabs, tab)
 		return tab
 	}

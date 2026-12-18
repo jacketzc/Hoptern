@@ -1,0 +1,220 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/profile"
+)
+
+type draggedProfile string
+type draggedGroup string
+
+func (a *app) groupDialog(old, initial string) {
+	value, problem := ui.NewSignal(initial), ui.NewSignal("")
+	a.show(&dialog{build: func() {
+		submit := func() {
+			path := strings.Trim(value.Peek(), " /")
+			d := a.data
+			if old == "" {
+				if path == "" || strings.Contains(path, "//") || slices.ContainsFunc(d.Groups, func(g profile.Group) bool { return g.Path == path }) {
+					problem.Set(a.tr("分组名无效或重复", "Invalid or duplicate group"))
+					return
+				}
+				d = d.AddGroup(path)
+			} else {
+				var err error
+				d, err = d.MoveGroup(old, path)
+				if err != nil {
+					problem.Set(a.tr("无效移动或重名", "Invalid move or duplicate name"))
+					return
+				}
+			}
+			a.finish()
+			a.data = d
+			a.save()
+		}
+		field(a.tr("分组路径", "Group path"), value).OnSubmit(submit).Focus()
+		ui.Text(problem).Style(s.TextColor(danger))
+		a.actions(func() { ui.PrimaryButton(a.tr("保存", "Save")).OnClick(submit) })
+	}})
+}
+
+func (a *app) profileDrop(from draggedProfile, group, before string) {
+	p, ok := a.saved(string(from))
+	if !ok || p.ID == before {
+		return
+	}
+	p.Group = group
+	d := a.data.With(p, false)
+	if before != "" {
+		list := slices.DeleteFunc(d.Profiles, func(v profile.Profile) bool { return v.ID == p.ID })
+		i := slices.IndexFunc(list, func(v profile.Profile) bool { return v.ID == before })
+		if i < 0 {
+			return
+		}
+		d.Profiles = slices.Insert(list, i, p)
+	}
+	a.data = d
+	a.save()
+}
+
+func (a *app) groupDrop(from draggedGroup, index int) {
+	list := slices.Clone(a.data.Groups)
+	i := slices.IndexFunc(list, func(g profile.Group) bool { return g.Path == string(from) })
+	if i < 0 || i == index {
+		return
+	}
+	v := list[i]
+	list = slices.Delete(list, i, i+1)
+	a.data.Groups = slices.Insert(list, index, v)
+	a.save()
+}
+
+func (a *app) treeContents() {
+	a.treeRev.Get()
+	q := strings.ToLower(a.query.Get())
+	matches := func(p profile.Profile) bool {
+		return strings.Contains(strings.ToLower(p.Name+" "+p.Host+" "+p.User+" "+p.Group), q)
+	}
+	if q != "" {
+		for _, p := range a.data.Profiles {
+			if matches(p) {
+				a.node(p, 0)
+			}
+		}
+		return
+	}
+	heading := func(image, name string) ui.Element {
+		return ui.Row().Style(s.Height(28), s.Align(s.Center), s.Gap(6)).Children(func() { icon(image, 16); ui.Text(name).Style(s.FontWeight(s.Bold)) })
+	}
+	if slices.ContainsFunc(a.data.Profiles, func(p profile.Profile) bool { return p.Favorite }) {
+		heading("star", a.tr("收藏", "Favorites"))
+		for _, p := range a.data.Profiles {
+			if p.Favorite {
+				a.node(p, 1)
+			}
+		}
+	}
+	if len(a.data.Recent) > 0 {
+		heading("history", a.tr("最近连接", "Recent")).ContextMenu(func(m *ui.Menu) {
+			m.Item(a.tr("清空最近", "Clear recent")).OnClick(func() { a.data.Recent = nil; a.save() })
+		})
+		for _, id := range a.data.Recent {
+			if p, ok := a.saved(id); ok {
+				a.node(p, 1)
+			}
+		}
+	}
+	var draw func(string, int)
+	draw = func(parent string, depth int) {
+		for i, g := range a.data.Groups {
+			path := g.Path
+			cut := strings.LastIndex(path, "/")
+			if path[:max(0, cut)] != parent {
+				continue
+			}
+			ui.Row().Style(s.Height(28), s.Width(s.Fill), s.PaddingLeft(4+12*depth), s.Gap(5), s.Align(s.Center), s.Hover(s.Background(bar))).Drag(draggedGroup(path)).OnDrop(func(v draggedGroup, _ ui.Point) { a.groupDrop(v, i) }).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, path, "") }).OnClick(func() {
+				list := slices.Clone(a.data.Groups)
+				list[i].Folded = !g.Folded
+				a.data.Groups = list
+				a.save()
+			}).ContextMenu(func(m *ui.Menu) {
+				m.Item(a.tr("新建子组", "New subgroup")).OnClick(func() { a.groupDialog("", path+"/") })
+				m.Item(a.tr("重命名或移动", "Rename or move")).OnClick(func() { a.groupDialog(path, path) })
+				m.Item(a.tr("删除组及内容", "Delete group and contents")).OnClick(func() { a.deleteProfiles(nil, path) })
+			}).Children(func() {
+				if g.Folded {
+					icon("chevron-right", 16)
+				} else {
+					icon("chevron-down", 16)
+				}
+				icon("folder", 16)
+				ui.Text(path[cut+1:]).Style(s.SingleLine(true))
+			})
+			if !g.Folded {
+				draw(path, depth+1)
+			}
+		}
+		for _, p := range a.data.Profiles {
+			if p.Group == parent {
+				a.node(p, depth)
+			}
+		}
+	}
+	draw("", 0)
+}
+
+func (a *app) extraNode(m *ui.Menu, p profile.Profile) {
+	fav := a.tr("收藏", "Add favorite")
+	if p.Favorite {
+		fav = a.tr("移除收藏", "Remove favorite")
+	}
+	m.Item(fav).OnClick(func() { p.Favorite = !p.Favorite; a.data = a.data.With(p, false); a.save() })
+	m.Item(a.tr("复制档案", "Copy profile")).OnClick(func() {
+		p.ID = ""
+		p.CredentialRef = ""
+		p.Binding = ""
+		p.Name += " · " + a.tr("副本", "Copy")
+		p.Favorite = false
+		if p.Prepare() == nil {
+			a.data = a.data.With(p, false)
+			a.save()
+		}
+	})
+	m.Item(a.tr("移到根目录", "Move to root")).OnClick(func() { a.profileDrop(draggedProfile(p.ID), "", "") })
+	m.Item(a.tr("切换批量选择", "Toggle batch selection")).Radio(a.marked[p.ID]).OnClick(func() {
+		if a.marked[p.ID] {
+			delete(a.marked, p.ID)
+		} else {
+			a.marked[p.ID] = true
+		}
+		bump(a.treeRev)
+	})
+	if len(a.marked) > 0 {
+		m.Item(fmt.Sprintf(a.tr("删除所选 (%d)", "Delete selected (%d)"), len(a.marked))).OnClick(func() { a.deleteProfiles(a.marked, "") })
+	}
+}
+
+func inGroup(child, parent string) bool {
+	return child == parent || strings.HasPrefix(child, parent+"/")
+}
+
+func (a *app) deleteProfiles(ids map[string]bool, group string) {
+	del := map[string]bool{}
+	active := 0
+	for _, p := range a.data.Profiles {
+		if ids[p.ID] || group != "" && inGroup(p.Group, group) {
+			del[p.ID] = true
+			active += a.sessionCount(p.ID)
+		}
+	}
+	for _, p := range a.data.Profiles {
+		if !del[p.ID] && del[p.JumpID] {
+			a.ask(a.tr("请先修改此连接引用的跳板", "Change the jump reference first")+" · "+p.Name, a.tr("知道了", "OK"), func() {}, nil)
+			return
+		}
+	}
+	msg := fmt.Sprintf(a.tr("删除 %s 及 %d 个档案？%d 个活动会话保持打开。已保存凭据将清除。", "Delete %s and %d profiles? %d active sessions stay open. Saved secrets will be cleared."), group, len(del), active)
+	for _, p := range a.data.Profiles {
+		if del[p.ID] {
+			msg += "\n" + p.Name
+		}
+	}
+	a.ask(msg, a.tr("删除", "Delete"), func() {
+		for _, p := range a.data.Profiles {
+			if del[p.ID] {
+				a.data = a.data.Drop(p)
+			}
+		}
+		if group != "" {
+			a.data.Groups = slices.DeleteFunc(slices.Clone(a.data.Groups), func(g profile.Group) bool { return inGroup(g.Path, group) })
+		}
+		clear(a.marked)
+		a.selected.Set("")
+		a.save()
+	}, nil)
+}

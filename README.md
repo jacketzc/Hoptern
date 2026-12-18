@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
 
-Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. The current Linux preview supports saved connections, password and private-key authentication, host fingerprint confirmation and independent terminal tabs.
+Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. The current Linux preview supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation and independent terminal tabs.
 
 ## Run on Linux x86-64
 
@@ -22,6 +22,16 @@ Enter `user@host:port` or `user@[IPv6]:port`, select an authentication method an
 Use File or the tab strip’s + menu for a new connection (Ctrl+Shift+N), quick connect (Ctrl+Shift+Q), or a local Linux terminal (Ctrl+Shift+L). Connect once leaves no saved profile. Save it later from the tab menu. Each local tab runs its own interactive shell in a PTY. Settings accepts absolute paths for the shell and starting directory. Blank fields use the account shell and home directory.
 
 The app stores profiles, preferences and host trust under the user configuration directory. See [data handling](docs/DEVELOPMENT.md#local-data).
+
+## Connection and terminal tools
+
+- Create folders with the folder button. Use the context menu for subfolders, moves, favorites, copying, batch selection and deletion. Drag folders to reorder, or drag a profile onto a folder or another profile. Clear recent connections from the Recent heading. Only successful saved sessions enter the list.
+- Test uses the current editor values and a fresh SSH connection. Verify host keys for the jump and destination separately. Testing never opens a shell. A profile can reference one direct jump host. Timeouts and keepalive intervals are in seconds. Zero inherits defaults, initially a 15 second timeout and no keepalive.
+- Choose an existing Agent identity by SHA256 fingerprint or use interactive prompts. Agent forwarding is disabled. Passwords and key passphrases are session inputs unless you explicitly remember them while saving a profile. Linux Secret Service must be available and unlocked. Clear or replace a saved value from the editor. No plaintext fallback is used.
+- Configure algorithm order under Settings → SSH or override individual groups in a profile. Legacy choices require per-profile opt-in. See the tab menu for negotiated details. Existing sessions keep their connection settings.
+- Ctrl+Shift+F searches the active screen and loaded scrollback (10 MiB budget). Enter and Shift+Enter move between matches. Aa uses exact case within rendered rows. Esc returns to the terminal. Drag tabs to reorder. The tab menu includes rename and close actions. Settings includes keyboard shortcuts, Ctrl+K behavior, terminal font, line height, color, selection and right-click preferences.
+
+Opening an M1 configuration preserves IDs and settings. Once saved in version 2, use a separate configuration directory for older binaries.
 
 ## Scope
 

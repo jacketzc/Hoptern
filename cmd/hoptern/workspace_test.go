@@ -9,11 +9,19 @@ import (
 )
 
 func TestGroupChoices(t *testing.T) {
-	got := groupNames([]profile.Profile{{Group: "Work/Dev"}, {Group: "Work/QA"}, {Group: "Lab"}, {}, {Group: "Work/Dev"}})
-	if !slices.Equal(got, []string{"Lab", "Work", "Work/Dev", "Work/QA"}) {
+	d := profile.Data{}
+	for _, path := range []string{"Work/Dev", "Work/QA", "Lab", "", "Work/Dev"} {
+		d = d.AddGroup(path)
+	}
+	var got []string
+	for _, g := range d.Groups {
+		got = append(got, g.Path)
+	}
+	if !slices.Equal(got, []string{"Work", "Work/Dev", "Work/QA", "Lab"}) {
 		t.Fatal(got)
 	}
 }
+
 func TestTabWidths(t *testing.T) {
 	for _, space := range []float32{112, 384, 882, 1200} {
 		for _, n := range []int{1, 2, 5, 13, 40} {

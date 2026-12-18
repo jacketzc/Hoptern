@@ -23,7 +23,7 @@ func mixedPeer(t *testing.T) profile.Profile {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg := &ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil }}
 	cfg.AddHostKey(signer)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -83,7 +83,8 @@ func TestMixedTabs(t *testing.T) {
 	wait(func() bool { return a.tabs[0].term != nil && a.tabs[1].term != nil })
 	first, second := a.tabs[0], a.tabs[1]
 	tab, ctx := a.newTab(p, nil)
-	tab.actual = target(p)
+	tab.temporary = true
+	tab.actual = destination(a.data, p)
 	r, err := a.ssh.Reserve(ctx, tab.actual, 80, 24)
 	if err != nil {
 		t.Fatal(err)

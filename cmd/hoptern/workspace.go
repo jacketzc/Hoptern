@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
@@ -61,6 +60,9 @@ func (a *app) mount() {
 	a.revision = ui.NewSignal(0)
 	a.treeRev = ui.NewSignal(0)
 	a.jobs.Go(a.writer)
+	if len(a.data.Retired) > 0 {
+		a.save()
+	}
 	a.preferences()
 	width := ui.NewSignal(float32(248))
 	ui.Themed(func() *ui.Theme {
@@ -103,6 +105,7 @@ func (a *app) tree() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(side), s.Gap(8), s.PaddingX(8)).Children(func() {
 		ui.Row().Style(s.Height(36), s.Align(s.Center)).Children(func() {
 			ui.Text(a.tr("连接", "Connections")).Style(s.FontWeight(s.Bold), s.Grow(1))
+			tool("folder-plus", a.tr("新建分组", "New group"), 16, func() { a.groupDialog("", "") })
 			tool("plus", a.tr("新建连接", "New connection"), 16, func() { a.editor(profile.Profile{}) })
 			ui.Dynamic(func() {
 				a.treeRev.Get()
@@ -120,59 +123,13 @@ func (a *app) tree() {
 			tool("search", a.tr("查找连接", "Find connections"), 16, a.find)
 		})
 		ui.Column().Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).Children(func() {
-			ui.Dynamic(func() {
-				a.treeRev.Get()
-				q := strings.ToLower(a.query.Get())
-				list := slices.Clone(a.data.Profiles)
-				slices.SortStableFunc(list, func(p, r profile.Profile) int { return strings.Compare(p.Group, r.Group) })
-				shown := map[string]bool{}
-				for _, p := range list {
-					if !strings.Contains(strings.ToLower(p.Name+" "+p.Host+" "+p.User+" "+p.Group), q) {
-						continue
-					}
-					depth := 0
-					hidden := false
-					prefix := ""
-					for _, part := range strings.Split(p.Group, "/") {
-						if part == "" {
-							continue
-						}
-						prefix += "/" + part
-						path := prefix
-						folded := a.folds[path] && q == ""
-						if !shown[path] {
-							shown[path] = true
-							ui.Row().Style(s.Align(s.Center), s.Height(28), s.Gap(5), s.PaddingLeft(4+depth*12), s.Hover(s.Background(bar))).OnClick(func() { a.folds[path] = !folded; bump(a.treeRev) }).Children(func() {
-								if folded {
-									icon("chevron-right", 16)
-								} else {
-									icon("chevron-down", 16)
-								}
-								icon("folder", 16)
-								ui.Text(part)
-							})
-						}
-						if folded {
-							hidden = true
-							break
-						}
-						depth++
-					}
-					if !hidden {
-						a.node(p, depth)
-					}
-				}
-			})
+			ui.Dynamic(a.treeContents)
 		})
 	})
 }
 
 func (a *app) remove(p profile.Profile) {
-	a.ask(a.tr("删除连接档案？", "Delete saved profile?")+"\n"+p.Name, a.tr("删除", "Delete"), func() {
-		a.data = a.data.With(p, true)
-		a.selected.Set("")
-		a.save()
-	}, nil)
+	a.deleteProfiles(map[string]bool{p.ID: true}, "")
 }
 
 func (a *app) node(p profile.Profile, depth int) {
@@ -182,7 +139,7 @@ func (a *app) node(p profile.Profile, depth int) {
 			return selected
 		}
 		return side
-	}), s.Hover(s.Background(bar))).Tooltip(p.User + "@" + p.Host).OnPointer(func(ev ui.PointerEvent) {
+	}), s.Hover(s.Background(bar))).Drag(draggedProfile(p.ID)).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, p.Group, p.ID) }).Tooltip(p.User + "@" + p.Host).OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress {
 			a.selected.Set(p.ID)
 			if ev.Button == 0 && ev.Clicks == 2 {
@@ -191,6 +148,7 @@ func (a *app) node(p profile.Profile, depth int) {
 		}
 	}).ContextMenu(func(m *ui.Menu) {
 		m.Item(a.tr("新终端", "New terminal")).OnClick(open)
+		a.extraNode(m, p)
 		m.Item(a.tr("编辑", "Edit")).OnClick(func() { a.editor(p) })
 		m.Separator()
 		m.Item(a.tr("断开档案全部连接", "Disconnect all profile sessions")).OnClick(func() { a.requestDisconnect(p) })
@@ -203,8 +161,16 @@ func (a *app) node(p profile.Profile, depth int) {
 			}
 			return s.Transparent
 		}))
-		icon("server", 16)
-		ui.Text(p.Name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+		if a.marked[p.ID] {
+			icon("circle-check", 16)
+		} else {
+			icon("server", 16)
+		}
+		label := p.Name
+		if a.query.Peek() != "" && p.Group != "" {
+			label += " · " + p.Group
+		}
+		ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 		ui.Show(func() bool {
 			a.revision.Get()
 			a.treeRev.Get()
@@ -346,7 +312,9 @@ func (a *app) workspace() {
 			if t.term != nil {
 				// Handle workspace keys before the terminal records a pending key.
 				// A tab switch may deliver the release to a different view.
+				a.findBar(t)
 				t.view = terminal.View(t.term).OnKey(func(e ui.KeyEvent) bool { return a.shortcut(e.Mods, e.Key) }).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+				a.terminalMenu(t)
 				t.view.Focus()
 			} else {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(20)).Children(func() {
@@ -383,7 +351,12 @@ func (a *app) status() {
 			}
 			return t.state.Get() + "   " + endpoint(t.p)
 		}).Style(s.Grow(1), s.SingleLine(true))
-		ui.Text(a.notice).Style(s.TextColor(danger))
+		ui.Text(a.notice).Style(s.TextColor(danger), s.MaxWidth(s.Percent(55)), s.SingleLine(true)).OnClick(func() {
+			if a.testing != nil {
+				a.testing()
+			}
+			a.notice.Set("")
+		})
 		ui.Text(func() string {
 			a.treeRev.Get()
 			t := a.current.Get()
@@ -396,9 +369,19 @@ func (a *app) status() {
 }
 
 func (a *app) tabMenu(m *ui.Menu, t *tab) {
+	a.moreTabs(m, t)
 	m.Item(a.tr("复制当前会话", "Duplicate session")).OnClick(func() { a.reopen(t, false) })
 	if t.local == nil {
-		if _, ok := a.saved(t.p.ID); !ok {
+		if t.details != "" {
+			m.Item(a.tr("连接详情", "Connection details")).OnClick(func() {
+				a.show(&dialog{build: func() {
+					ui.Text(endpoint(t.p) + " · " + t.p.Method())
+					ui.Text(a.tr("实际协商", "Negotiated")+"\n"+t.details+"\n\n"+a.tr("配置偏好", "Preferences")+"\n"+preferenceText(t.actual)).Style(s.Overflow(s.Scroll), s.Shrink(1))
+					ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
+				}})
+			})
+		}
+		if _, ok := a.saved(t.p.ID); !ok && t.temporary && t.p.CredentialRef == "" {
 			m.Item(a.tr("另存为档案", "Save as profile")).OnClick(func() { a.saveTemporary(t) })
 		}
 		if !t.failed.Peek() {

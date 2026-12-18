@@ -24,11 +24,16 @@ type terminalStream interface {
 }
 type localConfig struct{ path, dir string }
 type tab struct {
+	find       *ui.Signal[bool]
+	matches    *ui.Signal[string]
+	custom     string
 	view       ui.Element
 	local      *localConfig
 	label      string
 	generation remote.Generation
 	actual     remote.Target
+	details    string
+	temporary  bool
 
 	p               profile.Profile
 	term            *terminal.Terminal
@@ -50,11 +55,15 @@ func nextOrdinal(tabs []*tab, id string) int {
 }
 
 func (t *tab) name() string {
+	if t.custom != "" {
+		return t.custom
+	}
 	if t.label != "" {
 		return t.label
 	}
 	return t.p.Name
 }
+
 func (t *tab) title() string {
 	if t.ordinal > 1 {
 		return fmt.Sprintf("%s · %d", t.name(), t.ordinal)
@@ -62,36 +71,30 @@ func (t *tab) title() string {
 	return t.name()
 }
 
-func target(p profile.Profile) remote.Target {
-	return remote.Target{ID: p.ID, Host: p.Host, User: p.User, Port: p.Port, KeyPath: p.KeyPath}
-}
-
 func (a *app) open(p profile.Profile, old *tab) {
-	if a.ssh.Connected(target(p)) {
-		a.connect(p, "", old)
-		return
-	}
-	a.authenticate(p, old)
+	a.connect(p, "", old)
 }
 
-func (a *app) saved(id string) (profile.Profile, bool) {
-	for _, p := range a.data.Profiles {
-		if p.ID == id {
-			return p, true
-		}
-	}
-	return profile.Profile{}, false
-}
+func (a *app) saved(id string) (profile.Profile, bool) { return a.data.Find(id) }
+
 func endpoint(p profile.Profile) string {
 	return p.User + "@" + net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 }
-func identity(p profile.Profile) string {
-	kind := "password"
-	if p.KeyPath != "" {
-		kind = "key · " + p.KeyPath
+
+func route(t remote.Target) string {
+	label := t.User + "@" + net.JoinHostPort(t.Host, strconv.Itoa(t.Port)) + " · " + t.Auth
+	if t.KeyPath != "" {
+		label += " · " + t.KeyPath
 	}
-	return endpoint(p) + " · " + kind
+	if t.AgentFingerprint != "" {
+		label += " · " + t.AgentFingerprint
+	}
+	if t.Jump.ID != "" {
+		label = t.Jump.User + "@" + net.JoinHostPort(t.Jump.Host, strconv.Itoa(t.Jump.Port)) + " · " + t.Jump.Auth + " → " + label
+	}
+	return label
 }
+
 func (t *tab) description() string {
 	if t.local != nil {
 		return t.title() + " · " + t.local.path
@@ -108,22 +111,30 @@ func (a *app) reopen(t *tab, replace bool) {
 		a.startLocal(*t.local, old)
 		return
 	}
-	if p, ok := a.saved(t.p.ID); ok {
-		if target(p) != t.actual {
-			a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+identity(t.p)+" → "+identity(p), a.tr("使用新配置", "Use new settings"), func() { a.open(p, old) }, nil)
-			return
-		}
-		a.open(p, old)
+	p, ok := a.saved(t.p.ID)
+	if !ok {
+		p = t.p
+		p.CredentialRef, p.Binding = "", ""
+	}
+	next := destination(a.data, p)
+	if next != t.actual {
+		a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+route(t.actual)+"\n→ "+route(next), a.tr("使用新配置", "Use new settings"), func() { a.open(p, old) }, nil)
 		return
 	}
-	a.open(t.p, old)
+	a.open(p, old)
 }
+
 func (a *app) newTab(p profile.Profile, old *tab) (*tab, context.Context) {
 	if a.closing {
 		return nil, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &tab{p: p, cancel: cancel, points: a.data.Settings.Points, state: ui.NewSignal(a.tr("正在连接…", "Connecting…")), size: ui.NewSignal(""), failed: ui.NewSignal(false)}
+	t.find = ui.NewSignal(false)
+	t.matches = ui.NewSignal("")
+	if p.Terminal.Points > 0 {
+		t.points = p.Terminal.Points
+	}
 	if old == nil {
 		t.ordinal = nextOrdinal(a.tabs, p.ID)
 		a.tabs = append(a.tabs, t)
@@ -135,7 +146,14 @@ func (a *app) newTab(p profile.Profile, old *tab) (*tab, context.Context) {
 		}
 		a.tabs[i] = t
 		t.points, t.ordinal = old.points, old.ordinal
+		if old.p.Terminal.Points != p.Terminal.Points {
+			t.points = p.Terminal.Points
+			if t.points == 0 {
+				t.points = a.data.Settings.Points
+			}
+		}
 		t.label = old.label
+		t.custom = old.custom
 		a.dispose(old)
 	}
 	a.current.Set(t)
@@ -146,9 +164,11 @@ func (a *app) newTab(p profile.Profile, old *tab) (*tab, context.Context) {
 
 	return t, ctx
 }
+
 func (a *app) localTerminal() {
 	a.startLocal(localConfig{a.data.Settings.LocalShell, a.data.Settings.LocalDir}, nil)
 }
+
 func (a *app) startLocal(cfg localConfig, old *tab) {
 	t, ctx := a.newTab(profile.Profile{}, old)
 	if t == nil {
@@ -163,7 +183,12 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 			sh, err = localpty.Start(path, dir, 80, 24)
 		}
 		if sh != nil {
-			a.jobs.Go(func() { <-ctx.Done(); sh.Close() })
+			a.jobs.Go(func() {
+				<-ctx.Done()
+				if err := sh.Close(); err != nil {
+					a.post(func() { a.notice.Set(a.tr("无法确认本地作业已退出", "Could not confirm local job cleanup")) })
+				}
+			})
 		}
 		a.post(func() {
 			if ctx.Err() != nil {
@@ -183,12 +208,16 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 		})
 	})
 }
+
 func (a *app) connect(p profile.Profile, secret string, old *tab) {
 	t, ctx := a.newTab(p, old)
 	if t == nil {
 		return
 	}
-	t.actual = target(p)
+	_, saved := a.saved(p.ID)
+	t.temporary = !saved
+	t.actual = destination(a.data, p)
+	prompts := a.prompts(a.data, p, secret)
 	r, err := a.ssh.Reserve(ctx, t.actual, 80, 24)
 	if err != nil {
 		t.failed.Set(true)
@@ -197,8 +226,8 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 	}
 	t.generation = r.Generation
 	a.jobs.Go(func() {
-		shell, err := r.Open(secret, a.trust)
-		secret = ""
+		shell, err := r.OpenWith(prompts)
+		prompts = remote.Prompts{}
 		if ctx.Err() != nil {
 			if shell != nil {
 				shell.Close()
@@ -214,7 +243,14 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 				t.state.Set(a.tr("连接失败", "Connection failed") + " · " + err.Error())
 				return
 			}
+			t.details = shell.Details()
 			a.attach(ctx, t, shell)
+			if t.term != nil {
+				if _, ok := a.saved(t.p.ID); ok {
+					a.data = a.data.RecentSuccess(t.p.ID)
+					a.save()
+				}
+			}
 		})
 	})
 }
@@ -226,14 +262,7 @@ func (a *app) trust(ctx context.Context, addr, fp string) bool {
 			return
 		}
 		d := a.ask(a.tr("首次连接，核对主机指纹", "First connection · verify host key")+"\n"+addr+"\n"+fp, a.tr("信任并连接", "Trust and connect"), func() { answer <- true }, func() { answer <- false })
-		d.ctx = ctx
-		context.AfterFunc(ctx, func() {
-			a.post(func() {
-				if len(a.dialogs) > 0 && a.dialogs[0] == d {
-					a.modal.Set(false)
-				}
-			})
-		})
+		a.watchDialog(ctx, d)
 	})
 	select {
 	case b := <-answer:
@@ -246,9 +275,11 @@ func (a *app) trust(ctx context.Context, addr, fp string) bool {
 func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 	live := func() bool { return ctx.Err() == nil && !t.failed.Peek() }
 	term, err := terminal.New(terminal.Options{
-		Conn: shell, NoExitMessage: true, Font: a.font(t.points), Scrollback: 10 << 20,
+		Conn: shell, NoExitMessage: true, Font: a.fontFor(t), Scrollback: 10 << 20,
 		NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny,
-		OnDrop: func([]string) bool { return true },
+		OnSearch: func(status terminal.SearchStatus) {
+			t.matches.Set(fmt.Sprintf("%d / %d", status.Selected, status.Total))
+		}, OnDrop: func([]string) bool { return true },
 		OnPaste: func(d transfer.Data) bool {
 			b, e := d.Read(transfer.Text)
 			if e != nil || !live() {
@@ -271,9 +302,12 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 			n := t.points + z.Steps
 			if z.Reset {
 				n = a.data.Settings.Points
+				if t.p.Terminal.Points > 0 {
+					n = t.p.Terminal.Points
+				}
 			}
 			t.points = max(8, min(32, n))
-			t.term.SetFont(a.font(t.points))
+			t.term.SetFont(a.fontFor(t))
 			bump(a.treeRev)
 			return true
 		},
@@ -310,16 +344,13 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 		return
 	}
 	t.term = term
+	a.appearance(t)
 	if t.local != nil {
 		t.state.Set(t.name())
 	} else {
 		t.state.Set("SSH")
 	}
 	bump(a.revision)
-}
-
-func (a *app) font(pt int) terminal.Font {
-	return terminal.Font{Size: float32(pt) * 96 / 72 / a.c.Zoom()}
 }
 
 func (a *app) dispose(t *tab) {
@@ -358,8 +389,11 @@ func (a *app) affected(id string, source *tab) []*tab {
 	}
 	return out
 }
-func (a *app) sessionCount(id string) int          { return len(a.affected(id, nil)) }
+
+func (a *app) sessionCount(id string) int { return len(a.affected(id, nil)) }
+
 func (a *app) requestDisconnect(p profile.Profile) { a.confirmDisconnect(p.ID, nil) }
+
 func (a *app) confirmDisconnect(id string, source *tab) {
 	set := a.affected(id, source)
 	if len(set) == 0 {
@@ -372,7 +406,7 @@ func (a *app) confirmDisconnect(id string, source *tab) {
 	msg := a.tr("断开以下会话？", "Disconnect these sessions?")
 	for _, t := range set {
 		if n := counts[t.generation]; n > 0 {
-			msg += fmt.Sprintf("\n%s × %d", endpoint(t.p), n)
+			msg += fmt.Sprintf("\n%s × %d", route(t.actual), n)
 			delete(counts, t.generation)
 		}
 	}

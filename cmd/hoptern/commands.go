@@ -4,10 +4,9 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo"
-	"github.com/jacketzc/Hoptern/assets"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/assets"
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
 
@@ -67,7 +66,7 @@ func (a *app) menus() {
 				a.show(&dialog{build: func() {
 					icon("hoptern", 40)
 					ui.Text("Hoptern   v0.1.0 M2\nLightweight SSH Workspace")
-					ui.Text(a.tr("新建连接  Ctrl+Shift+N    切换标签  Ctrl+Tab\n复制 / 粘贴  Ctrl+Shift+C / V", "New connection  Ctrl+Shift+N    Switch tab  Ctrl+Tab\nCopy / paste  Ctrl+Shift+C / V"))
+					ui.Text(a.tr("复制 / 粘贴", "Copy / paste") + "  Ctrl+Shift+C / V")
 					ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
 				}})
 			})
@@ -98,56 +97,6 @@ func (a *app) zoom(step int) {
 	a.save()
 }
 
-func (a *app) shortcut(mods ui.Modifiers, k ui.Key) bool {
-	if a.modal.Peek() || a.closing || a.sidebar.Peek() && a.search.FocusWithin() {
-		return false
-	}
-	t := a.current.Peek()
-	switch mods {
-	case ui.Ctrl:
-		switch k {
-		case ui.KeyTab:
-			if len(a.tabs) > 0 {
-				a.current.Set(a.tabs[(slices.Index(a.tabs, t)+1)%len(a.tabs)])
-			}
-		case ui.KeyK:
-			a.find()
-		case ui.KeyEqual:
-			a.zoom(1)
-		case ui.KeyMinus:
-			a.zoom(-1)
-		case ui.Key0:
-			a.zoom(0)
-		default:
-			return false
-		}
-	case ui.Ctrl | ui.Shift:
-		switch k {
-		case ui.KeyN:
-			a.editor(profile.Profile{})
-		case ui.KeyQ:
-			a.quickDialog()
-		case ui.KeyL:
-			a.localTerminal()
-		case ui.KeyT:
-			if t != nil {
-				a.reopen(t, false)
-			}
-		case ui.KeyW:
-			if t != nil {
-				a.closeTab(t)
-			}
-		case ui.KeyEqual:
-			a.zoom(1)
-		default:
-			return false
-		}
-	default:
-		return false
-	}
-	return true
-}
-
 func menuIcon(name string) *mygo.MenuIcon {
 	b, _ := assets.Files.ReadFile("icons/" + name + ".svg")
 	ic, _ := mygo.NewMenuIconSVG(ui.MustParseSVG(b), true)
@@ -155,12 +104,12 @@ func menuIcon(name string) *mygo.MenuIcon {
 }
 
 func (a *app) newMenu(m *ui.Menu) {
-	m.Item(a.tr("新建连接", "New connection") + "    Ctrl+Shift+N").Icon(menuIcon("server")).OnClick(func() { a.editor(profile.Profile{}) })
-	m.Item(a.tr("快速连接", "Quick connect") + "    Ctrl+Shift+Q").Icon(menuIcon("arrow-right")).OnClick(a.quickDialog)
-	m.Item(a.tr("本地终端", "Local terminal") + "    Ctrl+Shift+L").Icon(menuIcon("terminal")).OnClick(a.localTerminal)
+	m.Item(a.tr("新建连接", "New connection") + "    " + a.keyText("new")).Icon(menuIcon("server")).OnClick(func() { a.editor(profile.Profile{}) })
+	m.Item(a.tr("快速连接", "Quick connect") + "    " + a.keyText("quick")).Icon(menuIcon("arrow-right")).OnClick(a.quickDialog)
+	m.Item(a.tr("本地终端", "Local terminal") + "    " + a.keyText("local")).Icon(menuIcon("terminal")).OnClick(a.localTerminal)
 	m.Separator()
 	t := a.current.Peek()
-	m.Item(a.tr("复制当前会话", "Duplicate session") + "    Ctrl+Shift+T").Icon(menuIcon("copy")).Disabled(t == nil).OnClick(func() {
+	m.Item(a.tr("复制当前会话", "Duplicate session") + "    " + a.keyText("duplicate")).Icon(menuIcon("copy")).Disabled(t == nil).OnClick(func() {
 		if t != nil {
 			a.reopen(t, false)
 		}

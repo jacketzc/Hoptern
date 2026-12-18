@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,17 +16,30 @@ import (
 )
 
 type Profile struct {
-	ID, Name, Group, Host, User, KeyPath string
-	Port                                 int
+	Auth, AgentFingerprint, JumpID, CredentialRef, Binding string
+	Timeout, Keepalive                                     int
+	Algorithms                                             [5]string
+	Legacy, Favorite                                       bool
+	Terminal                                               Terminal
+	ID, Name, Group, Host, User, KeyPath                   string
+	Port                                                   int
 }
 
 type Settings struct {
-	LocalShell, LocalDir string
-	Language, Theme      string
-	Zoom, Points         int
+	Terminal                                 Terminal
+	CopySelection, RightPaste, TerminalCtrlK bool
+	Algorithms                               [5]string
+	Timeout, Keepalive                       int
+	Keys                                     map[string]string
+	LocalShell, LocalDir                     string
+	Language, Theme                          string
+	Zoom, Points                             int
 }
 
 type Data struct {
+	Groups   []Group
+	Recent   []string
+	Retired  []Retired
 	Version  int
 	Profiles []Profile
 	Settings Settings
@@ -109,12 +123,17 @@ func (d Data) With(p Profile, remove bool) Data {
 		list = append(list, p)
 	}
 	d.Profiles = list
+	if _, ok := d.Find(p.ID); !ok {
+		d.Recent = slices.DeleteFunc(slices.Clone(d.Recent), func(id string) bool { return id == p.ID })
+	} else {
+		d = d.AddGroup(p.Group)
+	}
 	return d
 }
 
 // Keep an exclusive lock for the application lifetime to prevent lost updates.
 func Load(dir string) (Data, *os.File, error) {
-	d := Data{Version: 1, Settings: Settings{Zoom: 100, Points: 12}}
+	d := Data{Version: 2, Settings: Settings{Zoom: 100, Points: 12}}
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return d, nil, e
 	}
@@ -151,7 +170,7 @@ func Load(dir string) (Data, *os.File, error) {
 		e = json.Unmarshal(b, &saved)
 		if e == nil {
 			seen := map[string]bool{}
-			if saved.Version != 1 || saved.Settings.Zoom < 75 || saved.Settings.Zoom > 200 || saved.Settings.Points < 8 || saved.Settings.Points > 32 {
+			if (saved.Version != 1 && saved.Version != 2) || saved.Settings.Zoom < 75 || saved.Settings.Zoom > 200 || saved.Settings.Points < 8 || saved.Settings.Points > 32 {
 				e = Invalid
 			}
 			for _, p := range saved.Profiles {
@@ -162,6 +181,10 @@ func Load(dir string) (Data, *os.File, error) {
 				seen[p.ID] = true
 			}
 			if e == nil {
+				if err := saved.migrate(); err != nil {
+					f.Close()
+					return d, nil, err
+				}
 				return saved, f, nil
 			}
 		}

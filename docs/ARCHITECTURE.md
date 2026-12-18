@@ -7,6 +7,7 @@ Hoptern runs as one Go desktop process. The product uses the root Go module. Kee
 | `cmd/hoptern` | Process startup, library loading, desktop shell, menus, dialogs, terminal tabs and UI state |
 | `internal/profile` | Connection data, address parsing, preferences, exclusive access and atomic saves |
 | `internal/remote` | SSH authentication, host trust, shared connections, PTY channels and cleanup |
+| `internal/credential` | Linux Secret Service sessions, bound references and scoped deletion |
 | `internal/localpty` | Linux account shell resolution, PTY, session leadership and child cleanup |
 | `assets` | Embedded brand and icon SVGs, mappings and licenses |
 | `scripts` | Repeatable builds and checks |
@@ -21,6 +22,12 @@ The UI handles user intent and displays state. Keep blocking work outside UI cal
 The manager reserves a transport generation before the tab starts asynchronous setup. Confirmation compares tab identities and retirement removes that generation before network cleanup. A tab keeps the endpoint snapshot it actually opened. The profile ID remains stable across edits.
 
 Local and remote tabs share a resizable byte stream. Each local tab owns a separate controlling PTY and Linux session. No local process starts during workspace restoration.
+
+## SSH policy and storage
+
+Connection identity is a comparable snapshot of both endpoints including effective algorithm order, authentication choice, agent selection and credential version. The jump client belongs to the target transport. Each hop verifies its own raw host key. A connection probe owns a separate route, authenticates and closes it without opening a channel for a shell.
+
+Configuration version 2 preserves M1 IDs and slash paths. Explicit groups hold empty folders and fold state. Recent connections reference the original IDs. A single writer publishes immutable snapshots by atomic rename. A remembered secret is bound to the profile and route identity. Replacement first creates a fresh item, then commits the new reference and retirement queue before removing the old item. Unconfirmed creates keep a cleanup-only reference. Locked services leave cleanup pending. Interactive replies never enter profile storage.
 
 ## Future boundaries
 

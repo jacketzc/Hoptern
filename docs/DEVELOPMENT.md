@@ -15,9 +15,11 @@ go vet -tags mygo_noinspector ./cmd/hoptern ./internal/...
 
 Use isolated local fixtures and throwaway identities. For UI changes, inspect the affected interactions in the running application. Avoid image-difference tests for styling. Documentation-only changes need link and diff checks.
 
+For the VT integration cases, build first and set `MYGO_GHOSTTY_VT="$PWD/dist/libghostty-vt.so"` to the verified library. Set `HOPTERN_TEST_KEYRING=1` to include the private D-Bus and GNOME Keyring fixtures. The tests create their own bus, isolated home, temporary Agent and loopback keys. They require dbus-daemon, gnome-keyring-daemon, ssh-agent and ssh-add. Keep any desktop smoke test on a temporary home and configuration.
+
 ## Local data
 
-On Linux the default is `~/.config/hoptern/` or `$XDG_CONFIG_HOME/hoptern/`. The current app stores profile data and preferences in `profiles.json`, host trust in `known_hosts` and uses a configuration lock. Passwords and private-key passphrases are session inputs. The profile may store a key path. Never include configuration files, terminal output, real hostnames, network addresses or credentials in public examples or screenshots.
+On Linux the default is `~/.config/hoptern/` or `$XDG_CONFIG_HOME/hoptern/`. The current app stores profile data and preferences in `profiles.json`, host trust in `known_hosts` and uses a configuration lock. Passwords and private-key passphrases default to session input. Explicitly saved credentials use Linux Secret Service via github.com/godbus/dbus/v5 v5.2.2 (BSD-2-Clause). The profile may store a key path. Never include configuration files, terminal output, real hostnames, network addresses or credentials in public examples or screenshots.
 
 ## Repository hygiene
 
