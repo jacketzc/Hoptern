@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,89 +12,6 @@ import (
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
 )
-
-var algorithmNames = []string{"KEX", "Cipher", "MAC", "Host Key", "Public Key Authentication"}
-
-type algorithmForm struct {
-	values    *ui.Signal[[5]string]
-	legacy    *ui.Signal[bool]
-	inherited [5]string
-}
-
-func algorithms(v [5]string, legacy bool) *algorithmForm {
-	return &algorithmForm{ui.NewSignal(v), ui.NewSignal(legacy), [5]string{}}
-}
-
-func (a *app) algorithmEditor(f *algorithmForm, global bool) {
-	group := ui.NewSignal(algorithmNames[0])
-	ui.Text(a.tr("修改仅影响新连接，现有会话需重连", "Reconnect to apply changes to existing sessions."))
-	ui.Select(group, algorithmNames).Style(s.Width(s.Fill))
-	if !global {
-		ui.Switch(f.legacy, a.tr("仅本档案显示并允许选择遗留算法（安全性较低）", "Allow legacy choices for this profile only (less secure)"))
-	}
-	ui.Dynamic(func() {
-		i := max(0, slices.Index(algorithmNames, group.Get()))
-		raw := f.values.Get()
-		set := func(value string) { v := f.values.Peek(); v[i] = value; f.values.Set(v) }
-		available := remote.Options(!global && f.legacy.Get())[i]
-		current := raw[i]
-		if current == "" {
-			label := a.tr("继承", "Inherited")
-			if global {
-				label = a.tr("安全默认", "Secure defaults")
-			}
-			ui.Text(label)
-			current = f.inherited[i]
-			if current == "" {
-				current = strings.Join(remote.Options(false)[i], ",")
-			}
-		}
-		enabled := strings.Split(current, ",")
-		if current == "-" {
-			enabled = nil
-			ui.Text(a.tr("至少选择一种算法", "Select at least one algorithm")).Style(s.TextColor(danger))
-		}
-		ui.Button(a.tr("还原默认 / 继承", "Restore defaults / inherit")).OnClick(func() { set("") })
-		update := func(list []string) {
-			if len(list) == 0 {
-				set("-")
-			} else {
-				set(strings.Join(list, ","))
-			}
-		}
-		list := slices.Clone(enabled)
-		for _, v := range available {
-			if !slices.Contains(enabled, v) {
-				list = append(list, v)
-			}
-		}
-		for k, name := range list {
-			on := k < len(enabled)
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
-				symbol := "☐"
-				if on {
-					symbol = "☑"
-				}
-				ui.Button(symbol + " " + name).Style(s.Grow(1)).OnClick(func() {
-					v := slices.Clone(enabled)
-					if on {
-						v = slices.Delete(v, k, k+1)
-					} else {
-						v = append(v, name)
-					}
-					update(v)
-				})
-				swap := func(j int) { v := slices.Clone(enabled); v[j], v[k] = v[k], v[j]; update(v) }
-				if on && k > 0 {
-					ui.Button("↑").OnClick(func() { swap(k - 1) })
-				}
-				if on && k+1 < len(enabled) {
-					ui.Button("↓").OnClick(func() { swap(k + 1) })
-				}
-			})
-		}
-	})
-}
 
 func number(n int) *ui.Signal[string] { return ui.NewSignal(strconv.Itoa(n)) }
 
