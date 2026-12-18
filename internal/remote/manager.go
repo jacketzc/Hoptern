@@ -103,19 +103,55 @@ func (m *Manager) release(t Target, p *transport, dead bool) {
 // Open holds a reference from before dialing until cancellation, Close or
 // remote exit. confirm receives the host:port and SHA256 fingerprint.
 func (m *Manager) Open(ctx context.Context, t Target, secret string, confirm func(context.Context, string, string) bool, cols, rows int) (*Shell, error) {
-	if err := ctx.Err(); err != nil {
+	r, err := m.Reserve(ctx, t, cols, rows)
+	if err != nil {
 		return nil, err
+	}
+	return r.Open(secret, confirm)
+}
+
+// Generation identifies a single transport, including pending channel opens.
+type Generation struct{ p *transport }
+
+// Retire removes only this generation synchronously. Run the returned
+// network cleanup outside the UI thread.
+func (m *Manager) Retire(t Target, g Generation) func() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p := m.transports[t]; p != nil && p == g.p {
+		delete(m.transports, t)
+		p.cancel()
+		if c := p.client; c != nil {
+			return func() { c.Close() }
+		}
+	}
+	return func() {}
+}
+
+type Reservation struct {
+	Generation
+	m          *Manager
+	ctx        context.Context
+	t          Target
+	cols, rows int
+	once       *sync.Once
+}
+
+// Reserve takes one setup slot. Always call Open once, even after cancellation.
+func (m *Manager) Reserve(ctx context.Context, t Target, cols, rows int) (Reservation, error) {
+	if err := ctx.Err(); err != nil {
+		return Reservation{}, err
 	}
 	if err := validate(t, cols, rows); err != nil {
-		return nil, err
+		return Reservation{}, err
 	}
 	if m.dir == "" {
-		return nil, errTrustFile
+		return Reservation{}, errTrustFile
 	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return nil, net.ErrClosed
+		return Reservation{}, net.ErrClosed
 	}
 	p := m.transports[t]
 	if p == nil {
@@ -125,12 +161,23 @@ func (m *Manager) Open(ctx context.Context, t Target, secret string, confirm fun
 	}
 	if p.pending >= maxPendingSetups {
 		m.mu.Unlock()
-		return nil, errSetupBusy
+		return Reservation{}, errSetupBusy
 	}
 	p.pending++
 	p.refs++
 	m.mu.Unlock()
 
+	return Reservation{Generation{p}, m, ctx, t, cols, rows, new(sync.Once)}, nil
+}
+
+func (r Reservation) Open(secret string, confirm func(context.Context, string, string) bool) (shell *Shell, err error) {
+	err = net.ErrClosed
+	r.once.Do(func() { shell, err = r.open(secret, confirm) })
+	return
+}
+
+func (r Reservation) open(secret string, confirm func(context.Context, string, string) bool) (*Shell, error) {
+	m, ctx, t, p, cols, rows := r.m, r.ctx, r.t, r.p, r.cols, r.rows
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(p.ctx, cancel)
 	s := &Shell{release: func() {

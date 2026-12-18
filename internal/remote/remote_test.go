@@ -497,3 +497,24 @@ func TestCancelDuringHandshake(t *testing.T) {
 		t.Fatal("pending connection revived")
 	}
 }
+
+func TestRetireExactGeneration(t *testing.T) {
+	a, b := newPeer(t), newPeer(t)
+	m := manager(t, t.TempDir())
+	pending, err := m.Reserve(t.Context(), a.target, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := open(t, t.Context(), m, a.target, a.password)
+	other := open(t, t.Context(), m, b.target, b.password)
+	cleanup := m.Retire(a.target, pending.Generation)
+	fresh := open(t, t.Context(), m, a.target, a.password)
+	cleanup()
+	m.Retire(a.target, pending.Generation)()
+	if _, err = pending.Open(a.password, accept); err == nil {
+		t.Fatal("pending generation revived")
+	}
+	ended(t, old)
+	echo(t, other, "b")
+	echo(t, fresh, "a")
+}
