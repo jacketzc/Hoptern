@@ -78,6 +78,11 @@ func TestEditorProbeFailureScope(t *testing.T) {
 		if !w.HasText("Effective 15 s") || a.notice.Peek().text != "" || a.testing != nil {
 			t.Fatal("probe returned to wrong page or repeated its result")
 		}
+		w.Key(0, ui.KeyEnter)
+		w.Frame()
+		if !a.modal.Peek() || !w.HasText("Effective 15 s") {
+			t.Fatal("Enter after probe dismissed the editor or changed pages")
+		}
 		if err := w.Click("Basic"); err != nil {
 			t.Fatal(err)
 		}
@@ -159,5 +164,30 @@ func TestOptionalEditorValues(t *testing.T) {
 		if _, ok := terminalForm(v).read(); ok {
 			t.Fatal("invalid terminal setting accepted")
 		}
+	}
+}
+
+func TestFormInitialFocus(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.settings()
+	w.Frame()
+	w.Key(0, ui.KeyEnter)
+	w.Frame()
+	if !a.modal.Peek() {
+		t.Fatal("Enter closed preferences")
+	}
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	a.editor(profile.Profile{})
+	w.Frame()
+	if !w.Focused("Host") {
+		t.Fatal("new connection lost initial host focus")
+	}
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	a.editor(profile.Profile{User: "tester", Host: "host.invalid", Port: 22})
+	w.Frame()
+	if !w.Focused("Password") {
+		t.Fatal("prefilled connection lost password focus")
 	}
 }

@@ -83,6 +83,9 @@ func (a *app) formHeader(title, symbol string, page *ui.Signal[int], labels ...s
 		tabs.Choice(i).Style(s.Height(37), s.Padding(0, 6), s.TextColor(formHint), s.Checked(s.TextColor(formActive)), s.Hover(s.TextColor(formText)))
 	}
 	formRuleLine()
+	// The header close button precedes the tabs. Never let it become the
+	// default Enter action when opening a page without a focused field.
+	tabs.Choice(page.Peek()).Focus()
 	return tabs.Element
 }
 
