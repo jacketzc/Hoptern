@@ -245,7 +245,7 @@ func (a *app) editor(p profile.Profile) {
 		if p.ID != "" {
 			title = a.tr("编辑 SSH 连接", "Edit SSH connection") + " · " + p.Name
 		}
-		a.formHeader(title, "server", page, a.tr("基本", "Basic"), a.tr("高级", "Advanced"), a.tr("算法", "Algorithms"), a.tr("终端", "Terminal"))
+		tabs := a.formHeader(title, "server", page, a.tr("基本", "Basic"), a.tr("高级", "Advanced"), a.tr("算法", "Algorithms"), a.tr("终端", "Terminal"))
 		formPages(page, func(n int) {
 			switch n {
 			case 1:
@@ -330,7 +330,7 @@ func (a *app) editor(p profile.Profile) {
 							label, saveLabel, placeholder = a.tr("私钥口令", "Passphrase"), a.tr("保存时记住口令", "Remember passphrase on save"), a.tr("可选", "Optional")
 						}
 						input := formField(label, secret).Placeholder(placeholder).Password(true).OnSubmit(func() { submit(p.ID != "", true, false) })
-						if host.Peek() != "" && user.Peek() != "" {
+						if !tabs.FocusWithin() && host.Peek() != "" && user.Peek() != "" {
 							input.Focus()
 						}
 						formRow("", func() {
@@ -344,6 +344,9 @@ func (a *app) editor(p profile.Profile) {
 				if p.CredentialRef != "" {
 					formRow("", func() { ui.Checkbox(forget, a.tr("已保存 · 保存时清除", "Saved · clear on save")) })
 				}
+				if tabs.FocusWithin() {
+					return
+				}
 				if host.Peek() == "" {
 					h.Focus()
 				} else if user.Peek() == "" {
@@ -353,7 +356,7 @@ func (a *app) editor(p profile.Profile) {
 		})
 		formFooter(func() {
 			formButton(a.tr("测试连接", "Test"), func() { submit(false, false, true) })
-			messageText(problem).Tooltip(func() string { return problem.Get().text }).Style(s.Grow(1), s.Width(54), s.MinWidth(54), s.FontSize(12), s.MaxHeight(32), s.Overflow(s.Scroll))
+			formMessage(problem)
 			a.cancelButton()
 			if p.ID == "" {
 				formButton(a.tr("仅连接", "Connect once"), func() { submit(false, true, false) })

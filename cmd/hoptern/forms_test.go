@@ -99,7 +99,10 @@ func TestEditorProbeFailureScope(t *testing.T) {
 
 func TestEditorNarrowAndCancel(t *testing.T) {
 	a, w := fixtureWindow(t)
-	w.Resize(400, 300)
+	a.data.Settings.Zoom = 200
+	a.preferences()
+	w.Resize(800, 520)
+	w.Frame()
 	a.editor(profile.Profile{})
 	w.Frame()
 	a.writing = true
@@ -115,6 +118,20 @@ func TestEditorNarrowAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Frame()
+	if err := w.Click("Advanced"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	w.Key(0, ui.KeyLeft)
+	w.Frame()
+	if !w.HasText("Host") {
+		t.Fatal("left arrow did not select Basic")
+	}
+	w.Key(0, ui.KeyRight)
+	w.Frame()
+	if !w.HasText("Effective 15 s") {
+		t.Fatal("switching to Basic moved focus out of tabs")
+	}
 	if err := w.Click("Cancel"); err != nil {
 		t.Fatal(err)
 	}

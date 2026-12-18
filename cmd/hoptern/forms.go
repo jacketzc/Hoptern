@@ -58,7 +58,7 @@ func formRuleLine() {
 	ui.Box().Style(s.Height(1), s.NoShrink(true), s.Width(s.Fill), s.Background(formRule))
 }
 
-func (a *app) formHeader(title, symbol string, page *ui.Signal[int], labels ...string) {
+func (a *app) formHeader(title, symbol string, page *ui.Signal[int], labels ...string) ui.Element {
 	inset := formInset()
 	size := a.c.Size()
 	ui.Row().Style(s.Height(func() float32 {
@@ -83,6 +83,7 @@ func (a *app) formHeader(title, symbol string, page *ui.Signal[int], labels ...s
 		tabs.Choice(i).Style(s.Height(37), s.Padding(0, 6), s.TextColor(formHint), s.Checked(s.TextColor(formActive)), s.Hover(s.TextColor(formText)))
 	}
 	formRuleLine()
+	return tabs.Element
 }
 
 func (a *app) cancelForm() {
@@ -164,4 +165,17 @@ func (a *app) cancelButton() {
 
 func primaryAction(label string) ui.Element {
 	return ui.PrimaryButton(label).Style(s.Height(32), s.Radius(5), s.Padding(0, 13), s.NoShrink(true), s.Background(formPrimary), s.TextColor(formOnPrimary), s.FontWeight(s.Semibold), s.Hover(s.Opacity(0.9)))
+}
+
+// A fixed viewport keeps long errors inside the footer even at maximum zoom.
+func formMessage(problem *ui.Signal[message]) {
+	size := ui.Current().Size()
+	ui.Column().Style(s.Grow(1), s.MinWidth(func() float32 {
+		if size.Get().Width < 500 {
+			return 136
+		}
+		return 54
+	}), s.NoShrink(true), s.Height(32), s.Overflow(s.Scroll)).Tooltip(func() string { return problem.Get().text }).Children(func() {
+		messageText(problem).Style(s.Width(s.Fill), s.FontSize(12), s.NoShrink(true))
+	})
 }
