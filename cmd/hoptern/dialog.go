@@ -13,9 +13,10 @@ import (
 )
 
 type dialog struct {
-	ctx    context.Context
-	build  func()
-	cancel func()
+	restore *tab
+	ctx     context.Context
+	build   func()
+	cancel  func()
 }
 
 func (a *app) show(d *dialog) {
@@ -46,7 +47,7 @@ func (a *app) dialogHost() {
 			d.cancel()
 		}
 		if d.cancel != nil && len(a.dialogs) == 0 {
-			if t := a.current.Peek(); t != nil && t.term != nil {
+			if t := d.restore; t != nil && t.term != nil {
 				a.post(func() {
 					if !a.modal.Peek() && a.current.Peek() == t {
 						t.view.Focus()
@@ -142,7 +143,7 @@ func (a *app) editor(p profile.Profile) {
 	name, group, host, port, user, path, secret := ui.NewSignal(p.Name), ui.NewSignal(p.Group), ui.NewSignal(p.Host), ui.NewSignal(strconv.Itoa(p.Port)), ui.NewSignal(p.User), ui.NewSignal(p.KeyPath), ui.NewSignal("")
 	key := ui.NewSignal(p.KeyPath != "")
 	problem := ui.NewSignal("")
-	a.show(&dialog{cancel: func() { secret.Set("") }, build: func() {
+	a.show(&dialog{restore: a.current.Peek(), cancel: func() { secret.Set("") }, build: func() {
 		submit := func(save, connect bool) {
 			q := profile.Profile{ID: p.ID, Name: name.Peek(), Group: strings.Trim(group.Peek(), " /"), User: user.Peek(), Host: host.Peek()}
 			q.Port, _ = strconv.Atoi(port.Peek())
@@ -323,7 +324,7 @@ func (a *app) pickKey(key *ui.Signal[bool], path, problem *ui.Signal[string]) {
 
 func (a *app) quickDialog() {
 	addr, problem := ui.NewSignal(""), ui.NewSignal("")
-	a.show(&dialog{cancel: func() { addr.Set("") }, build: func() {
+	a.show(&dialog{restore: a.current.Peek(), cancel: func() { addr.Set("") }, build: func() {
 		next := func() {
 			p, err := profile.Parse(addr.Peek())
 			if err != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
@@ -110,6 +111,25 @@ func TestWorkspaceLocal(t *testing.T) {
 	if !w.Focused("Terminal") {
 		t.Fatal("menu cancel lost focus")
 	}
+	a.find()
+	w.Frame()
+	w.Frame()
+	if !a.search.FocusWithin() {
+		t.Fatal("sidebar focus")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan bool, 1)
+	go func() { result <- a.trust(ctx, "fixture.invalid:22", "SHA256:fixture") }()
+	wait(func() bool { return a.modal.Peek() })
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	w.Frame()
+	if <-result || !a.search.FocusWithin() {
+		t.Fatal("background confirmation stole focus")
+	}
+	first.view.Focus()
+	w.Frame()
 	w.Type("exit 6")
 	w.Key(0, ui.KeyEnter)
 	wait(func() bool { return first.failed.Peek() })
@@ -205,5 +225,24 @@ func TestReopenChangedKey(t *testing.T) {
 	w.Frame()
 	if a.current.Peek() != old || len(a.tabs) != 1 {
 		t.Fatal("cancel replaced tab")
+	}
+}
+
+func TestDragTitles(t *testing.T) {
+	for _, width := range []float32{160, 64, 36} {
+		left, right := &tab{label: "left", ordinal: 1}, &tab{label: "right", ordinal: 1}
+		a := &app{tabs: []*tab{left, right}, language: ui.NewSignal("en"), current: ui.NewSignal[*tab](nil), revision: ui.NewSignal(0)}
+		w := ui.NewTester(func() {
+			ui.Row().Children(func() {
+				a.tabButton(left, 1, width, false, true)
+				a.tabButton(right, 2, width, false, false)
+			})
+		}, 400, 60)
+		w.Frame()
+		w.Drag(ui.Point{X: 10, Y: 16}, ui.Point{X: width + 10, Y: 16})
+		w.Close()
+		if a.tabs[0] != right {
+			t.Errorf("title drag at %g", width)
+		}
 	}
 }

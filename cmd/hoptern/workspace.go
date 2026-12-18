@@ -272,13 +272,13 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 		row.Style(s.Hover(s.Background(selected)))
 	}
 	hover := ui.NewSignal(false)
-	row.Drag(t).OnDrop(func(from *tab, _ ui.Point) {
+	row.OnDrop(func(from *tab, _ ui.Point) {
 		if moveTab(a.tabs, from, t) {
 			bump(a.revision)
 		}
 	}).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).OnHover(hover.Set).Children(func() {
 		title := t.description()
-		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).OnPointer(func(e ui.PointerEvent) {
+		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).Drag(t).OnPointer(func(e ui.PointerEvent) {
 			if !active && width < 96 && e.Kind == ui.PointerPress && e.Button == 0 && e.X >= width-24 {
 				a.current.Set(t)
 			}
