@@ -16,11 +16,12 @@ import (
 )
 
 var (
-	ErrInvalid     = errors.New("invalid credential identity or reference")
-	ErrUnavailable = errors.New("Secret Service unavailable")
-	ErrLocked      = errors.New("keyring locked or interaction required")
-	ErrNotFound    = errors.New("saved credential not found")
-	ErrMismatch    = errors.New("ambiguous or mismatched credential")
+	ErrInvalid        = errors.New("invalid credential identity or reference")
+	ErrUnavailable    = errors.New("Secret Service unavailable")
+	ErrLocked         = errors.New("keyring locked or interaction required")
+	ErrNotFound       = errors.New("saved credential not found")
+	ErrMismatch       = errors.New("ambiguous or mismatched credential")
+	ErrCleanupPending = errors.New("credential cleanup not yet confirmed")
 )
 
 const (
@@ -29,6 +30,9 @@ const (
 	itemInterface                       = "org.freedesktop.Secret.Item"
 	collectionInterface                 = "org.freedesktop.Secret.Collection"
 	timeout                             = 5 * time.Second
+	// Carry the distinction across Store instances and persisted retry queues.
+	// Only Delete accepts this wrapper. It is never a service attribute.
+	pendingPrefix = "pending:"
 )
 
 // Store opens a private, time-limited bus connection for each operation.
@@ -60,9 +64,9 @@ func attributes(id, binding, ref string) (map[string]string, error) {
 
 // Put creates a new item without replacing any previous version. The binding
 // is a hex SHA-256 digest of the non-secret connection identity. Commit the
-// new reference before deleting the old one. On error a nonempty reference is
-// only for retrying Delete if rollback could not be confirmed. Rollback has
-// a separate one-second budget even when the original caller canceled.
+// new reference before deleting the old one. On error, keep any nonempty
+// reference unchanged with id and binding for Delete retries only. Rollback
+// has a separate one-second budget even when the original caller canceled.
 func (s *Store) Put(ctx context.Context, id, binding, secret string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -104,11 +108,15 @@ func (s *Store) Put(ctx context.Context, id, binding, secret string) (string, er
 	}
 	var item, prompt dbus.ObjectPath
 	err = c.call(collection, collectionInterface+".CreateItem", props, session.encrypt(secret), false).Store(&item, &prompt)
+	// A denial during verification cannot undo a successful CreateItem.
+	rejected := false
 	switch {
 	case err != nil:
 		err = safeError(ctx, err)
+		rejected = err == ErrLocked
 	case prompt != "/":
 		err = ErrLocked
+		rejected = item == "/"
 	case item == "/":
 		err = ErrUnavailable
 	default:
@@ -122,10 +130,10 @@ func (s *Store) Put(ctx context.Context, id, binding, secret string) (string, er
 	// trust an object path from a failed call or sweep by profile alone.
 	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer stop()
-	if rollback := remove(cleanup, attrs); rollback == nil || (rollback == ErrNotFound && err == ErrLocked) {
+	if rollback := remove(cleanup, attrs); rollback == nil || (rollback == ErrNotFound && rejected) {
 		return "", err
 	}
-	return ref, err
+	return pendingPrefix + ref, err
 }
 
 func (s *Store) Get(ctx context.Context, id, binding, ref string) (string, error) {
@@ -156,10 +164,13 @@ func (s *Store) Get(ctx context.Context, id, binding, ref string) (string, error
 	return session.decrypt(value)
 }
 
-// Delete is idempotent so failed rollbacks and old-item cleanup can be retried.
+// Delete is idempotent for ordinary references. For a failed Put's cleanup
+// reference, a miss returns ErrCleanupPending: creation may still be in flight
+// or hidden. Keep retrying that reference until Delete confirms removal.
 func (s *Store) Delete(ctx context.Context, id, binding, ref string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	ref, pending := strings.CutPrefix(ref, pendingPrefix)
 	attrs, err := attributes(id, binding, ref)
 	if err != nil {
 		return err
@@ -167,11 +178,12 @@ func (s *Store) Delete(ctx context.Context, id, binding, ref string) error {
 	if err := remove(ctx, attrs); err != ErrNotFound {
 		return err
 	}
+	if pending {
+		return ErrCleanupPending
+	}
 	return nil
 }
 
-// A missing item is success for Delete. During rollback it can also mean
-// CreateItem is still in flight, so preserve that distinction for Put.
 func remove(ctx context.Context, attrs map[string]string) error {
 	c, err := connect(ctx)
 	if err != nil {

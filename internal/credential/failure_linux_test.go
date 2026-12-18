@@ -82,19 +82,20 @@ func TestSession(t *testing.T) {
 	}
 }
 
-// This substitute persists the attributes, then fails the create reply.
-// It never receives the plaintext in the CreateItem message.
-func TestB2FailedCreate(t *testing.T) {
+const testItem = root + "/collection/test/1"
+
+type createFixture struct {
+	current                          atomic.Pointer[map[string]string]
+	deny, duplicate, changed, hidden atomic.Bool
+	searches, deletes                atomic.Int32
+}
+
+func (f *createFixture) serve(t *testing.T, secret string, create func(map[string]string) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error)) {
+	t.Helper()
 	bus, _ := privateBus(t)
 	const collection = root + "/collection/test"
-	const item = collection + "/1"
+	const item = testItem
 	const props = "org.freedesktop.DBus.Properties"
-	secret := rand.Text()
-	var current atomic.Pointer[map[string]string]
-	var deny, duplicate, changed, interrupt atomic.Bool
-	canceled, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var deletes atomic.Int32
 	export := func(path dbus.ObjectPath, iface string, methods map[string]any) {
 		t.Helper()
 		if err := bus.ExportMethodTable(methods, path, iface); err != nil {
@@ -110,10 +111,11 @@ func TestB2FailedCreate(t *testing.T) {
 			return dbus.MakeVariant([]byte{4}), "/session", nil
 		},
 		"SearchItems": func(attrs map[string]string) ([]dbus.ObjectPath, []dbus.ObjectPath, *dbus.Error) {
-			if p := current.Load(); p == nil || !maps.Equal(attrs, *p) {
+			f.searches.Add(1)
+			if p := f.current.Load(); f.hidden.Load() || p == nil || !maps.Equal(attrs, *p) {
 				return nil, nil, nil
 			}
-			if duplicate.Load() {
+			if f.duplicate.Load() {
 				return []dbus.ObjectPath{item, item}, nil, nil
 			}
 			return []dbus.ObjectPath{item}, nil, nil
@@ -129,17 +131,16 @@ func TestB2FailedCreate(t *testing.T) {
 			if !ok || replace || err != nil || bytes.Contains(meta, []byte(secret)) || bytes.Contains(v.Value, []byte(secret)) || fields[itemInterface+".Label"].Value() != "Hoptern SSH" {
 				t.Error("unsafe create request")
 			}
-			current.Store(&attrs)
-			if interrupt.Load() {
-				cancel()
-			}
-			return "/", "/", dbus.NewError("org.freedesktop.Secret.Error.Failed", []any{secret})
+			return create(attrs)
 		},
 	})
 	export(item, props, map[string]any{
 		"Get": func(string, string) (dbus.Variant, *dbus.Error) {
-			attrs := maps.Clone(*current.Load())
-			if changed.Load() {
+			if f.hidden.Load() {
+				return dbus.Variant{}, dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{secret})
+			}
+			attrs := maps.Clone(*f.current.Load())
+			if f.changed.Load() {
 				attrs["binding"] = bindingB
 			}
 			return dbus.MakeVariant(attrs), nil
@@ -147,43 +148,138 @@ func TestB2FailedCreate(t *testing.T) {
 	})
 	export(item, itemInterface, map[string]any{
 		"Delete": func() (dbus.ObjectPath, *dbus.Error) {
-			deletes.Add(1)
-			if deny.Load() {
+			f.deletes.Add(1)
+			if f.deny.Load() {
 				return "/", dbus.NewError("org.freedesktop.Secret.Error.IsLocked", []any{secret})
 			}
-			current.Store(nil)
+			f.current.Store(nil)
 			return "/", nil
 		},
 	})
 	if _, err := bus.RequestName(service, dbus.NameFlagDoNotQueue); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// This substitute persists the attributes, then fails the create reply.
+func TestB2FailedCreate(t *testing.T) {
+	var f createFixture
+	secret := rand.Text()
+	var interrupt atomic.Bool
+	canceled, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.serve(t, secret, func(attrs map[string]string) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
+		f.current.Store(&attrs)
+		if interrupt.Load() {
+			cancel()
+		}
+		return "/", "/", dbus.NewError("org.freedesktop.Secret.Error.Failed", []any{secret})
+	})
 	s, ctx := New(), t.Context()
-	if ref, err := s.Put(ctx, "A", bindingA, secret); err != ErrUnavailable || ref != "" || current.Load() != nil || deletes.Load() != 1 {
+	if ref, err := s.Put(ctx, "A", bindingA, secret); err != ErrUnavailable || ref != "" || f.current.Load() != nil || f.deletes.Load() != 1 {
 		t.Fatal("failed create not rolled back")
 	}
-	deny.Store(true)
+	f.deny.Store(true)
 	ref, err := s.Put(ctx, "A", bindingA, secret)
-	if err != ErrUnavailable || !validHex(ref) || current.Load() == nil || deletes.Load() != 2 {
+	if err != ErrUnavailable || ref == "" || f.current.Load() == nil || f.deletes.Load() != 2 {
 		t.Fatal("lost retry reference")
 	}
-	deny.Store(false)
-	for _, flag := range []*atomic.Bool{&changed, &duplicate} {
+	if got, err := s.Get(ctx, "A", bindingA, ref); err != ErrInvalid || got != "" {
+		t.Fatal("cleanup reference accepted for reading")
+	}
+	itemRef := (*f.current.Load())["reference"]
+	if !validHex(itemRef) {
+		t.Fatal("invalid item reference")
+	}
+	f.deny.Store(false)
+	for _, flag := range []*atomic.Bool{&f.changed, &f.duplicate} {
 		flag.Store(true)
-		if err := s.Delete(ctx, "A", bindingA, ref); err != ErrMismatch || deletes.Load() != 2 {
+		if err := s.Delete(ctx, "A", bindingA, ref); err != ErrMismatch || f.deletes.Load() != 2 {
 			t.Fatal("unsafe deletion")
 		}
-		if got, err := s.Get(ctx, "A", bindingA, ref); err != ErrMismatch || got != "" {
+		if got, err := s.Get(ctx, "A", bindingA, itemRef); err != ErrMismatch || got != "" {
 			t.Fatal("unsafe read")
 		}
 		flag.Store(false)
 	}
-	if err := s.Delete(ctx, "A", bindingA, ref); err != nil || current.Load() != nil || deletes.Load() != 3 {
+	if err := s.Delete(ctx, "A", bindingA, ref); err != nil || f.current.Load() != nil || f.deletes.Load() != 3 {
 		t.Fatal("orphan retry failed")
 	}
 	interrupt.Store(true)
-	if ref, err := s.Put(canceled, "A", bindingA, secret); err != context.Canceled || ref != "" || current.Load() != nil || deletes.Load() != 4 {
+	if ref, err := s.Put(canceled, "A", bindingA, secret); err != context.Canceled || ref != "" || f.current.Load() != nil || f.deletes.Load() != 4 {
 		t.Fatal("canceled create not rolled back")
+	}
+}
+
+func TestB2DeniedBeforeCreate(t *testing.T) {
+	var f createFixture
+	secret := rand.Text()
+	f.serve(t, secret, func(map[string]string) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
+		return "/", "/", dbus.NewError("org.freedesktop.Secret.Error.IsLocked", []any{secret})
+	})
+	if ref, err := New().Put(t.Context(), "A", bindingA, secret); err != ErrLocked || ref != "" {
+		t.Fatal("rejected creation left a spurious cleanup reference")
+	}
+}
+
+func TestB2DeniedAfterCreate(t *testing.T) {
+	var f createFixture
+	secret := rand.Text()
+	f.serve(t, secret, func(attrs map[string]string) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
+		f.current.Store(&attrs)
+		f.hidden.Store(true)
+		return testItem, "/", nil
+	})
+	ctx := t.Context()
+	ref, err := New().Put(ctx, "A", bindingA, secret)
+	if err != ErrLocked || ref == "" || f.current.Load() == nil || f.searches.Load() != 1 {
+		t.Fatal("lost reference after verification was denied")
+	}
+	if err := New().Delete(ctx, "A", bindingA, ref); err != ErrCleanupPending {
+		t.Fatal("hidden item reported as removed")
+	}
+	f.hidden.Store(false)
+	if err := New().Delete(ctx, "A", bindingB, ref); err != ErrCleanupPending || f.deletes.Load() != 0 {
+		t.Fatal("cleanup crossed identity bindings")
+	}
+	if err := New().Delete(ctx, "A", bindingA, ref); err != nil || f.current.Load() != nil || f.deletes.Load() != 1 {
+		t.Fatal("visible item not recovered")
+	}
+}
+
+func TestB2LateCreate(t *testing.T) {
+	var f createFixture
+	secret := rand.Text()
+	ctx := t.Context()
+	canceled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	release, created := make(chan struct{}), make(chan struct{})
+	f.serve(t, secret, func(attrs map[string]string) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
+		// Hold creation until both rollback and the caller's retry have missed.
+		cancel()
+		select {
+		case <-release:
+			f.current.Store(&attrs)
+			close(created)
+		case <-ctx.Done():
+		}
+		return testItem, "/", nil
+	})
+	ref, err := New().Put(canceled, "A", bindingA, secret)
+	if err != context.Canceled || ref == "" {
+		t.Fatal("missing late-create reference")
+	}
+	if err := New().Delete(ctx, "A", bindingA, ref); err != ErrCleanupPending || f.searches.Load() != 2 {
+		t.Error("in-flight create reported as removed")
+	}
+	close(release)
+	select {
+	case <-created:
+	case <-time.After(2 * time.Second):
+		t.Fatal("create did not finish")
+	}
+	if err := New().Delete(ctx, "A", bindingA, ref); err != nil || f.current.Load() != nil || f.deletes.Load() != 1 {
+		t.Fatal("late item not recovered")
 	}
 }
 
