@@ -83,9 +83,8 @@ func interactive(t *testing.T, dir string) *Shell {
 
 func drain(t *testing.T, s *Shell) []byte {
 	t.Helper()
-	if err := s.master.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	timer := time.AfterFunc(5*time.Second, func() { s.Close() })
+	defer timer.Stop()
 	data, err := io.ReadAll(s)
 	if err != nil {
 		t.Fatal(err)

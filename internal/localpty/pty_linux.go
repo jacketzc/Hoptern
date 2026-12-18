@@ -1,13 +1,16 @@
 package localpty
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -20,6 +23,10 @@ type Shell struct {
 	done       chan struct{}
 	code       int   // published by closing done
 	cleanupErr error // published by closing done
+
+	readMu   sync.Mutex
+	draining atomic.Bool
+	tail     bytes.Buffer
 
 	once     sync.Once
 	closeErr error
@@ -104,14 +111,47 @@ func (s *Shell) Resize(cols, rows int) error {
 	return ioctl(s.master, syscall.TIOCSWINSZ, unsafe.Pointer(&size))
 }
 
-func (s *Shell) Read(p []byte) (int, error) {
-	n, err := s.master.Read(p)
-	// Linux reports EIO once the last slave closes and queued bytes drain.
-	if errors.Is(err, syscall.EIO) || err == io.EOF {
-		s.master.Close()
-		return n, io.EOF
+// A process which left our session may still have a slave descriptor. Wake
+// the current reader, then take over reading with a fixed time and byte
+// budget. Wait may precede the final Read, so retain the queued bytes.
+func (s *Shell) finishOutput() error {
+	s.draining.Store(true)
+	s.master.SetReadDeadline(time.Now())
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	defer s.master.Close()
+	if err := s.master.SetReadDeadline(time.Now().Add(25 * time.Millisecond)); err != nil {
+		if _, statErr := s.master.Stat(); errors.Is(statErr, os.ErrClosed) {
+			return nil
+		}
+		return err
 	}
-	return n, err
+	_, err := io.Copy(&s.tail, io.LimitReader(s.master, 1<<20))
+	if errors.Is(err, syscall.EIO) || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, os.ErrClosed) {
+		return nil
+	}
+	return err
+}
+
+func (s *Shell) Read(p []byte) (int, error) {
+	s.readMu.Lock()
+	if !s.draining.Load() {
+		n, err := s.master.Read(p)
+		if !errors.Is(err, os.ErrDeadlineExceeded) || !s.draining.Load() {
+			s.readMu.Unlock()
+			// Linux reports EIO when the last slave closes.
+			if errors.Is(err, syscall.EIO) || err == io.EOF {
+				s.master.Close()
+				return n, io.EOF
+			}
+			return n, err
+		}
+	}
+	s.readMu.Unlock()
+	<-s.done
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	return s.tail.Read(p)
 }
 
 func (s *Shell) Write(p []byte) (int, error) {

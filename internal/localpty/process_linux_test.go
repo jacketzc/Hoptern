@@ -66,7 +66,8 @@ exec sleep 60
 	}
 	for _, pid := range []int{background, foreground} {
 		pgid, err := syscall.Getpgid(pid)
-		if err != nil || pgid == leader || !inSession(pid, leader) {
+		member, checkErr := inSession(pid, leader)
+		if err != nil || pgid == leader || checkErr != nil || !member {
 			t.Fatal("job did not start in a separate process group")
 		}
 	}
