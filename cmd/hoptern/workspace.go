@@ -116,10 +116,6 @@ func (a *app) tree() {
 			})
 		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-			ui.TextInput(a.quick).Placeholder("user@host:port").OnSubmit(a.quickConnect).Style(s.Grow(1), s.MinWidth(0))
-			tool("terminal", a.tr("快速连接", "Quick connect"), 16, a.quickConnect)
-		})
-		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 			a.search = ui.TextInput(a.query).Placeholder(a.tr("查找连接", "Find connections")).Search().Style(s.Grow(1), s.MinWidth(0))
 			tool("search", a.tr("查找连接", "Find connections"), 16, a.find)
 		})
