@@ -173,3 +173,58 @@ func TestAlgorithmNarrowName(t *testing.T) {
 		t.Fatal("expected the truncated name and a full name tooltip")
 	}
 }
+
+func TestAlgorithmStoredDuplicates(t *testing.T) {
+	names := remote.Options(false)[0]
+	first, second := names[1], names[2]
+	padded := " " + first + "\t"
+	for _, tc := range []struct {
+		name, stored, remove, want string
+	}{
+		{"exact", first + "," + first + "," + second, "1", first + "," + second},
+		{"padded", padded + "," + second + "," + first, "3", padded + "," + second},
+		{"blank", first + ",  ," + second, "2", first + "," + second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := algorithms([5]string{tc.stored}, false)
+			w := algoWindow(t, f, false, "en", 624)
+			target := remote.Target{Host: "fixture.invalid", Port: 22, User: "tester", Algorithms: f.values.Peek()}
+			if target.Algorithms[0] != tc.stored || remote.Validate(target) == nil {
+				t.Fatal("opening the editor must preserve the invalid list for validation")
+			}
+			for _, rank := range []string{"1", "2", "3"} {
+				if !w.HasExactText(rank) {
+					t.Fatalf("missing rank %s", rank)
+				}
+			}
+			// Select the checkbox by rank, even when multiple rows have the same name.
+			box, ok := w.Find(first)
+			if !ok || !w.Checked(first) {
+				t.Fatal("missing checked algorithm")
+			}
+			rank, _ := w.Find(tc.remove)
+			w.ClickAt(ui.Point{X: box.Center().X, Y: rank.Center().Y})
+			w.Frame()
+			target.Algorithms = f.values.Peek()
+			if got := target.Algorithms[0]; got != tc.want || remote.Validate(target) != nil {
+				t.Fatalf("removed wrong entry: got %q, want %q", got, tc.want)
+			}
+			if !w.Checked(first) || !w.Checked(second) || w.HasExactText("3") {
+				t.Fatal("remaining choices must stay checked and ranked")
+			}
+		})
+	}
+}
+
+func TestAlgorithmEmptyTokenCannotInherit(t *testing.T) {
+	name := remote.Options(false)[0][0]
+	f := algorithms([5]string{name + ","}, false)
+	w := algoWindow(t, f, true, "en", 624)
+	if !w.Checked("Empty algorithm name") || f.values.Peek()[0] != name+"," {
+		t.Fatal("empty entry hidden or rewritten")
+	}
+	algoClick(t, w, name)
+	if f.values.Peek()[0] != "-" || !w.HasText("Select at least one algorithm") {
+		t.Fatal("a lone empty entry must not become secure defaults")
+	}
+}

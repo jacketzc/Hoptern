@@ -83,6 +83,25 @@ func (a *app) algoGroupLabel(group string) string {
 	}
 }
 
+// Match SSH's whitespace handling without changing the stored tokens. Even
+// invalid duplicate entries need independent controls so they can be removed.
+type algoRowKey struct {
+	name       string
+	occurrence int
+}
+
+func (key algoRowKey) algoPosition(list []string) int {
+	for i, raw := range list {
+		if strings.TrimSpace(raw) == key.name {
+			key.occurrence--
+			if key.occurrence == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 func (a *app) algoTable(f *algorithmForm, global bool, i int) {
 	enabled := ui.NewMemoFunc(func() []string {
 		current := f.values.Get()[i]
@@ -98,21 +117,27 @@ func (a *app) algoTable(f *algorithmForm, global bool, i int) {
 			return strings.Split(current, ",")
 		}
 	}, slices.Equal[[]string])
-	rows := func() []string {
-		list := slices.Clone(enabled.Get())
+	rows := func() []algoRowKey {
+		var list []algoRowKey
+		seen := make(map[string]int)
+		for _, raw := range enabled.Get() {
+			name := strings.TrimSpace(raw)
+			seen[name]++
+			list = append(list, algoRowKey{name, seen[name]})
+		}
 		for _, name := range remote.Options(!global && f.legacy.Get())[i] {
-			if !slices.Contains(list, name) {
-				list = append(list, name)
+			if seen[name] == 0 {
+				list = append(list, algoRowKey{name, 1})
 			}
 		}
 		return list
 	}
 	update := func(list []string) {
-		if len(list) == 0 {
-			f.algoSet(i, "-") // Explicitly empty, never silently inherit.
-			return
+		value := strings.Join(list, ",")
+		if value == "" {
+			value = "-" // An empty list or a lone empty token must never inherit.
 		}
-		f.algoSet(i, strings.Join(list, ","))
+		f.algoSet(i, value)
 	}
 	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.BorderWidth(1), s.BorderColor(border),
 		s.Radius(6), s.Overflow(s.Clip)).Children(func() {
@@ -124,17 +149,27 @@ func (a *app) algoTable(f *algorithmForm, global bool, i int) {
 		})
 		ui.Column().Style(s.Width(s.Fill), s.MaxHeight(8*31), s.Overflow(s.Scroll)).Children(func() {
 			// Keep each control with its algorithm while the order changes.
-			ui.For(rows, func(name string) string { return name }, func(name string) {
-				a.algoRow(name, enabled, update)
+			ui.For(rows, func(key algoRowKey) algoRowKey { return key }, func(key algoRowKey) {
+				a.algoRow(key, enabled, update)
 			})
 		})
 	})
 }
 
-func (a *app) algoRow(name string, enabled ui.Reader[[]string], update func([]string)) {
-	pos := ui.NewMemo(func() int { return slices.Index(enabled.Get(), name) })
-	checked := ui.NewSignal(pos.Peek() >= 0)
-	ui.Effect(func() { checked.Set(pos.Get() >= 0) })
+func (a *app) algoRow(key algoRowKey, enabled ui.Reader[[]string], update func([]string)) {
+	name := key.name
+	if name == "" {
+		name = a.tr("空算法名", "Empty algorithm name")
+	}
+	pos := ui.NewSignal(-1)
+	checked := ui.NewSignal(false)
+	// Removing the first of two adjacent duplicates can leave the same key
+	// at the same index. Refresh the checkbox on every list change.
+	ui.Effect(func() {
+		i := key.algoPosition(enabled.Get())
+		pos.Set(i)
+		checked.Set(i >= 0)
+	})
 	row := ui.Row().Style(s.Width(s.Fill), s.Height(31), s.NoShrink(true), s.Align(s.Center), s.PaddingRight(10),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(border), s.Hover(s.Background(bar)))
 	ctx := ui.Current()
@@ -156,7 +191,7 @@ func (a *app) algoRow(name string, enabled ui.Reader[[]string], update func([]st
 				if i := pos.Peek(); i >= 0 {
 					v = slices.Delete(v, i, i+1)
 				} else {
-					v = append(v, name)
+					v = append(v, key.name)
 				}
 				apply(v)
 			})
