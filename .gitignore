@@ -1,2 +1,18 @@
+# Local builds, candidate binaries and experiment output
 /.build/
 /dist/
+/artifacts/
+/T0-R*/
+/hoptern
+/hoptern.exe
+
+# Local development records
+/M[0-9]*-REPORT.md
+/T0-REPORT.md
+/Hoptern-*-Local-AutoDev.md
+/coverage.out
+/coverage.html
+
+# Private local app data, if redirected to the repository root
+/profiles.json
+/known_hosts

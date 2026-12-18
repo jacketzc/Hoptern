@@ -1,7 +1,0 @@
-=== RUN   TestNoClipboardWrite
---- PASS: TestNoClipboardWrite (0.01s)
-=== RUN   TestClipboardReadDeny
---- PASS: TestClipboardReadDeny (0.00s)
-PASS
-ok  	github.com/egoist/mygo/plugins/terminal	0.079s
-exit=0

@@ -1,5 +1,0 @@
-measure.exe [kernel32.dll]
-ghostty-vt.dll [KERNEL32.dll api-ms-win-crt-environment-l1-1-0.dll api-ms-win-crt-heap-l1-1-0.dll api-ms-win-crt-private-l1-1-0.dll api-ms-win-crt-runtime-l1-1-0.dll api-ms-win-crt-stdio-l1-1-0.dll api-ms-win-crt-string-l1-1-0.dll ntdll.dll]
-measure [libc.so.6 libdl.so.2 libpthread.so.0]
-libghostty-vt.so [libc.so.6 libm.so.6 librt.so.1]
-exit=0

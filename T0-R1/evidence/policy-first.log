@@ -1,9 +1,0 @@
-2026/12/15 16:46:03 server resize=76x20
-2026/12/15 16:46:05 OSC52 deny empty read response=false clipboard sequence unchanged=true
-2026/12/15 16:46:05 server drained
-panic: policy observation incomplete
-
-goroutine 1 [running, locked to thread]:
-main.main()
-	./policy_windows.go:64 +0x374
-exit=2
