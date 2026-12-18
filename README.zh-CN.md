@@ -17,10 +17,12 @@ bash scripts/build-linux.sh
 
 ## 第一次连接
 
-输入 `user@host:port` 或 `user@[IPv6]:port`，选择认证方式，通过可信渠道核对主机指纹后再确认。Ctrl+Shift+T 在当前连接上新建 Shell，Ctrl+Shift+W 关闭单个标签。断开主机会影响该档案的全部会话。
+输入 `user@host:port` 或 `user@[IPv6]:port`，选择认证方式，通过可信渠道核对主机指纹后再确认。Ctrl+Shift+T 在当前连接上新建 Shell，Ctrl+Shift+W 关闭单个标签。标签内断开主机只影响同一条 SSH 连接上的会话。连接树可在确认后断开该档案所有代次的连接。
+
+从文件菜单或标签栏加号新建连接（Ctrl+Shift+N）、快速连接（Ctrl+Shift+Q）或打开 Linux 本地终端（Ctrl+Shift+L）。仅连接不会保存档案，可在标签菜单中另存。每个本地标签使用独立的交互式 Shell 和 PTY。在设置中填写 Shell 和初始目录的绝对路径，留空时使用系统账户的 Shell 和主目录。
 
 配置和主机信任保存在用户配置目录，详见[本地数据](docs/DEVELOPMENT.md#local-data)。
 
 ## 开发范围
 
-当前支持 Linux amd64。本地终端、SFTP 传输、端口映射和 Windows 安装包仍在规划中。功能状态以当前分支实际实现为准。
+当前支持 Linux amd64。SFTP 传输、端口映射和 Windows 安装包仍在规划中。功能状态以当前分支实际实现为准。

@@ -79,7 +79,7 @@ func (a *app) mount() {
 					tool("settings", a.tr("设置", "Settings"), 20, a.settings)
 				})
 				ui.Show(a.sidebar, func() {
-					ui.Split(width, a.tree, a.workspace).Limits(ui.SplitLimits{FirstMin: 190, SecondMin: 130}).Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill))
+					ui.Split(width, a.tree, a.workspace).Limits(ui.SplitLimits{FirstMin: 190, SecondMin: 220}).Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill))
 				}, a.workspace)
 			})
 			a.status()
@@ -193,7 +193,7 @@ func (a *app) node(p profile.Profile, depth int) {
 		m.Item(a.tr("新终端", "New terminal")).OnClick(open)
 		m.Item(a.tr("编辑", "Edit")).OnClick(func() { a.editor(p) })
 		m.Separator()
-		m.Item(a.tr("断开主机", "Disconnect host")).OnClick(func() { a.requestDisconnect(p) })
+		m.Item(a.tr("断开档案全部连接", "Disconnect all profile sessions")).OnClick(func() { a.requestDisconnect(p) })
 		m.Separator()
 		m.Item(a.tr("删除", "Delete")).OnClick(func() { a.remove(p) })
 	}).Children(func() {
@@ -244,7 +244,7 @@ func (a *app) tabStrip() {
 				if t == current {
 					width = active
 				}
-				a.tabButton(t, width, t == current, i+1 < len(a.tabs))
+				a.tabButton(t, i+1, width, t == current, i+1 < len(a.tabs))
 			}
 		})
 	})
@@ -254,7 +254,7 @@ func (a *app) tabStrip() {
 	}, func() {
 		a.menuTool("chevron-down", a.tr("所有标签", "All tabs")).PopoverMenuButton(func(m *ui.Menu) {
 			for i, t := range a.tabs {
-				m.Item(fmt.Sprintf("%d  %s", i+1, t.title())).Radio(t == a.current.Peek()).OnClick(func() { a.current.Set(t) })
+				m.Item(fmt.Sprintf("%d  %s", i+1, t.description())).Radio(t == a.current.Peek()).OnClick(func() { a.current.Set(t) })
 			}
 		})
 	})
@@ -264,7 +264,7 @@ func (a *app) menuTool(name, label string) ui.Element {
 	return ui.Themed(a.menuTheme).Style(s.Background(s.Transparent), s.TextColor(fg), s.Width(28), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected))).Tooltip(label).Children(func() { icon(name, 16) })
 }
 
-func (a *app) tabButton(t *tab, width float32, active, divider bool) {
+func (a *app) tabButton(t *tab, position int, width float32, active, divider bool) {
 	row := ui.Row().Style(s.Width(s.Px(width)), s.Height(34), s.Align(s.Center), s.Overflow(s.Clip))
 	if active {
 		row.Style(s.Background(s.Palette.Background), s.BorderWidth(2, 0, 0, 0), s.BorderColor(accent))
@@ -272,16 +272,20 @@ func (a *app) tabButton(t *tab, width float32, active, divider bool) {
 		row.Style(s.Hover(s.Background(selected)))
 	}
 	hover := ui.NewSignal(false)
-	row.OnHover(hover.Set).Children(func() {
-		title := t.title()
+	row.Drag(t).OnDrop(func(from *tab, _ ui.Point) {
+		if moveTab(a.tabs, from, t) {
+			bump(a.revision)
+		}
+	}).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).OnHover(hover.Set).Children(func() {
+		title := t.description()
 		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).OnClick(func() { a.current.Set(t) }).Children(func() {
 			if width >= 110 {
 				icon("terminal", 16).Style(s.MarginLeft(8))
 			}
 			if width < 70 {
-				ui.Text(fmt.Sprint(t.ordinal)).Style(s.NoWrap(true))
+				ui.Text(fmt.Sprint(position)).Style(s.NoWrap(true))
 			} else {
-				ui.Text(t.p.Name).Style(s.PaddingLeft(5), s.SingleLine(true))
+				ui.Text(t.name()).Style(s.PaddingLeft(5), s.SingleLine(true))
 				if t.ordinal > 1 {
 					ui.Text(fmt.Sprintf(" · %d", t.ordinal)).Style(s.NoShrink(true), s.NoWrap(true))
 				}
@@ -290,7 +294,13 @@ func (a *app) tabButton(t *tab, width float32, active, divider bool) {
 		})
 		// Below 48 DIP the whole inactive tab remains a switch target.
 		if active || width >= 48 {
-			closeTab := func() { a.closeTab(t) }
+			closeTab := func() {
+				if active || width >= 96 || hover.Peek() || row.FocusWithin() {
+					a.closeTab(t)
+				} else {
+					a.current.Set(t)
+				}
+			}
 			ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected)), s.Opacity(func() float32 {
 				if active || width >= 96 || hover.Get() || row.FocusWithin() {
 					return 1
@@ -318,15 +328,12 @@ func (a *app) workspace() {
 			ui.Dynamic(func() {
 				if t := a.current.Get(); t != nil {
 					if t.failed.Get() {
-						tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.open(t.p, t) })
+						tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.reopen(t, true) })
 					}
-					tool("copy", a.tr("复制为新会话", "Duplicate session"), 16, func() { a.open(t.p, nil) })
-					a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) {
-						m.Item(a.tr("断开主机", "Disconnect host") + " · " + t.p.Name).OnClick(func() { a.requestDisconnect(t.p) })
-					})
+					a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.tabMenu(m, t) })
 				}
 			})
-			tool("plus", a.tr("新建连接", "New connection"), 16, func() { a.editor(profile.Profile{}) })
+			a.menuTool("plus", a.tr("新建", "New")).PopoverMenuButton(a.newMenu)
 		})
 		ui.Dynamic(func() {
 			a.revision.Get()
@@ -342,7 +349,7 @@ func (a *app) workspace() {
 			} else {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(20)).Children(func() {
 					ui.Text(t.state)
-					ui.Show(t.failed, func() { ui.Button(a.tr("重连", "Reconnect")).OnClick(func() { a.open(t.p, t) }) })
+					ui.Show(t.failed, func() { ui.Button(a.tr("重连", "Reconnect")).OnClick(func() { a.reopen(t, true) }) })
 				})
 			}
 		})
@@ -367,9 +374,12 @@ func (a *app) status() {
 		ui.Text(func() string {
 			t := a.current.Get()
 			if t == nil {
-				return "Hoptern   ·   v0.1.0 M1"
+				return "Hoptern   ·   v0.1.0 M2"
 			}
-			return fmt.Sprintf("%s   %s@%s:%d", t.state.Get(), t.p.User, t.p.Host, t.p.Port)
+			if t.local != nil {
+				return t.state.Get()
+			}
+			return t.state.Get() + "   " + endpoint(t.p)
 		}).Style(s.Grow(1), s.SingleLine(true))
 		ui.Text(a.notice).Style(s.TextColor(danger))
 		ui.Text(func() string {
@@ -381,4 +391,32 @@ func (a *app) status() {
 			return fmt.Sprintf("UTF-8    %s    %d pt", t.size.Get(), t.points)
 		})
 	})
+}
+
+func (a *app) tabMenu(m *ui.Menu, t *tab) {
+	m.Item(a.tr("复制当前会话", "Duplicate session")).OnClick(func() { a.reopen(t, false) })
+	if t.local == nil {
+		if _, ok := a.saved(t.p.ID); !ok {
+			m.Item(a.tr("另存为档案", "Save as profile")).OnClick(func() { a.saveTemporary(t) })
+		}
+		if !t.failed.Peek() {
+			m.Item(a.tr("断开主机", "Disconnect host") + " · " + endpoint(t.p)).OnClick(func() { a.confirmDisconnect(t.p.ID, t) })
+		}
+	}
+	m.Item(a.tr("关闭标签", "Close tab")).OnClick(func() { a.closeTab(t) })
+}
+
+// Move to the destination index. Active tab and session numbers use identity.
+func moveTab(tabs []*tab, from, to *tab) bool {
+	i, j := slices.Index(tabs, from), slices.Index(tabs, to)
+	if i < 0 || j < 0 || i == j {
+		return false
+	}
+	if i < j {
+		copy(tabs[i:j], tabs[i+1:j+1])
+	} else {
+		copy(tabs[j+1:i+1], tabs[j:i])
+	}
+	tabs[j] = from
+	return true
 }

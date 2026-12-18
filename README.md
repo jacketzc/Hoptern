@@ -17,10 +17,12 @@ Keep `libghostty-vt.so` beside the executable. The build script verifies the dow
 
 ## First connection
 
-Enter `user@host:port` or `user@[IPv6]:port`, select an authentication method and verify the server fingerprint against a trusted source. Use Ctrl+Shift+T to open another shell for the current connection and Ctrl+Shift+W to close one tab. Disconnecting a host affects all shells using that profile.
+Enter `user@host:port` or `user@[IPv6]:port`, select an authentication method and verify the server fingerprint against a trusted source. Use Ctrl+Shift+T to open another shell for the current connection and Ctrl+Shift+W to close one tab. A tab disconnects only its own SSH connection and its sibling shells. The tree can disconnect every generation of a saved profile after confirmation.
+
+Use File or the tab strip’s + menu for a new connection (Ctrl+Shift+N), quick connect (Ctrl+Shift+Q), or a local Linux terminal (Ctrl+Shift+L). Connect once leaves no saved profile. Save it later from the tab menu. Each local tab runs its own interactive shell in a PTY. Settings accepts absolute paths for the shell and starting directory. Blank fields use the account shell and home directory.
 
 The app stores profiles, preferences and host trust under the user configuration directory. See [data handling](docs/DEVELOPMENT.md#local-data).
 
 ## Scope
 
-The current implementation targets Linux amd64. Local shell tabs, SFTP transfers, forwarding and Windows packaging are planned. Feature status follows the code in this branch.
+The current implementation targets Linux amd64. SFTP transfers, forwarding and Windows packaging are planned. Feature status follows the code in this branch.

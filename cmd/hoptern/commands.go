@@ -3,6 +3,9 @@ package main
 import (
 	"slices"
 
+	"github.com/egoist/mygo"
+	"github.com/jacketzc/Hoptern/assets"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
@@ -25,9 +28,9 @@ func (a *app) menus() {
 			ui.Text(name).Style(s.Padding(4, 9), s.Radius(4), s.Hover(s.Background(selected))).PopoverMenuButton(build)
 		}
 		menu(a.tr("文件", "File"), func(m *ui.Menu) {
-			m.Item(a.tr("新建连接", "New connection")).OnClick(func() { a.editor(profile.Profile{}) })
+			a.newMenu(m)
+			m.Separator()
 			if t := a.current.Peek(); t != nil {
-				m.Item(a.tr("新终端", "New terminal")).OnClick(func() { a.open(t.p, nil) })
 				m.Item(a.tr("关闭标签", "Close tab")).OnClick(func() { a.closeTab(t) })
 			}
 			m.Item(a.tr("退出", "Quit")).OnClick(a.w.Close)
@@ -63,7 +66,7 @@ func (a *app) menus() {
 			m.Item(a.tr("关于 Hoptern", "About Hoptern")).OnClick(func() {
 				a.show(&dialog{build: func() {
 					icon("hoptern", 40)
-					ui.Text("Hoptern   v0.1.0 M1\nLightweight SSH Workspace")
+					ui.Text("Hoptern   v0.1.0 M2\nLightweight SSH Workspace")
 					ui.Text(a.tr("新建连接  Ctrl+Shift+N    切换标签  Ctrl+Tab\n复制 / 粘贴  Ctrl+Shift+C / V", "New connection  Ctrl+Shift+N    Switch tab  Ctrl+Tab\nCopy / paste  Ctrl+Shift+C / V"))
 					ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
 				}})
@@ -122,11 +125,13 @@ func (a *app) shortcut(mods ui.Modifiers, k ui.Key) bool {
 		switch k {
 		case ui.KeyN:
 			a.editor(profile.Profile{})
+		case ui.KeyQ:
+			a.quickDialog()
+		case ui.KeyL:
+			a.localTerminal()
 		case ui.KeyT:
 			if t != nil {
-				a.open(t.p, nil)
-			} else {
-				a.editor(profile.Profile{})
+				a.reopen(t, false)
 			}
 		case ui.KeyW:
 			if t != nil {
@@ -141,4 +146,23 @@ func (a *app) shortcut(mods ui.Modifiers, k ui.Key) bool {
 		return false
 	}
 	return true
+}
+
+func menuIcon(name string) *mygo.MenuIcon {
+	b, _ := assets.Files.ReadFile("icons/" + name + ".svg")
+	ic, _ := mygo.NewMenuIconSVG(ui.MustParseSVG(b), true)
+	return ic
+}
+
+func (a *app) newMenu(m *ui.Menu) {
+	m.Item(a.tr("新建连接", "New connection") + "    Ctrl+Shift+N").Icon(menuIcon("server")).OnClick(func() { a.editor(profile.Profile{}) })
+	m.Item(a.tr("快速连接", "Quick connect") + "    Ctrl+Shift+Q").Icon(menuIcon("arrow-right")).OnClick(a.quickDialog)
+	m.Item(a.tr("本地终端", "Local terminal") + "    Ctrl+Shift+L").Icon(menuIcon("terminal")).OnClick(a.localTerminal)
+	m.Separator()
+	t := a.current.Peek()
+	m.Item(a.tr("复制当前会话", "Duplicate session") + "    Ctrl+Shift+T").Icon(menuIcon("copy")).Disabled(t == nil).OnClick(func() {
+		if t != nil {
+			a.reopen(t, false)
+		}
+	})
 }

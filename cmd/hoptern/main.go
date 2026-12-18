@@ -17,7 +17,6 @@ import (
 
 type app struct {
 	search                                   ui.Element
-	disconnecting                            map[string]chan struct{}
 	dir                                      string
 	data                                     profile.Data
 	saves                                    chan profile.Data
@@ -82,7 +81,7 @@ func run() error {
 			data.Settings.Language = "zh"
 		}
 	}
-	a := &app{disconnecting: make(map[string]chan struct{}), dir: dir, data: data, ssh: remote.New(dir), saves: make(chan profile.Data, 1), folds: map[string]bool{}}
+	a := &app{dir: dir, data: data, ssh: remote.New(dir), saves: make(chan profile.Data, 1), folds: map[string]bool{}}
 	mygo.App.WhenReady(func() {
 		a.w = mygo.NewWindow(mygo.WindowOptions{Title: "Hoptern", Width: 1280, Height: 800, MinWidth: 800, MinHeight: 520, Content: ui.View(a.mount)})
 		a.w.OnClose(func(e *mygo.CloseEvent) {

@@ -56,3 +56,14 @@ func TestDisconnectScope(t *testing.T) {
 		t.Fatal("disconnect must wait for confirmation")
 	}
 }
+
+func TestMoveTabPreservesShellNumbers(t *testing.T) {
+	a, b, c := &tab{ordinal: 1}, &tab{ordinal: 1}, &tab{ordinal: 2}
+	tabs := []*tab{a, b, c}
+	if !moveTab(tabs, c, a) || !slices.Equal(tabs, []*tab{c, a, b}) || tabs[0].ordinal != 2 {
+		t.Fatal("move left")
+	}
+	if !moveTab(tabs, c, b) || !slices.Equal(tabs, []*tab{a, b, c}) || moveTab(tabs, &tab{}, b) {
+		t.Fatal("move right or stale source")
+	}
+}

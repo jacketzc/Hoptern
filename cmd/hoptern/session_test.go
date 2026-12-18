@@ -1,29 +1,45 @@
 package main
 
 import (
-	"context"
+	"slices"
 	"testing"
-	"testing/synctest"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/remote"
 )
 
 func TestReconnectBarrier(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		done := make(chan struct{})
-		ctx, cancel := context.WithCancel(t.Context())
-		result := make(chan bool, 2)
-		go func() { result <- waitDisconnect(ctx, done) }()
-		go func() { result <- waitDisconnect(t.Context(), done) }()
-		synctest.Wait()
-		if len(result) != 0 || !waitDisconnect(t.Context(), nil) {
-			t.Fatal("disconnect must gate only its own host")
+	m := remote.New(t.TempDir())
+	defer m.Close()
+	a := &app{}
+	add := func(host string) *tab {
+		p := profile.Profile{ID: "same", Host: host, User: "test", Port: 22}
+		r, err := m.Reserve(t.Context(), target(p), 80, 24)
+		if err != nil {
+			t.Fatal(err)
 		}
-		cancel()
-		if <-result {
-			t.Fatal("closed tab reopened")
-		}
-		close(done)
-		if !<-result {
-			t.Fatal("reconnect did not resume")
-		}
-	})
+		tab := &tab{p: p, generation: r.Generation, actual: target(p), failed: ui.NewSignal(false)}
+		a.tabs = append(a.tabs, tab)
+		return tab
+	}
+	first, second, other := add("a"), add("a"), add("b")
+	before := a.affected("same", first)
+	if !slices.Equal(before, []*tab{first, second}) || a.sessionCount("same") != 3 {
+		t.Fatal("pending scope")
+	}
+	second.failed.Set(true)
+	add("a")
+	if slices.Equal(before, a.affected("same", first)) {
+		t.Fatal("same count, different members")
+	}
+	m.Retire(first.actual, first.generation)()
+	fresh := add("a")
+	if len(a.affected("same", fresh)) != 1 || len(a.affected("same", other)) != 1 {
+		t.Fatal("generation leak")
+	}
+	first.failed.Set(true)
+	if len(a.affected("same", first)) != 0 {
+		t.Fatal("history can still disconnect")
+	}
 }

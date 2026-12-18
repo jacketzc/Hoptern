@@ -20,8 +20,9 @@ type Profile struct {
 }
 
 type Settings struct {
-	Language, Theme string
-	Zoom, Points    int
+	LocalShell, LocalDir string
+	Language, Theme      string
+	Zoom, Points         int
 }
 
 type Data struct {

@@ -33,7 +33,7 @@ func (a *app) finish() {
 func (a *app) dialogHost() {
 	ui.Dialog(a.modal, func(panel ui.Element) {
 		d := a.dialogs[0]
-		panel.Style(s.Width(490), s.MaxWidth(s.Percent(96)), s.MaxHeight(s.Percent(95)), s.Padding(16), s.Gap(10), s.Radius(8)).Children(d.build)
+		panel.Style(s.Width(640), s.MaxWidth(s.Percent(96)), s.MaxHeight(s.Percent(95)), s.Padding(16), s.Gap(10), s.Radius(8)).Children(d.build)
 	})
 	ui.Effect(func() {
 		if a.modal.Get() || len(a.dialogs) == 0 {
@@ -182,7 +182,7 @@ func (a *app) editor(p profile.Profile) {
 				})
 			})
 			ui.DynamicOn(key.Get, func(useKey bool) {
-				input := field(a.authLabel(useKey), secret).Password(true).OnSubmit(func() { submit(true, true) })
+				input := field(a.authLabel(useKey), secret).Password(true).OnSubmit(func() { submit(p.ID != "", true) })
 				if host.Peek() != "" && user.Peek() != "" {
 					input.Focus()
 				}
@@ -197,8 +197,8 @@ func (a *app) editor(p profile.Profile) {
 		})
 		a.actions(func() {
 			ui.Button(a.tr("保存", "Save")).OnClick(func() { submit(true, false) })
-			if p.ID == "" && p.Host != "" {
-				ui.Button(a.tr("仅连接", "Once")).OnClick(func() { submit(false, true) })
+			if p.ID == "" {
+				ui.Button(a.tr("仅连接", "Connect once")).OnClick(func() { submit(false, true) })
 			}
 			ui.PrimaryButton(a.tr("保存并连接", "Save & connect")).OnClick(func() { submit(true, true) })
 		})
@@ -207,6 +207,7 @@ func (a *app) editor(p profile.Profile) {
 
 func (a *app) settings() {
 	pref := a.data.Settings
+	shell, dir := ui.NewSignal(pref.LocalShell), ui.NewSignal(pref.LocalDir)
 	lang := ui.NewSignal(map[bool]string{true: "中文", false: "English"}[pref.Language == "zh"])
 	themes := a.themeLabels()
 	theme := ui.NewSignal(themes[a.themeIndex()])
@@ -215,6 +216,8 @@ func (a *app) settings() {
 	a.show(&dialog{build: func() {
 		ui.Text(a.tr("设置", "Settings")).Style(s.FontWeight(s.Bold))
 		ui.Column().Style(s.Gap(8), s.Overflow(s.Scroll), s.Shrink(1)).Children(func() {
+			field(a.tr("本地 Shell", "Local shell"), shell).Placeholder(a.tr("默认或绝对路径", "Default or absolute path"))
+			field(a.tr("初始目录", "Start in"), dir).Placeholder(a.tr("主目录", "Home directory"))
 			for _, item := range []struct {
 				label   string
 				v       *ui.Signal[string]
@@ -231,6 +234,7 @@ func (a *app) settings() {
 		a.actions(func() {
 			ui.PrimaryButton(a.tr("应用", "Apply")).OnClick(func() {
 				a.finish()
+				pref.LocalShell, pref.LocalDir = shell.Peek(), dir.Peek()
 				pref.Language = map[string]string{"中文": "zh", "English": "en"}[lang.Peek()]
 				pref.Theme = themeModes[max(0, slices.Index(themes, theme.Peek()))]
 				pref.Zoom, _ = strconv.Atoi(zoom.Peek())
@@ -306,4 +310,46 @@ func (a *app) pickKey(key *ui.Signal[bool], path, problem *ui.Signal[string]) {
 			}
 		})
 	}()
+}
+
+func (a *app) quickDialog() {
+	addr, problem := ui.NewSignal(""), ui.NewSignal("")
+	a.show(&dialog{build: func() {
+		next := func() {
+			p, err := profile.Parse(addr.Peek())
+			if err != nil {
+				problem.Set(a.tr("地址格式错误", "Invalid SSH address"))
+				return
+			}
+			a.finish()
+			a.editor(p)
+		}
+		ui.Text(a.tr("快速连接", "Quick connect"))
+		ui.TextInput(addr).Placeholder("user@host:port").OnSubmit(next).Style(s.Width(s.Fill)).Focus()
+		ui.Text(problem).Style(s.TextColor(danger))
+		a.actions(func() { ui.PrimaryButton(a.tr("继续", "Continue")).OnClick(next) })
+	}})
+}
+func (a *app) saveTemporary(t *tab) {
+	name := ui.NewSignal(t.p.Name)
+	a.show(&dialog{build: func() {
+		ui.Text(endpoint(t.p))
+		field(a.tr("名称", "Name"), name).Focus()
+		a.actions(func() {
+			ui.PrimaryButton(a.tr("另存为档案", "Save as profile")).OnClick(func() {
+				p := t.p
+				p.Name = name.Peek()
+				if p.Prepare() != nil {
+					return
+				}
+				a.finish()
+				if _, exists := a.saved(p.ID); exists {
+					return
+				}
+				a.data = a.data.With(p, false)
+				a.selected.Set(p.ID)
+				a.save()
+			})
+		})
+	}})
 }
