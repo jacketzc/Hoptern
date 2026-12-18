@@ -3,121 +3,222 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
-	"os"
-	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
-	"unicode"
 
 	"golang.org/x/crypto/ssh"
 )
 
-var errNegotiation = errors.New("SSH algorithm negotiation failed")
+var (
+	errNegotiation = errors.New("SSH algorithm negotiation failed")
+	errNetwork     = errors.New("SSH network connection lost")
+)
 
-func validSize(cols, rows int) bool {
-	return cols > 0 && rows > 0 && cols <= 65535 && rows <= 65535
+// The SSH reader closes the connection on a peer disconnect, even while
+// authentication is waiting for input on a different goroutine.
+type authConn struct {
+	net.Conn
+	cancel context.CancelCauseFunc
 }
 
-func validate(t Target, cols, rows int) error {
-	// Hostnames are also written as literal OpenSSH known_hosts entries.
-	if t.ID == "" || t.User == "" || t.Host == "" || t.Port < 1 || t.Port > 65535 ||
-		strings.ContainsAny(t.Host, "[]*?!,|@#") ||
-		strings.IndexFunc(t.Host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-		return errors.New("invalid SSH target")
-	}
-	if !validSize(cols, rows) {
-		return errors.New("invalid terminal size")
-	}
-	return nil
+func (c authConn) Close() error {
+	c.cancel(errNetwork)
+	return c.Conn.Close()
 }
 
-func auth(path, secret string) (ssh.AuthMethod, error) {
-	if path == "" {
-		return ssh.Password(secret), nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, errors.New("cannot read SSH private key")
-	}
-	defer clear(data)
-	signer, err := ssh.ParsePrivateKey(data)
-	var missing *ssh.PassphraseMissingError
-	if errors.As(err, &missing) && secret != "" {
-		signer, err = ssh.ParsePrivateKeyWithPassphrase(data, []byte(secret))
-	}
-	if err != nil {
-		return nil, errors.New("invalid SSH private key or passphrase")
-	}
-	kind := signer.PublicKey().Type()
-	if kind == ssh.KeyAlgoRSA {
-		rsa, ok := signer.(ssh.AlgorithmSigner)
-		if !ok {
-			return nil, errors.New("unsupported RSA signer")
+// Each target transport owns its entire route. Closing the outer socket
+// first also interrupts blocked direct-tcpip writes and pending handshakes.
+type link struct {
+	*ssh.Client
+	jump    *link
+	details string
+	done    chan struct{}
+	once    sync.Once
+}
+
+func (l *link) Close() {
+	l.once.Do(func() {
+		close(l.done)
+		if l.jump != nil {
+			l.jump.Close()
 		}
-		signer, err = ssh.NewSignerWithAlgorithms(rsa, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256})
-		if err != nil {
-			return nil, errors.New("unsupported RSA signature algorithms")
-		}
-	} else if !slices.Contains(ssh.SupportedAlgorithms().PublicKeyAuths, kind) {
-		return nil, errors.New("unsupported SSH private key type")
-	}
-	return ssh.PublicKeys(signer), nil
-}
-
-func dial(ctx context.Context, dir string, t Target, secret string, confirm func(context.Context, string, string) bool) (*ssh.Client, error) {
-	// The private known_hosts file pins raw keys and has no CA trust model.
-	// Keep the library's secure preference order. An empty list would enable
-	// its defaults, including certificates, so fail closed in that case.
-	algs := ssh.SupportedAlgorithms()
-	rawKeys := []string{
-		ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512,
-		ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
-		ssh.KeyAlgoED25519,
-	}
-	algs.HostKeys = slices.DeleteFunc(algs.HostKeys, func(name string) bool {
-		return !slices.Contains(rawKeys, name)
+		l.Client.Close()
 	})
-	if len(algs.HostKeys) == 0 {
-		return nil, errors.New("no supported raw SSH host key algorithms")
+}
+
+func (l *link) keepalive(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-l.done:
+			return
+		case <-ticker.C:
+			// A negative reply also proves liveness. Bound the wait for
+			// a missing reply without overlapping outstanding requests.
+			timer := time.AfterFunc(interval, l.Close)
+			_, _, err := l.SendRequest("keepalive@openssh.com", true, nil)
+			if !timer.Stop() || err != nil {
+				l.Close()
+				return
+			}
+		}
 	}
-	method, err := auth(t.KeyPath, secret)
+}
+
+func dial(ctx context.Context, dir string, t Target, p Prompts) (*link, error) {
+	var jump *link
+	var err error
+	if t.Jump.ID != "" {
+		jump, err = dialHop(ctx, dir, t.Jump, p, true, nil)
+		if err != nil {
+			return nil, fmt.Errorf("SSH jump: %w", err)
+		}
+	}
+	target, err := dialHop(ctx, dir, t.endpoint(), p, false, jump)
+	if err != nil {
+		if jump != nil {
+			jump.Close()
+		}
+		return nil, fmt.Errorf("SSH target: %w", err)
+	}
+	return target, nil
+}
+
+func dialHop(parent context.Context, dir string, e Endpoint, p Prompts, isJump bool, jump *link) (*link, error) {
+	ctx, cancel := context.WithTimeout(parent, e.timeout())
+	defer cancel()
+	algs, err := e.policy()
 	if err != nil {
 		return nil, err
 	}
-	addr := net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
-	dialer := net.Dialer{Timeout: 15 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	addr := e.address()
+	dialContext := (&net.Dialer{}).DialContext
+	if jump != nil {
+		dialContext = jump.DialContext
+	}
+	conn, err := dialContext(ctx, "tcp", addr)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, errors.New("cannot connect to SSH server")
 	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	cfg := &ssh.ClientConfig{
-		Config:            ssh.Config{KeyExchanges: algs.KeyExchanges, Ciphers: algs.Ciphers, MACs: algs.MACs},
-		HostKeyAlgorithms: algs.HostKeys,
-		User:              t.User,
-		Auth:              []ssh.AuthMethod{method},
-		HostKeyCallback:   hostVerifier(ctx, dir, confirm),
+	stop := context.AfterFunc(ctx, func() {
+		if jump != nil {
+			jump.Close()
+		}
+		conn.Close()
+	})
+	var fingerprint string
+	trust := p.Trust
+	confirm := func(ctx context.Context, host, fp string) bool {
+		if trust == nil {
+			return false
+		}
+		if isJump {
+			host = "Jump: " + host
+		}
+		ok, _ := prompt(ctx, func() (bool, error) { return trust(ctx, host, fp), nil })
+		return ok
 	}
-	c, channels, requests, err := ssh.NewClientConn(conn, addr, cfg)
-	clear(cfg.Auth)
+	authCtx, endAuth := context.WithCancelCause(ctx)
+	defer endAuth(nil)
+	auth := &authentication{ctx: authCtx, endpoint: e, jump: isJump, prompts: p, algorithms: algs[4]}
+	cfg := &ssh.ClientConfig{
+		Config:            ssh.Config{KeyExchanges: algs[0], Ciphers: algs[1], MACs: algs[2]},
+		HostKeyAlgorithms: algs[3],
+		User:              e.User,
+		AuthCallback:      auth.choose,
+		HostKeyCallback:   hostVerifier(ctx, dir, &fingerprint, confirm),
+	}
+	c, channels, requests, err := ssh.NewClientConn(authConn{conn, endAuth}, addr, cfg)
+	if auth.closeAgent != nil {
+		auth.closeAgent()
+	}
 	if !stop() || ctx.Err() != nil {
 		conn.Close()
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		// Server-supplied errors and disconnect messages may contain secrets.
-		for _, e := range []error{errChanged, errUntrusted, errTrustFile} {
-			if errors.Is(err, e) {
-				return nil, e
-			}
-		}
-		var mismatch *ssh.AlgorithmNegotiationError
-		if errors.As(err, &mismatch) {
-			return nil, errNegotiation
-		}
-		return nil, errors.New("SSH handshake or authentication failed")
+		return nil, handshakeError(err, auth.attempted)
 	}
-	return ssh.NewClient(c, channels, requests), nil
+	// The library probes "none" before calling AuthCallback. Do not
+	// report success for a method that wasn't used.
+	if !auth.attempted || ((e.method() == "key" || e.method() == "agent") && auth.signature == "") {
+		c.Close()
+		return nil, errAuth
+	}
+	l := &link{Client: ssh.NewClient(c, channels, requests), jump: jump, done: make(chan struct{})}
+	l.details = auth.details(c, fingerprint)
+	// x/crypto retains a copy of ClientConfig for rekeying. Drop the
+	// callbacks (including any captured M1 password) after authentication.
+	*auth = authentication{}
+	if jump != nil {
+		l.details = jump.details + "\n\n" + l.details
+	}
+	if e.Keepalive > 0 {
+		go l.keepalive(time.Duration(e.Keepalive) * time.Second)
+	}
+	return l, nil
+}
+
+func handshakeError(err error, attempted bool) error {
+	// Only return local messages. Peer disconnects, prompts and agent
+	// errors can include arbitrary data.
+	for _, safe := range []error{
+		context.Canceled, context.DeadlineExceeded, errChanged, errUntrusted, errTrustFile,
+		errPrompt, errAgent, errIdentity, errSignature, errKey, errPassphrase, errAuth, errNetwork,
+	} {
+		if errors.Is(err, safe) {
+			return safe
+		}
+	}
+	var mismatch *ssh.AlgorithmNegotiationError
+	if errors.As(err, &mismatch) {
+		return errNegotiation
+	}
+	var network net.Error
+	if errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return errNetwork
+	}
+	// Unlike transport mismatches the pinned library returns an untyped
+	// error for a missing server-sig-algs intersection.
+	if strings.HasPrefix(err.Error(), "ssh: handshake failed: ssh: no common public key signature algorithm,") {
+		return errSignature
+	}
+	if attempted {
+		return errAuth
+	}
+	return errors.New("SSH handshake failed")
+}
+
+func (a *authentication) details(c ssh.Conn, fp string) string {
+	role := "Target"
+	if a.jump {
+		role = "Jump"
+	}
+	e := a.endpoint
+	header := fmt.Sprintf("%s %s@%s\nHost fingerprint: %s\nAuthentication: %s", role, e.User, e.address(), fp, e.method())
+	sig := a.signature
+	if sig == "" {
+		sig = "unavailable"
+	}
+	header += "\nPublic key signature: " + sig
+	meta, ok := c.(ssh.AlgorithmsConnMetadata)
+	if !ok {
+		return header + "\nNegotiated algorithms unavailable"
+	}
+	algs := meta.Algorithms()
+	direction := func(d ssh.DirectionAlgorithms) string {
+		if d.MAC == "" {
+			d.MAC = "AEAD (built-in integrity)"
+		}
+		return fmt.Sprintf("cipher %s, MAC %s", d.Cipher, d.MAC)
+	}
+	return fmt.Sprintf("%s\nKEX: %s\nHost key: %s\nClient → server: %s\nServer → client: %s", header, algs.KeyExchange, algs.HostKey, direction(algs.Write), direction(algs.Read))
 }

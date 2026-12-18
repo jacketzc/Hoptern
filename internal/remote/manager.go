@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -15,15 +16,11 @@ const maxPendingSetups = 8
 
 var errSetupBusy = errors.New("too many pending SSH sessions on this connection")
 
-type Target struct {
-	ID, Host, User, KeyPath string
-	Port                    int
-}
-
 type Manager struct {
 	dir        string
 	mu         sync.Mutex
 	transports map[Target]*transport
+	tests      map[*probe]context.CancelFunc
 	closed     bool
 }
 
@@ -33,13 +30,13 @@ type transport struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	dialing chan struct{}
-	client  *ssh.Client
+	client  *link
 	refs    int // includes pending opens
 	pending int // setup workers, including any still blocked after cancellation
 }
 
 func New(dir string) *Manager {
-	return &Manager{dir: dir, transports: make(map[Target]*transport)}
+	return &Manager{dir: dir, transports: make(map[Target]*transport), tests: make(map[*probe]context.CancelFunc)}
 }
 
 func (m *Manager) Connected(t Target) bool {
@@ -62,7 +59,12 @@ func (m *Manager) disconnect(match func(Target) bool) {
 	if match == nil {
 		m.closed = true
 	}
-	var clients []*ssh.Client
+	for test, cancel := range m.tests {
+		if match == nil || match(test.target) {
+			cancel()
+		}
+	}
+	var clients []*link
 	for t, p := range m.transports {
 		if match == nil || match(t) {
 			delete(m.transports, t)
@@ -76,6 +78,43 @@ func (m *Manager) disconnect(match func(Target) bool) {
 	for _, c := range clients {
 		c.Close()
 	}
+}
+
+type probe struct{ target Target }
+
+// Test authenticates a fresh route without reserving a shell, borrowing a
+// transport or making the probe available for reuse.
+func (m *Manager) Test(parent context.Context, t Target, p Prompts) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	if err := Validate(t); err != nil {
+		return err
+	}
+	if m.dir == "" {
+		return errTrustFile
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return net.ErrClosed
+	}
+	ctx, cancel := context.WithCancel(parent)
+	test := &probe{t}
+	m.tests[test] = cancel
+	m.mu.Unlock()
+	defer cancel()
+	c, err := dial(ctx, m.dir, t, p)
+	if c != nil {
+		c.Close()
+	}
+	m.mu.Lock()
+	delete(m.tests, test)
+	m.mu.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // release removes only the exact generation that issued the reference.
@@ -142,7 +181,13 @@ func (m *Manager) Reserve(ctx context.Context, t Target, cols, rows int) (Reserv
 	if err := ctx.Err(); err != nil {
 		return Reservation{}, err
 	}
-	if err := validate(t, cols, rows); err != nil {
+	if t.ID == "" {
+		return Reservation{}, errors.New("invalid SSH target ID")
+	}
+	if !validSize(cols, rows) {
+		return Reservation{}, errors.New("invalid terminal size")
+	}
+	if err := Validate(t); err != nil {
 		return Reservation{}, err
 	}
 	if m.dir == "" {
@@ -170,19 +215,29 @@ func (m *Manager) Reserve(ctx context.Context, t Target, cols, rows int) (Reserv
 	return Reservation{Generation{p}, m, ctx, t, cols, rows, new(sync.Once)}, nil
 }
 
-func (r Reservation) Open(secret string, confirm func(context.Context, string, string) bool) (shell *Shell, err error) {
+func (r Reservation) Open(secret string, confirm func(context.Context, string, string) bool) (*Shell, error) {
+	return r.OpenWith(Prompts{Trust: confirm, Secret: func(_ context.Context, _ Endpoint, jump bool) (string, error) {
+		if jump {
+			return "", errPrompt
+		}
+		return secret, nil
+	}})
+}
+
+// OpenWith consumes this reservation once, including on cancellation.
+func (r Reservation) OpenWith(prompts Prompts) (shell *Shell, err error) {
 	err = net.ErrClosed
-	r.once.Do(func() { shell, err = r.open(secret, confirm) })
+	r.once.Do(func() { shell, err = r.open(prompts) })
 	return
 }
 
-func (r Reservation) open(secret string, confirm func(context.Context, string, string) bool) (*Shell, error) {
+func (r Reservation) open(prompts Prompts) (*Shell, error) {
 	m, ctx, t, p, cols, rows := r.m, r.ctx, r.t, r.p, r.cols, r.rows
-	ctx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(p.ctx, cancel)
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(p.ctx, func() { cancel(context.Canceled) })
 	s := &Shell{release: func() {
 		stop()
-		cancel()
+		cancel(context.Canceled)
 		m.release(t, p, false)
 	}}
 
@@ -192,9 +247,14 @@ func (r Reservation) open(secret string, confirm func(context.Context, string, s
 	// close the transport and unblock all remaining workers.
 	result := make(chan error, 1)
 	go func() {
-		client, err := m.connect(ctx, t, p, secret, confirm)
+		client, err := m.connect(ctx, t, p, prompts)
 		if err == nil {
-			err = s.start(client, cols, rows)
+			timer := time.AfterFunc(t.endpoint().timeout(), func() { cancel(context.DeadlineExceeded) })
+			s.details = client.details
+			err = s.start(client.Client, cols, rows)
+			if !timer.Stop() {
+				err = context.DeadlineExceeded
+			}
 		}
 		m.mu.Lock()
 		p.pending--
@@ -208,6 +268,9 @@ func (r Reservation) open(secret string, confirm func(context.Context, string, s
 	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
+		if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			err = context.DeadlineExceeded
+		}
 	} else if p.ctx.Err() != nil {
 		err = net.ErrClosed
 	}
@@ -224,7 +287,7 @@ func (r Reservation) open(secret string, confirm func(context.Context, string, s
 	return s, nil
 }
 
-func (m *Manager) connect(ctx context.Context, t Target, p *transport, secret string, confirm func(context.Context, string, string) bool) (*ssh.Client, error) {
+func (m *Manager) connect(ctx context.Context, t Target, p *transport, prompts Prompts) (*link, error) {
 	// Only one opener authenticates. If it fails, a waiting opener may
 	// make its own attempt with its own credentials and cancellation.
 	select {
@@ -242,7 +305,7 @@ func (m *Manager) connect(ctx context.Context, t Target, p *transport, secret st
 	if c != nil {
 		return c, nil
 	}
-	c, err := dial(ctx, m.dir, t, secret, confirm)
+	c, err := dial(ctx, m.dir, t, prompts)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +325,7 @@ func (m *Manager) connect(ctx context.Context, t Target, p *transport, secret st
 }
 
 type Shell struct {
+	details string
 	mu      sync.Mutex
 	writeMu sync.Mutex // SSH channels support only one writer at a time.
 	session *ssh.Session
@@ -270,6 +334,9 @@ type Shell struct {
 	in      io.Writer
 	out     io.Reader
 }
+
+// Details reports the opening handshake, including each hop if present.
+func (s *Shell) Details() string { return s.details }
 
 func (s *Shell) start(c *ssh.Client, cols, rows int) error {
 	session, err := c.NewSession()

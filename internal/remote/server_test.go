@@ -20,20 +20,27 @@ type size struct{ Cols, Rows, Width, Height uint32 }
 // The only server is a loopback SSH peer. Each session echoes its own
 // channel and handles PTY requests without running any commands.
 type peer struct {
-	target      Target
-	password    string
-	host        atomic.Pointer[ssh.ServerConfig]
-	signer      ssh.Signer
-	identity    ed25519.PrivateKey
-	connections atomic.Int32
-	passwords   atomic.Int32
-	active      atomic.Int32
-	terminals   chan size
-	resizes     chan size
-	holdOpen    atomic.Bool
-	pending     chan ssh.NewChannel
-	holdPTY     atomic.Bool
-	exit        chan struct{}
+	latest        atomic.Pointer[net.Conn]
+	target        Target
+	password      string
+	host          atomic.Pointer[ssh.ServerConfig]
+	signer        ssh.Signer
+	identity      ed25519.PrivateKey
+	connections   atomic.Int32
+	passwords     atomic.Int32
+	sessions      atomic.Int32
+	negotiated    atomic.Pointer[ssh.NegotiatedAlgorithms]
+	keepalives    atomic.Int32
+	dropKeepalive atomic.Bool
+	forward       atomic.Pointer[forwardRule]
+	forwards      atomic.Int32
+	active        atomic.Int32
+	terminals     chan size
+	resizes       chan size
+	holdOpen      atomic.Bool
+	pending       chan ssh.NewChannel
+	holdPTY       atomic.Bool
+	exit          chan struct{}
 }
 
 func identity(t *testing.T) (ed25519.PrivateKey, ssh.Signer) {
@@ -97,6 +104,7 @@ func newPeer(t *testing.T) *peer {
 			if err != nil {
 				return
 			}
+			p.latest.Store(&conn)
 			p.connections.Add(1)
 			p.active.Add(1)
 			wg.Go(func() {
@@ -108,12 +116,30 @@ func newPeer(t *testing.T) *peer {
 					return
 				}
 				defer server.Close()
-				wg.Go(func() { ssh.DiscardRequests(requests) })
+				algs := server.Conn.(ssh.AlgorithmsConnMetadata).Algorithms()
+				p.negotiated.Store(&algs)
+				wg.Go(func() {
+					for req := range requests {
+						if req.Type == "keepalive@openssh.com" && req.WantReply {
+							p.keepalives.Add(1)
+							if p.dropKeepalive.Load() {
+								continue
+							}
+						}
+						req.Reply(false, nil)
+					}
+				})
 				for ch := range chans {
+					if ch.ChannelType() == "direct-tcpip" {
+						p.forwards.Add(1)
+						wg.Go(func() { p.relay(ch) })
+						continue
+					}
 					if ch.ChannelType() != "session" {
 						ch.Reject(ssh.UnknownChannelType, "session only")
 						continue
 					}
+					p.sessions.Add(1)
 					if p.holdOpen.Load() {
 						p.pending <- ch
 						continue
@@ -178,4 +204,42 @@ func (p *peer) serve(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			}
 		}
 	}
+}
+
+// Only relay the exact requested destination to a test-owned loopback
+// listener. No peer-provided host or port is ever dialed directly.
+type forwardRule struct {
+	destination Endpoint
+	port        int
+}
+
+func (p *peer) relay(ch ssh.NewChannel) {
+	var msg struct {
+		Host       string
+		Port       uint32
+		Origin     string
+		OriginPort uint32
+	}
+	r := p.forward.Load()
+	if r == nil || ssh.Unmarshal(ch.ExtraData(), &msg) != nil || msg.Host != r.destination.Host || msg.Port != uint32(r.destination.Port) {
+		ch.Reject(ssh.Prohibited, p.password)
+		return
+	}
+	conn, err := net.DialTCP("tcp4", nil, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: r.port})
+	if err != nil {
+		ch.Reject(ssh.ConnectionFailed, "unavailable")
+		return
+	}
+	defer conn.Close()
+	stream, reqs, err := ch.Accept()
+	if err != nil {
+		return
+	}
+	defer stream.Close()
+	var wg sync.WaitGroup
+	wg.Go(func() { ssh.DiscardRequests(reqs) })
+	wg.Go(func() { io.Copy(conn, stream); conn.CloseWrite() })
+	io.Copy(stream, conn)
+	stream.Close()
+	wg.Wait()
 }

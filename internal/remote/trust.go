@@ -19,16 +19,15 @@ var (
 	trustMu      sync.Mutex // serialize file transactions across managers in this process
 )
 
-func hostVerifier(ctx context.Context, dir string, confirm func(context.Context, string, string) bool) ssh.HostKeyCallback {
-	var pinned string
+func hostVerifier(ctx context.Context, dir string, pinned *string, confirm func(context.Context, string, string) bool) ssh.HostKeyCallback {
 	return func(addr string, remote net.Addr, key ssh.PublicKey) error {
 		if _, cert := key.(*ssh.Certificate); cert {
 			return errUntrusted
 		}
 		fp := ssh.FingerprintSHA256(key)
 		// Rekey is independent of the opening tab's lifetime.
-		if pinned != "" {
-			if fp != pinned {
+		if *pinned != "" {
+			if fp != *pinned {
 				return errChanged
 			}
 			return nil
@@ -39,7 +38,7 @@ func hostVerifier(ctx context.Context, dir string, confirm func(context.Context,
 			err = checkHost(ctx, path, addr, remote, key, true)
 		}
 		if err == nil {
-			pinned = fp
+			*pinned = fp
 			confirm = nil
 		}
 		return err
