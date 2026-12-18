@@ -70,16 +70,16 @@ func (l *link) keepalive(interval time.Duration) {
 	}
 }
 
-func dial(ctx context.Context, dir string, t Target, p Prompts) (*link, error) {
+func (m *Manager) dial(ctx context.Context, t Target, p Prompts) (*link, error) {
 	var jump *link
 	var err error
 	if t.Jump.ID != "" {
-		jump, err = dialHop(ctx, dir, t.Jump, p, true, nil)
+		jump, err = m.dialHop(ctx, t.Jump, p, true, nil)
 		if err != nil {
 			return nil, fmt.Errorf("SSH jump: %w", err)
 		}
 	}
-	target, err := dialHop(ctx, dir, t.endpoint(), p, false, jump)
+	target, err := m.dialHop(ctx, t.endpoint(), p, false, jump)
 	if err != nil {
 		if jump != nil {
 			jump.Close()
@@ -89,7 +89,7 @@ func dial(ctx context.Context, dir string, t Target, p Prompts) (*link, error) {
 	return target, nil
 }
 
-func dialHop(parent context.Context, dir string, e Endpoint, p Prompts, isJump bool, jump *link) (*link, error) {
+func (m *Manager) dialHop(parent context.Context, e Endpoint, p Prompts, isJump bool, jump *link) (*link, error) {
 	ctx, cancel := context.WithTimeout(parent, e.timeout())
 	defer cancel()
 	algs, err := e.policy()
@@ -128,13 +128,13 @@ func dialHop(parent context.Context, dir string, e Endpoint, p Prompts, isJump b
 	}
 	authCtx, endAuth := context.WithCancelCause(ctx)
 	defer endAuth(nil)
-	auth := &authentication{ctx: authCtx, endpoint: e, jump: isJump, prompts: p, algorithms: algs[4]}
+	auth := &authentication{keys: m.keys, ctx: authCtx, endpoint: e, jump: isJump, prompts: p, algorithms: algs[4]}
 	cfg := &ssh.ClientConfig{
 		Config:            ssh.Config{KeyExchanges: algs[0], Ciphers: algs[1], MACs: algs[2]},
 		HostKeyAlgorithms: algs[3],
 		User:              e.User,
 		AuthCallback:      auth.choose,
-		HostKeyCallback:   hostVerifier(ctx, dir, &fingerprint, confirm),
+		HostKeyCallback:   hostVerifier(ctx, m.dir, &fingerprint, confirm),
 	}
 	c, channels, requests, err := ssh.NewClientConn(authConn{conn, endAuth}, addr, cfg)
 	if auth.closeAgent != nil {

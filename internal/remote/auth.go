@@ -106,12 +106,14 @@ func AgentIdentities(ctx context.Context) ([]string, error) {
 
 // authentication lives for one handshake only.
 type authentication struct {
+	keys       keyLoader
 	ctx        context.Context
 	endpoint   Endpoint
 	jump       bool
 	prompts    Prompts
 	algorithms []string
 	closeAgent func()
+	remaining  []ssh.Signer
 	attempted  bool
 	signature  string
 }
@@ -123,16 +125,64 @@ func (a *authentication) secret() (string, error) {
 	return prompt(a.ctx, func() (string, error) { return a.prompts.Secret(a.ctx, a.endpoint, a.jump) })
 }
 
+type keyLoader struct {
+	slots   chan struct{}
+	decrypt func([]byte, []byte) (ssh.Signer, error)
+}
+
+// Filesystem operations and bcrypt cannot be interrupted by closing the
+// SSH socket. Keep their concurrency bounded even when callers leave.
+// The worker owns all key buffers and never publishes a late result.
 func (a *authentication) privateKey() (ssh.Signer, error) {
+	ctx, slots := a.ctx, a.keys.slots
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+	type result struct {
+		signer ssh.Signer
+		err    error
+	}
+	done := make(chan result)
+	go func() {
+		defer func() { <-slots }()
+		signer, err := a.readKey()
+		select {
+		case done <- result{signer, err}:
+		case <-ctx.Done():
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	case r := <-done:
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx)
+		}
+		return r.signer, r.err
+	}
+}
+
+func (a *authentication) readKey() (ssh.Signer, error) {
+	if a.ctx.Err() != nil {
+		return nil, context.Cause(a.ctx)
+	}
 	info, err := os.Stat(a.endpoint.KeyPath)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, errKey
+	}
+	if a.ctx.Err() != nil {
+		return nil, context.Cause(a.ctx)
 	}
 	data, err := os.ReadFile(a.endpoint.KeyPath)
 	if err != nil {
 		return nil, errKey
 	}
 	defer clear(data)
+	if a.ctx.Err() != nil {
+		return nil, context.Cause(a.ctx)
+	}
 	signer, err := ssh.ParsePrivateKey(data)
 	var missing *ssh.PassphraseMissingError
 	if errors.As(err, &missing) {
@@ -142,7 +192,7 @@ func (a *authentication) privateKey() (ssh.Signer, error) {
 		}
 		buf := []byte(pass)
 		defer clear(buf)
-		signer, err = ssh.ParsePrivateKeyWithPassphrase(data, buf)
+		signer, err = a.keys.decrypt(data, buf)
 	}
 	if err != nil {
 		return nil, errPassphrase
@@ -160,6 +210,7 @@ type recordingSigner struct {
 func (s recordingSigner) SignWithAlgorithm(rand io.Reader, data []byte, algorithm string) (*ssh.Signature, error) {
 	sig, err := s.MultiAlgorithmSigner.SignWithAlgorithm(rand, data, algorithm)
 	if err != nil || sig == nil || sig.Format != algorithm {
+		s.auth.remaining = nil // Never retry a signing failure.
 		if s.auth.endpoint.method() == "agent" {
 			return nil, errAgent
 		}
@@ -190,40 +241,40 @@ func (a *authentication) signers() ([]ssh.Signer, error) {
 			return nil, errIdentity
 		}
 	}
-	var restricted []recordingSigner
-	for _, key := range keys {
-		signer, ok := key.(ssh.AlgorithmSigner)
-		if !ok {
-			continue
-		}
-		var allowed []string
-		for _, name := range a.algorithms {
-			if _, err := ssh.NewSignerWithAlgorithms(signer, []string{name}); err == nil {
-				allowed = append(allowed, name)
+	// x/crypto negotiates within each signer before moving to the next
+	// one. Offer candidates in algorithm order so a lower-ranked RSA
+	// alternative cannot jump ahead of a different agent identity.
+	var candidates []ssh.Signer
+	// Keep consecutive preferences for the same identity together. In
+	// particular, a file key or fingerprint selection gets just one offer.
+	last := -1
+	var allowed []string
+	for _, name := range a.algorithms {
+		for i, key := range keys {
+			signer, ok := key.(ssh.AlgorithmSigner)
+			if !ok {
+				continue
 			}
+			if _, err := ssh.NewSignerWithAlgorithms(signer, []string{name}); err != nil {
+				continue
+			}
+			if i != last {
+				last = i
+				allowed = nil
+				candidates = append(candidates, nil)
+			}
+			allowed = append(allowed, name)
+			s, err := ssh.NewSignerWithAlgorithms(signer, allowed)
+			if err != nil {
+				return nil, errSignature
+			}
+			candidates[len(candidates)-1] = recordingSigner{s, a}
 		}
-		if len(allowed) == 0 {
-			continue
-		}
-		s, err := ssh.NewSignerWithAlgorithms(signer, allowed)
-		if err != nil {
-			return nil, errSignature
-		}
-		restricted = append(restricted, recordingSigner{s, a})
 	}
-	if len(restricted) == 0 {
+	if len(candidates) == 0 {
 		return nil, errSignature
 	}
-	// Preserve the configured preference across different agent key types.
-	slices.SortStableFunc(restricted, func(x, y recordingSigner) int {
-		first := func(k recordingSigner) int { return slices.Index(a.algorithms, k.Algorithms()[0]) }
-		return first(x) - first(y)
-	})
-	result := make([]ssh.Signer, len(restricted))
-	for i, s := range restricted {
-		result[i] = s
-	}
-	return result, nil
+	return candidates, nil
 }
 
 func (a *authentication) challenge(name, instruction string, questions []string, echo []bool) ([]string, error) {
@@ -239,30 +290,44 @@ func (a *authentication) challenge(name, instruction string, questions []string,
 	return answers, err
 }
 
-// Supply exactly one method after host verification. Never retry a
-// partial success with the same credential or switch methods.
+// Stay with the selected authentication method. Offer one public key
+// candidate per call so each gets independent server-sig-algs negotiation.
+// Stop after signing, partial success, a local signing error or method withdrawal.
 func (a *authentication) choose(info *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
-	if a.attempted {
+	if a.attempted && (len(a.remaining) == 0 || len(info.PartialSuccessMethods) != 0 || a.signature != "") {
 		return nil, nil
 	}
 	if err := a.ctx.Err(); err != nil {
 		return nil, err
 	}
-	var method ssh.AuthMethod
 	name := a.endpoint.method()
 	switch name {
-	case "password":
-		method = ssh.PasswordCallback(a.secret)
 	case "interactive":
 		name = "keyboard-interactive"
-		method = ssh.KeyboardInteractive(a.challenge)
 	case "key", "agent":
 		name = "publickey"
-		method = ssh.PublicKeysCallback(a.signers)
 	}
 	if !slices.Contains(info.AllowedMethods, name) {
 		return nil, errAuth
 	}
+	if name == "publickey" && !a.attempted {
+		keys, err := a.signers()
+		if err != nil {
+			return nil, err
+		}
+		a.remaining = keys
+	}
 	a.attempted = true
-	return method, nil
+	switch name {
+	case "password":
+		return ssh.PasswordCallback(a.secret), nil
+	case "keyboard-interactive":
+		return ssh.KeyboardInteractive(a.challenge), nil
+	case "publickey":
+		signer := a.remaining[0]
+		a.remaining = a.remaining[1:]
+		return ssh.PublicKeys(signer), nil
+	default:
+		return nil, errAuth
+	}
 }

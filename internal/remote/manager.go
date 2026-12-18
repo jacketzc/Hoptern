@@ -18,6 +18,7 @@ var errSetupBusy = errors.New("too many pending SSH sessions on this connection"
 
 type Manager struct {
 	dir        string
+	keys       keyLoader
 	mu         sync.Mutex
 	transports map[Target]*transport
 	tests      map[*probe]context.CancelFunc
@@ -36,7 +37,12 @@ type transport struct {
 }
 
 func New(dir string) *Manager {
-	return &Manager{dir: dir, transports: make(map[Target]*transport), tests: make(map[*probe]context.CancelFunc)}
+	return &Manager{
+		dir:        dir,
+		keys:       keyLoader{slots: make(chan struct{}, 2), decrypt: ssh.ParsePrivateKeyWithPassphrase},
+		transports: make(map[Target]*transport),
+		tests:      make(map[*probe]context.CancelFunc),
+	}
 }
 
 func (m *Manager) Connected(t Target) bool {
@@ -104,7 +110,7 @@ func (m *Manager) Test(parent context.Context, t Target, p Prompts) error {
 	m.tests[test] = cancel
 	m.mu.Unlock()
 	defer cancel()
-	c, err := dial(ctx, m.dir, t, p)
+	c, err := m.dial(ctx, t, p)
 	if c != nil {
 		c.Close()
 	}
@@ -242,28 +248,33 @@ func (r Reservation) open(prompts Prompts) (*Shell, error) {
 	}}
 
 	// NewSession cannot be interrupted before the server answers without
-	// dropping sibling channels. Only the worker can free its setup slot.
+	// dropping sibling channels. Retain its setup slot until all I/O ends.
 	// A canceled caller still releases its reference so the last tab can
 	// close the transport and unblock all remaining workers.
-	result := make(chan error, 1)
+	done := make(chan struct{})
+	var setupErr error
+	finish := func() {
+		m.mu.Lock()
+		p.pending--
+		m.mu.Unlock()
+	}
 	go func() {
 		client, err := m.connect(ctx, t, p, prompts)
 		if err == nil {
 			timer := time.AfterFunc(t.endpoint().timeout(), func() { cancel(context.DeadlineExceeded) })
 			s.details = client.details
-			err = s.start(client.Client, cols, rows)
+			err = s.start(ctx, client.Client, cols, rows)
 			if !timer.Stop() {
 				err = context.DeadlineExceeded
 			}
 		}
-		m.mu.Lock()
-		p.pending--
-		m.mu.Unlock()
-		result <- err
+		setupErr = err
+		close(done)
 	}()
 	var err error
 	select {
-	case err = <-result:
+	case <-done:
+		err = setupErr
 	case <-ctx.Done():
 	}
 	if ctx.Err() != nil {
@@ -275,9 +286,20 @@ func (r Reservation) open(prompts Prompts) (*Shell, error) {
 		err = net.ErrClosed
 	}
 	if err != nil {
-		s.Close()
+		// Drop the reference immediately. Closing an accepted channel can
+		// block on the shared SSH writer. Keep its setup slot until both
+		// the worker and that close finish, without closing a sibling.
+		session := s.detach()
+		go func() {
+			if session != nil {
+				session.Close()
+			}
+			<-done
+			finish()
+		}()
 		return nil, err
 	}
+	finish()
 	go func() {
 		stop := context.AfterFunc(ctx, func() { s.Close() })
 		s.session.Wait()
@@ -305,7 +327,7 @@ func (m *Manager) connect(ctx context.Context, t Target, p *transport, prompts P
 	if c != nil {
 		return c, nil
 	}
-	c, err := dial(ctx, m.dir, t, prompts)
+	c, err := m.dial(ctx, t, prompts)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +360,7 @@ type Shell struct {
 // Details reports the opening handshake, including each hop if present.
 func (s *Shell) Details() string { return s.details }
 
-func (s *Shell) start(c *ssh.Client, cols, rows int) error {
+func (s *Shell) start(ctx context.Context, c *ssh.Client, cols, rows int) error {
 	session, err := c.NewSession()
 	if err != nil {
 		return errors.New("SSH session unavailable")
@@ -361,6 +383,9 @@ func (s *Shell) start(c *ssh.Client, cols, rows int) error {
 	}
 	if session.RequestPty("xterm-256color", rows, cols, ssh.TerminalModes{}) != nil {
 		return errors.New("SSH terminal request failed")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if session.Shell() != nil {
 		return errors.New("SSH shell request failed")
@@ -396,7 +421,7 @@ func (s *Shell) Resize(cols, rows int) error {
 	return nil
 }
 
-func (s *Shell) Close() error {
+func (s *Shell) detach() *ssh.Session {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -406,7 +431,11 @@ func (s *Shell) Close() error {
 	session := s.session
 	s.mu.Unlock()
 	s.release()
-	if session != nil {
+	return session
+}
+
+func (s *Shell) Close() error {
+	if session := s.detach(); session != nil {
 		session.Close()
 	}
 	return nil
