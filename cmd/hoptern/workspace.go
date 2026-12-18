@@ -272,6 +272,7 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 		row.Style(s.Hover(s.Background(selected)))
 	}
 	hover := ui.NewSignal(false)
+	held := ui.NewSignal(false)
 	row.OnDrop(func(from *tab, _ ui.Point) {
 		if moveTab(a.tabs, from, t) {
 			bump(a.revision)
@@ -279,8 +280,13 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 	}).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).OnHover(hover.Set).Children(func() {
 		title := t.description()
 		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).Drag(t).OnPointer(func(e ui.PointerEvent) {
-			if !active && width < 96 && e.Kind == ui.PointerPress && e.Button == 0 && e.X >= width-24 {
-				a.current.Set(t)
+			// A direct press can precede the first hover frame. Keep the
+			// switch target stable until release or drag cancellation.
+			if e.Kind == ui.PointerPress {
+				held.Set(true)
+			}
+			if e.Kind == ui.PointerRelease || e.Kind == ui.PointerCancel {
+				held.Set(false)
 			}
 		}).OnClick(func() { a.current.Set(t) }).Children(func() {
 			if width >= 110 {
@@ -298,7 +304,7 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 		})
 		// Below 48 DIP the whole inactive tab remains a switch target.
 		if active || width >= 48 {
-			ui.Show(func() bool { return active || width >= 96 || hover.Get() || row.FocusWithin() }, func() {
+			ui.Show(func() bool { return active || width >= 96 || !held.Get() && (hover.Get() || row.FocusWithin()) }, func() {
 				closeTab := func() { a.closeTab(t) }
 				ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected))).Focusable().Tooltip(a.tr("关闭标签", "Close tab")).OnClick(closeTab).OnKey(func(e ui.KeyEvent) bool {
 					if e.Key == ui.KeyEnter || e.Key == ui.KeySpace {

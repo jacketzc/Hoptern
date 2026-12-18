@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -244,5 +246,36 @@ func TestDragTitles(t *testing.T) {
 		if a.tabs[0] != right {
 			t.Errorf("title drag at %g", width)
 		}
+	}
+}
+
+func TestStripCenterDrag(t *testing.T) {
+	for _, n := range []int{10, 20} {
+		a := &app{language: ui.NewSignal("en"), revision: ui.NewSignal(0), theme: ui.NewSignal(ui.LightTheme())}
+		for range n {
+			a.tabs = append(a.tabs, &tab{label: "fixture", ordinal: 1})
+		}
+		first, active := a.tabs[0], a.tabs[n-1]
+		a.current = ui.NewSignal(active)
+		w := ui.NewTester(func() {
+			a.c = ui.Current()
+			ui.Row().Style(s.Width(428), s.Height(34)).Children(a.tabStrip)
+		}, 440, 60)
+		w.Frame()
+		w.Frame()
+		w.Frame()
+		_, width := tabWidths(400, n)
+		from := ui.Point{X: width / 2, Y: 16}
+		to := ui.Point{X: width * 2.5, Y: 16}
+		w.PressButton(from, 0, 1)
+		w.Frame()
+		w.MoveTo(to)
+		w.Frame()
+		w.ReleaseButton(to, 0)
+		w.Frame()
+		if a.current.Peek() != active || a.tabs[2] != first {
+			t.Errorf("center drag, width %g, selected %t, destination %d", width, a.current.Peek() == active, slices.Index(a.tabs, first))
+		}
+		w.Close()
 	}
 }
