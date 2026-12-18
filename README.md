@@ -17,7 +17,7 @@ Keep `libghostty-vt.so` beside the executable. The build script verifies the dow
 
 ## First connection
 
-Enter `user@host:port` or `user@[IPv6]:port`, select an authentication method and verify the server fingerprint against a trusted source. Use Ctrl+Shift+T to open another shell for the current connection and Ctrl+Shift+W to close one tab. A tab disconnects only its own SSH connection and its sibling shells. The tree can disconnect every generation of a saved profile after confirmation.
+Enter `user@host:port` or `user@[IPv6]:port`, select an authentication method and verify the server fingerprint against a trusted source. Use Ctrl+Shift+T to open another shell for the current connection and Ctrl+Shift+W to close the active tab. Middle-click any tab to close it. A tab disconnects only its own SSH connection and its sibling shells. The tree can disconnect every generation of a saved profile after confirmation.
 
 Use File or the tab strip’s + menu for a new connection (Ctrl+Shift+N), quick connect (Ctrl+Shift+Q), or a local Linux terminal (Ctrl+Shift+L). Connect once leaves no saved profile. Save it later from the tab menu. Each local tab runs its own interactive shell in a PTY. Settings accepts absolute paths for the shell and starting directory. Blank fields use the account shell and home directory.
 
@@ -26,7 +26,7 @@ The app stores profiles, preferences and host trust under the user configuration
 ## Connection and terminal tools
 
 - Create folders with the folder button. Use the context menu for subfolders, moves, favorites, copying, batch selection and deletion. Drag folders to reorder, or drag a profile onto a folder or another profile. Clear recent connections from the Recent heading. Only successful saved sessions enter the list.
-- Test uses the current editor values and a fresh SSH connection. Verify host keys for the jump and destination separately. Testing never opens a shell. A profile can reference one direct jump host. Timeouts and keepalive intervals are in seconds. Zero inherits defaults, initially a 15 second timeout and no keepalive.
+- Test uses the current editor values and a fresh SSH connection. Verify host keys for the jump and destination separately. Testing never opens a shell. On the Basic tab, choose Direct or select Jump host and pick a saved direct profile. Timeouts and keepalive intervals are in seconds. Zero inherits defaults, initially a 15 second timeout and no keepalive.
 - Choose an existing Agent identity by SHA256 fingerprint or use interactive prompts. Agent forwarding is disabled. Passwords and key passphrases are session inputs unless you explicitly remember them while saving a profile. Linux Secret Service must be available and unlocked. Clear or replace a saved value from the editor. No plaintext fallback is used.
 - Configure algorithm order under Settings → SSH or override individual groups in a profile. Legacy choices require per-profile opt-in. See the tab menu for negotiated details. Existing sessions keep their connection settings.
 - Ctrl+Shift+F searches the active screen and loaded scrollback (10 MiB budget). Enter and Shift+Enter move between matches. Aa uses exact case within rendered rows. Esc returns to the terminal. Drag tabs to reorder. The tab menu includes rename and close actions. Settings includes keyboard shortcuts, Ctrl+K behavior, terminal font, line height, color, selection and right-click preferences.

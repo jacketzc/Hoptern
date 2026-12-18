@@ -67,6 +67,20 @@ func validateKeys(keys map[string]string) error {
 	return nil
 }
 
+// Window shortcuts still run after a click on empty space clears focus.
+// Terminal views dispatch before encoding a key. MyGo only invokes this
+// fallback for keys the focused control has not consumed.
+func (a *app) windowShortcuts() {
+	ui.Dynamic(func() {
+		a.treeRev.Get()
+		for _, cmd := range commands {
+			k := binding(a.data.Settings.Keys, cmd)
+			ui.Shortcut(k.Mods, k.Key, func() { a.shortcut(k.Mods, k.Key) })
+		}
+		ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyEqual, func() { a.shortcut(ui.Ctrl|ui.Shift, ui.KeyEqual) })
+	})
+}
+
 func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 	if a.modal.Peek() || a.closing || a.sidebar.Peek() && a.search.FocusWithin() {
 		return false

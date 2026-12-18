@@ -71,7 +71,8 @@ func (a *app) mount() {
 			return t
 		}
 		return a.c.Theme().WithAccent(accent)
-	}).OnKey(func(e ui.KeyEvent) bool { return a.shortcut(e.Mods, e.Key) }).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(bg), s.FontSize(13), s.TextColor(fg)).Children(func() {
+	}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(bg), s.FontSize(13), s.TextColor(fg)).Children(func() {
+		a.windowShortcuts()
 		ui.DynamicOn(a.language.Get, func(string) {
 			a.menus()
 			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
@@ -240,13 +241,19 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 	}
 	hover := ui.NewSignal(false)
 	held := ui.NewSignal(false)
-	row.OnDrop(func(from *tab, _ ui.Point) {
+	// MyGo sends pointer events to the captured child, without bubbling.
+	middleClose := func(e ui.PointerEvent) {
+		if e.Button == 2 && e.Kind == ui.PointerRelease && row.Bounds().Contains(e.Window) {
+			a.closeTab(t)
+		}
+	}
+	row.OnPointer(middleClose).OnDrop(func(from *tab, _ ui.Point) {
 		if moveTab(a.tabs, from, t) {
 			bump(a.revision)
 		}
 	}).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).OnHover(hover.Set).Children(func() {
 		title := t.description()
-		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).Drag(t).OnPointer(func(e ui.PointerEvent) {
+		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).Drag(t).OnPointer(middleClose).OnPointer(func(e ui.PointerEvent) {
 			// A direct press can precede the first hover frame. Keep the
 			// switch target stable until release or drag cancellation.
 			if e.Kind == ui.PointerPress {
@@ -273,7 +280,7 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 		if active || width >= 48 {
 			ui.Show(func() bool { return active || width >= 96 || !held.Get() && (hover.Get() || row.FocusWithin()) }, func() {
 				closeTab := func() { a.closeTab(t) }
-				ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected))).Focusable().Tooltip(a.tr("关闭标签", "Close tab")).OnClick(closeTab).OnKey(func(e ui.KeyEvent) bool {
+				ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected))).Focusable().OnPointer(middleClose).Tooltip(a.tr("关闭标签", "Close tab")).OnClick(closeTab).OnKey(func(e ui.KeyEvent) bool {
 					if e.Key == ui.KeyEnter || e.Key == ui.KeySpace {
 						closeTab()
 						return true

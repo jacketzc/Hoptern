@@ -142,6 +142,7 @@ func (a *app) editor(p profile.Profile) {
 	auth := ui.NewSignal(p.Method())
 	fingerprint := ui.NewSignal(p.AgentFingerprint)
 	agentIDs := ui.NewSignal("")
+	viaJump := ui.NewSignal(p.JumpID != "")
 	jump := ui.NewSignal(p.JumpID)
 	timeout, keepalive := number(p.Timeout), number(p.Keepalive)
 	problem := ui.NewSignal("")
@@ -158,6 +159,7 @@ func (a *app) editor(p profile.Profile) {
 			user.Get()
 			path.Get()
 			auth.Get()
+			viaJump.Get()
 			jump.Get()
 			secret.Set("")
 			remember.Set(false)
@@ -181,7 +183,14 @@ func (a *app) editor(p profile.Profile) {
 			if q.Auth == "agent" {
 				q.AgentFingerprint = strings.TrimSpace(fingerprint.Peek())
 			}
-			q.JumpID = jump.Peek()
+			q.JumpID = ""
+			if viaJump.Peek() {
+				q.JumpID = jump.Peek()
+				if q.JumpID == "" {
+					problem.Set(a.tr("请选择跳板档案或改用直连", "Choose a jump host or switch to Direct"))
+					return
+				}
+			}
 			q.Timeout, q.Keepalive = parseNumber(timeout, 86400), parseNumber(keepalive, 86400)
 			q.Algorithms, q.Legacy = alg.values.Peek(), alg.legacy.Peek()
 			var ok bool
@@ -247,21 +256,7 @@ func (a *app) editor(p profile.Profile) {
 				case 1:
 					field(a.tr("超时 秒", "Timeout s"), timeout)
 					field(a.tr("保活 秒", "Keepalive s"), keepalive)
-					ui.Text(a.tr("0 继承全局。跳板和目标分别验证。", "0 inherits global settings. Verify each hop separately."))
-					ui.Button(a.tr("选择跳板", "Select jump host")).PopoverMenuButton(func(m *ui.Menu) {
-						m.Item(a.tr("直连", "Direct")).OnClick(func() { jump.Set("") })
-						for _, j := range a.data.Profiles {
-							if j.ID != p.ID && j.JumpID == "" {
-								m.Item(j.Name + " · " + endpoint(j)).OnClick(func() { jump.Set(j.ID) })
-							}
-						}
-					})
-					ui.Text(func() string {
-						if j, ok := a.saved(jump.Get()); ok {
-							return j.Name + " → " + host.Get()
-						}
-						return host.Get()
-					})
+					ui.Text(a.tr("0 继承全局设置。", "0 inherits global settings."))
 				case 2:
 					a.algorithmEditor(alg, false)
 				case 3:
@@ -279,6 +274,34 @@ func (a *app) editor(p profile.Profile) {
 					h := field(a.tr("主机", "Host"), host)
 					field(a.tr("端口", "Port"), port)
 					u := field(a.tr("用户", "User"), user)
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(a.tr("连接方式", "Connection")).Style(s.Width(106))
+						ui.RadioGroup(func() {
+							ui.Radio(viaJump, false, a.tr("直连", "Direct"))
+							ui.Radio(viaJump, true, a.tr("跳板", "Jump host"))
+						}).Style(s.Direction(s.Horizontal), s.Gap(16))
+					})
+					ui.Show(viaJump, func() {
+						ui.Button(a.tr("选择跳板", "Select jump host")).PopoverMenuButton(func(m *ui.Menu) {
+							choices := 0
+							for _, j := range a.data.Profiles {
+								if j.ID == p.ID || j.JumpID != "" {
+									continue
+								}
+								choices++
+								m.Item(j.Name + " · " + endpoint(j)).Radio(jump.Peek() == j.ID).OnClick(func() { jump.Set(j.ID) })
+							}
+							if choices == 0 {
+								m.Item(a.tr("请先保存一个直连档案", "Save a direct profile first")).Disabled(true)
+							}
+						})
+						ui.Text(func() string {
+							if j, ok := a.saved(jump.Get()); ok {
+								return j.Name + " · " + endpoint(j) + " → " + host.Get()
+							}
+							return a.tr("跳板和目标分别验证。", "Each host is verified separately.")
+						})
+					})
 					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 						ui.Text(a.tr("认证方式", "Authentication"))
 						ui.Select(auth, []string{"password", "key", "agent", "interactive"}).Style(s.Width(200))
