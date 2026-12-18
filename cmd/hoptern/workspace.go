@@ -109,8 +109,8 @@ func (a *app) tree() {
 				id := a.selected.Get()
 				for _, p := range a.data.Profiles {
 					if p.ID == id {
-						tool("pencil", a.tr("编辑", "Edit"), 16, func() { a.editor(p) })
-						tool("trash-2", a.tr("删除", "Delete"), 16, func() { a.remove(p) })
+						tool("pencil", a.tr("编辑", "Edit")+" · "+p.Name, 16, func() { a.editor(p) })
+						tool("trash-2", a.tr("删除", "Delete")+" · "+p.Name, 16, func() { a.remove(p) })
 					}
 				}
 			})
@@ -119,7 +119,10 @@ func (a *app) tree() {
 			ui.TextInput(a.quick).Placeholder("user@host:port").OnSubmit(a.quickConnect).Style(s.Grow(1), s.MinWidth(0))
 			tool("terminal", a.tr("快速连接", "Quick connect"), 16, a.quickConnect)
 		})
-		a.search = ui.TextInput(a.query).Placeholder(a.tr("查找连接", "Find connections")).Search().Style(s.Width(s.Fill))
+		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+			a.search = ui.TextInput(a.query).Placeholder(a.tr("查找连接", "Find connections")).Search().Style(s.Grow(1), s.MinWidth(0))
+			tool("search", a.tr("查找连接", "Find connections"), 16, a.find)
+		})
 		ui.Column().Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
 				a.treeRev.Get()
@@ -178,7 +181,7 @@ func (a *app) remove(p profile.Profile) {
 
 func (a *app) node(p profile.Profile, depth int) {
 	open := func() { a.open(p, nil) }
-	ui.Row().Style(s.Height(28), s.Width(s.Fill), s.PaddingLeft(6+12*depth), s.Align(s.Center), s.Gap(6), s.Radius(4), s.Background(func() s.Color {
+	ui.Row().Style(s.Height(28), s.Width(s.Fill), s.PaddingRight(7), s.Align(s.Center), s.Gap(6), s.Radius(4), s.Background(func() s.Color {
 		if a.selected.Get() == p.ID {
 			return selected
 		}
@@ -193,11 +196,19 @@ func (a *app) node(p profile.Profile, depth int) {
 	}).ContextMenu(func(m *ui.Menu) {
 		m.Item(a.tr("新终端", "New terminal")).OnClick(open)
 		m.Item(a.tr("编辑", "Edit")).OnClick(func() { a.editor(p) })
-		m.Item(a.tr("断开主机", "Disconnect host")).OnClick(func() { a.disconnect(p.ID) })
+		m.Separator()
+		m.Item(a.tr("断开主机", "Disconnect host")).OnClick(func() { a.requestDisconnect(p) })
+		m.Separator()
 		m.Item(a.tr("删除", "Delete")).OnClick(func() { a.remove(p) })
 	}).Children(func() {
+		ui.Box().Style(s.Width(2), s.Height(16), s.NoShrink(true), s.MarginRight(depth*12), s.Background(func() s.Color {
+			if t := a.current.Get(); t != nil && t.p.ID == p.ID {
+				return accent
+			}
+			return s.Transparent
+		}))
 		icon("server", 16)
-		ui.Text(p.Name).Style(s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.Ellipsis("…"))
+		ui.Text(p.Name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 		ui.Show(func() bool {
 			a.revision.Get()
 			a.treeRev.Get()
@@ -207,7 +218,7 @@ func (a *app) node(p profile.Profile, depth int) {
 				}
 			}
 			return false
-		}, func() { ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(success)) })
+		}, func() { ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(4), s.Background(success)) })
 	})
 }
 
@@ -233,28 +244,11 @@ func (a *app) tabStrip() {
 			active, other := tabWidths(size.Get().Width, len(a.tabs))
 			current := a.current.Get()
 			for i, t := range a.tabs {
-				width, color := other, bar
+				width := other
 				if t == current {
-					width, color = active, bg
+					width = active
 				}
-				ui.Row().Style(s.Width(s.Px(width)), s.Height(34), s.Align(s.Center), s.Background(color), s.Overflow(s.Clip), s.Hover(s.Background(selected))).Children(func() {
-					ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Gap(5), s.Height(34), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(t.p.Name).OnClick(func() { a.current.Set(t) }).Children(func() {
-						if width >= 110 {
-							icon("terminal", 16).Style(s.MarginLeft(8))
-						}
-						if width < 44 {
-							ui.Text(fmt.Sprint(i + 1)).Style(s.NoWrap(true))
-						} else {
-							ui.Text(t.p.Name).Style(s.Grow(1), s.MinWidth(0), s.PaddingX(5), s.SingleLine(true))
-						}
-					})
-					if t == current || width >= 96 {
-						tool("x", a.tr("关闭标签", "Close tab"), 16, func() { a.closeTab(t) })
-					}
-					if i+1 < len(a.tabs) {
-						ui.Box().Style(s.Width(1), s.Height(18), s.Background(border))
-					}
-				})
+				a.tabButton(t, width, t == current, i+1 < len(a.tabs))
 			}
 		})
 	})
@@ -262,11 +256,61 @@ func (a *app) tabStrip() {
 		a.revision.Get()
 		return len(a.tabs) > 1 && size.Get().Width < float32(len(a.tabs))*76
 	}, func() {
-		icon("ellipsis", 16).Tooltip(a.tr("所有标签", "All tabs")).PopoverMenuButton(func(m *ui.Menu) {
+		a.menuTool("chevron-down", a.tr("所有标签", "All tabs")).PopoverMenuButton(func(m *ui.Menu) {
 			for i, t := range a.tabs {
-				m.Item(fmt.Sprintf("%d  %s", i+1, t.p.Name)).Radio(t == a.current.Peek()).OnClick(func() { a.current.Set(t) })
+				m.Item(fmt.Sprintf("%d  %s", i+1, t.title())).Radio(t == a.current.Peek()).OnClick(func() { a.current.Set(t) })
 			}
 		})
+	})
+}
+
+func (a *app) menuTool(name, label string) ui.Element {
+	return ui.Themed(a.menuTheme).Style(s.Background(s.Transparent), s.TextColor(fg), s.Width(28), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected))).Tooltip(label).Children(func() { icon(name, 16) })
+}
+
+func (a *app) tabButton(t *tab, width float32, active, divider bool) {
+	row := ui.Row().Style(s.Width(s.Px(width)), s.Height(34), s.Align(s.Center), s.Overflow(s.Clip))
+	if active {
+		row.Style(s.Background(s.Palette.Background), s.BorderWidth(2, 0, 0, 0), s.BorderColor(accent))
+	} else {
+		row.Style(s.Hover(s.Background(selected)))
+	}
+	hover := ui.NewSignal(false)
+	row.OnHover(hover.Set).Children(func() {
+		title := t.title()
+		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).OnClick(func() { a.current.Set(t) }).Children(func() {
+			if width >= 110 {
+				icon("terminal", 16).Style(s.MarginLeft(8))
+			}
+			if width < 70 {
+				ui.Text(fmt.Sprint(t.ordinal)).Style(s.NoWrap(true))
+			} else {
+				ui.Text(t.p.Name).Style(s.PaddingLeft(5), s.SingleLine(true))
+				if t.ordinal > 1 {
+					ui.Text(fmt.Sprintf(" · %d", t.ordinal)).Style(s.NoShrink(true), s.NoWrap(true))
+				}
+				ui.Box().Style(s.Grow(1))
+			}
+		})
+		// Below 48 DIP the whole inactive tab remains a switch target.
+		if active || width >= 48 {
+			closeTab := func() { a.closeTab(t) }
+			ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected)), s.Opacity(func() float32 {
+				if active || width >= 96 || hover.Get() || row.FocusWithin() {
+					return 1
+				}
+				return 0
+			})).Focusable().Tooltip(a.tr("关闭标签", "Close tab")).OnClick(closeTab).OnKey(func(e ui.KeyEvent) bool {
+				if e.Key == ui.KeyEnter || e.Key == ui.KeySpace {
+					closeTab()
+					return true
+				}
+				return false
+			}).Children(func() { icon("x", 16) })
+		}
+		if divider && !active {
+			ui.Box().Style(s.Width(1), s.Height(18), s.Background(border))
+		}
 	})
 }
 
@@ -274,13 +318,16 @@ func (a *app) workspace() {
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(bg)).Children(func() {
 		ui.Row().Style(s.Height(34), s.Align(s.Center), s.Background(bar), s.Width(s.Fill), s.BorderColor(border)).Children(func() {
 			a.tabStrip()
+			ui.Box().Style(s.Width(1), s.Height(18), s.MarginX(6), s.Background(border), s.NoShrink(true))
 			ui.Dynamic(func() {
 				if t := a.current.Get(); t != nil {
 					if t.failed.Get() {
 						tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.open(t.p, t) })
 					}
 					tool("copy", a.tr("复制为新会话", "Duplicate session"), 16, func() { a.open(t.p, nil) })
-					tool("square", a.tr("断开主机", "Disconnect host"), 16, func() { a.disconnect(t.p.ID) })
+					a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) {
+						m.Item(a.tr("断开主机", "Disconnect host") + " · " + t.p.Name).OnClick(func() { a.requestDisconnect(t.p) })
+					})
 				}
 			})
 			tool("plus", a.tr("新建连接", "New connection"), 16, func() { a.editor(profile.Profile{}) })
@@ -327,7 +374,7 @@ func (a *app) status() {
 				return "Hoptern   ·   v0.1.0 M1"
 			}
 			return fmt.Sprintf("%s   %s@%s:%d", t.state.Get(), t.p.User, t.p.Host, t.p.Port)
-		}).Style(s.Grow(1), s.NoWrap(true), s.Ellipsis("…"))
+		}).Style(s.Grow(1), s.SingleLine(true))
 		ui.Text(a.notice).Style(s.TextColor(danger))
 		ui.Text(func() string {
 			a.treeRev.Get()

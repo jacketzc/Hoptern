@@ -8,8 +8,19 @@ import (
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
 
+// Drawn menus inherit the trigger's palette, including keyboard highlights.
+func (a *app) menuTheme() *ui.Theme {
+	base := a.theme.Get()
+	if base == nil {
+		base = a.c.Theme()
+	}
+	theme := *base
+	theme.Accent, theme.AccentText = selected, fg
+	return &theme
+}
+
 func (a *app) menus() {
-	ui.Row().Style(s.Height(28), s.Align(s.Center), s.Width(s.Fill), s.Background(side), s.PaddingX(4)).Children(func() {
+	ui.Themed(a.menuTheme).Style(s.Direction(s.Horizontal), s.FontSize(13), s.TextColor(fg), s.Height(28), s.Align(s.Center), s.Width(s.Fill), s.Background(side), s.PaddingX(4)).Children(func() {
 		menu := func(name string, build func(*ui.Menu)) {
 			ui.Text(name).Style(s.Padding(4, 9), s.Radius(4), s.Hover(s.Background(selected))).PopoverMenuButton(build)
 		}
@@ -25,8 +36,9 @@ func (a *app) menus() {
 			m.Item(a.tr("查找连接", "Find connection")).OnClick(a.find)
 			for _, p := range a.data.Profiles {
 				if p.ID == a.selected.Peek() {
-					m.Item(a.tr("编辑连接", "Edit profile")).OnClick(func() { a.editor(p) })
-					m.Item(a.tr("删除连接", "Delete profile")).OnClick(func() { a.remove(p) })
+					m.Item(a.tr("编辑连接", "Edit profile") + " · " + p.Name).OnClick(func() { a.editor(p) })
+					m.Separator()
+					m.Item(a.tr("删除连接", "Delete profile") + " · " + p.Name).OnClick(func() { a.remove(p) })
 				}
 			}
 		})

@@ -14,12 +14,30 @@ import (
 )
 
 type tab struct {
-	p           profile.Profile
-	term        *terminal.Terminal
-	cancel      context.CancelFunc
-	points      int
-	state, size *ui.Signal[string]
-	failed      *ui.Signal[bool]
+	p               profile.Profile
+	term            *terminal.Terminal
+	cancel          context.CancelFunc
+	points, ordinal int
+	state, size     *ui.Signal[string]
+	failed          *ui.Signal[bool]
+}
+
+// Only open tabs reserve numbers. Reconnect inherits the original number.
+func nextOrdinal(tabs []*tab, id string) int {
+	n := 1
+	for _, t := range tabs {
+		if t.p.ID == id {
+			n = max(n, t.ordinal+1)
+		}
+	}
+	return n
+}
+
+func (t *tab) title() string {
+	if t.ordinal > 1 {
+		return fmt.Sprintf("%s · %d", t.p.Name, t.ordinal)
+	}
+	return t.p.Name
 }
 
 func target(p profile.Profile) remote.Target {
@@ -41,6 +59,7 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &tab{p: p, cancel: cancel, points: a.data.Settings.Points, state: ui.NewSignal(a.tr("正在连接…", "Connecting…")), size: ui.NewSignal(""), failed: ui.NewSignal(false)}
 	if old == nil {
+		t.ordinal = nextOrdinal(a.tabs, p.ID)
 		a.tabs = append(a.tabs, t)
 	} else {
 		i := slices.Index(a.tabs, old)
@@ -49,7 +68,7 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 			return
 		}
 		a.tabs[i] = t
-		t.points = old.points
+		t.points, t.ordinal = old.points, old.ordinal
 		a.dispose(old)
 	}
 	a.current.Set(t)
@@ -199,9 +218,36 @@ func (a *app) closeTab(t *tab) {
 	bump(a.revision)
 }
 
+func (a *app) sessionCount(id string) int {
+	count := 0
+	for _, t := range a.tabs {
+		// A pending connection has no terminal yet.
+		if t.p.ID == id && !t.failed.Peek() {
+			count++
+		}
+	}
+	return count
+}
+
+func (a *app) requestDisconnect(p profile.Profile) {
+	count := a.sessionCount(p.ID)
+	if count < 2 {
+		a.disconnect(p.ID)
+		return
+	}
+	message := a.tr("断开「%s」的 %d 个会话？", "Disconnect all sessions for “%s” (%d)?")
+	a.ask(fmt.Sprintf(message, p.Name, count), a.tr("断开主机", "Disconnect host"), func() {
+		if a.sessionCount(p.ID) != count {
+			a.requestDisconnect(p)
+			return
+		}
+		a.disconnect(p.ID)
+	}, nil)
+}
+
 func (a *app) disconnect(id string) {
 	for _, t := range a.tabs {
-		if t.p.ID == id {
+		if t.p.ID == id && !t.failed.Peek() {
 			t.cancel()
 			t.failed.Set(true)
 			t.state.Set(a.tr("已断开", "Disconnected"))
