@@ -116,14 +116,20 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	if tab.matches.Peek() != "1 / 1" {
 		t.Fatal("exact navigation")
 	}
-	if err := w.Focus("Find in terminal"); err != nil {
-		t.Fatal(err)
-	}
 	w.Key(0, ui.KeyEscape)
 	w.Frame()
 	w.Frame()
 	if tab.find.Peek() || !w.Focused("Terminal") {
 		t.Fatal("focus")
+	}
+	w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
+	wait(func() bool { return tab.find.Peek() })
+	w.Type("second")
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	w.Frame()
+	if tab.find.Peek() || !w.Focused("Terminal") {
+		t.Fatal("escape in text field")
 	}
 	w.Type("exit 4")
 	w.Key(0, ui.KeyEnter)

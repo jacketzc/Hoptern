@@ -126,7 +126,13 @@ func (a *app) findBar(t *tab) {
 		})
 		closeFind := func() { t.find.Set(false); t.view.Focus() }
 		ui.OnCleanup(func() { t.exactFind = false; t.term.EndSearch(); t.find.Set(false) })
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(4), s.Height(34), s.Background(bar)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(4), s.Height(34), s.Background(bar)).OnKey(func(e ui.KeyEvent) bool {
+			if e.Key == ui.KeyEscape {
+				closeFind()
+				return true
+			}
+			return false
+		}).Children(func() {
 			ui.TextInput(text).Placeholder(a.tr("终端查找", "Find in terminal")).Style(s.Width(220), s.MinWidth(40)).Label(a.tr("终端查找", "Find in terminal")).OnKey(func(e ui.KeyEvent) bool {
 				switch e.Key {
 				case ui.KeyEnter:
@@ -135,9 +141,6 @@ func (a *app) findBar(t *tab) {
 					} else {
 						move(1)
 					}
-					return true
-				case ui.KeyEscape:
-					closeFind()
 					return true
 				}
 				return false
