@@ -35,9 +35,6 @@ func (a *app) menus() {
 			m.Item(a.tr("放大界面", "Zoom in")).OnClick(func() { a.zoom(1) })
 			m.Item(a.tr("缩小界面", "Zoom out")).OnClick(func() { a.zoom(-1) })
 			m.Item(a.tr("恢复 100%", "Reset zoom")).OnClick(func() { a.zoom(0) })
-			for _, t := range a.tabs {
-				m.Item(t.p.Name).OnClick(func() { a.current.Set(t) })
-			}
 		})
 		menu(a.tr("工具", "Tools"), func(m *ui.Menu) { m.Item(a.tr("设置", "Settings")).OnClick(a.settings) })
 		menu(a.tr("帮助", "Help"), func(m *ui.Menu) {
@@ -50,6 +47,21 @@ func (a *app) menus() {
 				}})
 			})
 		})
+		ui.Box().Style(s.Grow(1))
+		labels := a.themeLabels()
+		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Padding(3, 8), s.Radius(4), s.Hover(s.Background(selected))).PopoverMenuButton(func(m *ui.Menu) {
+			for i, label := range labels {
+				m.Item(label).Radio(i == a.themeIndex()).OnClick(func() {
+					a.data.Settings.Theme = themeModes[i]
+					a.applyTheme(themeModes[i])
+					a.save()
+				})
+			}
+		}).Children(func() {
+			ui.Text(func() string { a.treeRev.Get(); return a.tr("主题 · ", "Theme · ") + labels[a.themeIndex()] })
+			icon("chevron-down", 16)
+		})
+
 	})
 }
 

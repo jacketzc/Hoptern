@@ -211,28 +211,69 @@ func (a *app) node(p profile.Profile, depth int) {
 	})
 }
 
+// Preserve a usable close target on the selected tab even in a narrow strip.
+func tabWidths(space float32, count int) (active, other float32) {
+	if count < 1 || space <= 0 {
+		return 0, 0
+	}
+	equal := min(float32(200), space/float32(count))
+	if count == 1 || equal >= 76 {
+		return equal, equal
+	}
+	active = min(float32(76), space*.6)
+	return active, (space - active) / float32(count-1)
+}
+
+func (a *app) tabStrip() {
+	strip := ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Height(s.Fill))
+	size := strip.Size()
+	strip.Children(func() {
+		ui.Dynamic(func() {
+			a.revision.Get()
+			active, other := tabWidths(size.Get().Width, len(a.tabs))
+			current := a.current.Get()
+			for i, t := range a.tabs {
+				width, color := other, bar
+				if t == current {
+					width, color = active, bg
+				}
+				ui.Row().Style(s.Width(s.Px(width)), s.Height(34), s.Align(s.Center), s.Background(color), s.Overflow(s.Clip), s.Hover(s.Background(selected))).Children(func() {
+					ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Gap(5), s.Height(34), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(t.p.Name).OnClick(func() { a.current.Set(t) }).Children(func() {
+						if width >= 110 {
+							icon("terminal", 16).Style(s.MarginLeft(8))
+						}
+						if width < 44 {
+							ui.Text(fmt.Sprint(i + 1)).Style(s.NoWrap(true))
+						} else {
+							ui.Text(t.p.Name).Style(s.Grow(1), s.MinWidth(0), s.PaddingX(5), s.SingleLine(true))
+						}
+					})
+					if t == current || width >= 96 {
+						tool("x", a.tr("关闭标签", "Close tab"), 16, func() { a.closeTab(t) })
+					}
+					if i+1 < len(a.tabs) {
+						ui.Box().Style(s.Width(1), s.Height(18), s.Background(border))
+					}
+				})
+			}
+		})
+	})
+	ui.Show(func() bool {
+		a.revision.Get()
+		return len(a.tabs) > 1 && size.Get().Width < float32(len(a.tabs))*76
+	}, func() {
+		icon("ellipsis", 16).Tooltip(a.tr("所有标签", "All tabs")).PopoverMenuButton(func(m *ui.Menu) {
+			for i, t := range a.tabs {
+				m.Item(fmt.Sprintf("%d  %s", i+1, t.p.Name)).Radio(t == a.current.Peek()).OnClick(func() { a.current.Set(t) })
+			}
+		})
+	})
+}
+
 func (a *app) workspace() {
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(bg)).Children(func() {
 		ui.Row().Style(s.Height(34), s.Align(s.Center), s.Background(bar), s.Width(s.Fill), s.BorderColor(border)).Children(func() {
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.ScrollX), s.Height(s.Fill)).Children(func() {
-				ui.Dynamic(func() {
-					a.revision.Get()
-					for _, t := range a.tabs {
-						ui.Row().Style(s.PaddingLeft(10), s.Gap(6), s.Height(34), s.Align(s.Center), s.Background(func() s.Color {
-							if a.current.Get() == t {
-								return bg
-							}
-							return bar
-						}), s.Hover(s.Background(selected))).Children(func() {
-							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Height(34)).OnClick(func() { a.current.Set(t) }).Children(func() {
-								icon("terminal", 16)
-								ui.Text(t.p.Name).Style(s.MaxWidth(180), s.NoWrap(true), s.Ellipsis("…"))
-							})
-							tool("x", a.tr("关闭标签", "Close tab"), 16, func() { a.closeTab(t) })
-						})
-					}
-				})
-			})
+			a.tabStrip()
 			ui.Dynamic(func() {
 				if t := a.current.Get(); t != nil {
 					if t.failed.Get() {

@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
@@ -88,12 +90,38 @@ func (a *app) authenticate(p profile.Profile, old *tab) {
 	}})
 }
 
-func field(label string, value *ui.Signal[string]) *ui.TextInputElement {
+func groupNames(profiles []profile.Profile) []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, p := range profiles {
+		prefix := ""
+		for _, part := range strings.Split(p.Group, "/") {
+			if part == "" {
+				continue
+			}
+			if prefix != "" {
+				prefix += "/"
+			}
+			prefix += part
+			if !seen[prefix] {
+				names = append(names, prefix)
+				seen[prefix] = true
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func field(label string, value *ui.Signal[string], actions ...func()) *ui.TextInputElement {
 	var input *ui.TextInputElement
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Text(label).Style(s.Width(106))
 		input = ui.TextInput(value)
-		input.Style(s.Grow(1), s.Height(32))
+		input.Style(s.Width(0), s.MinWidth(0), s.Grow(1), s.Height(32))
+		for _, action := range actions {
+			action()
+		}
 	})
 	return input
 }
@@ -131,13 +159,28 @@ func (a *app) editor(p profile.Profile) {
 		ui.Text(a.tr("SSH 连接", "SSH connection")).Style(s.FontSize(16), s.FontWeight(s.Bold))
 		ui.Column().Style(s.Gap(8), s.Overflow(s.Scroll), s.Shrink(1), s.Width(s.Fill)).Children(func() {
 			field(a.tr("名称", "Name"), name)
-			field(a.tr("分组", "Group"), group).Placeholder(a.tr("例如 工作/开发", "Work/Dev"))
+			field(a.tr("分组", "Group"), group, func() {
+				if names := groupNames(a.data.Profiles); len(names) > 0 {
+					ui.Button(a.tr("已有分组", "Groups")).PopoverMenuButton(func(m *ui.Menu) {
+						m.Item(a.tr("不分组", "Ungrouped")).OnClick(func() { group.Set("") })
+						for _, name := range names {
+							m.Item(name).OnClick(func() { group.Set(name) })
+						}
+					})
+				}
+			}).Placeholder(a.tr("输入新分组，如 工作/开发", "New group, e.g. Work/Dev"))
 			h := field(a.tr("主机", "Host"), host)
 			field(a.tr("端口", "Port"), port)
 			u := field(a.tr("用户", "User"), user)
 			ui.Effect(func() { key.Get(); secret.Set("") })
 			ui.Switch(key, a.tr("使用私钥", "Use private key"))
-			ui.Show(key, func() { field(a.tr("私钥路径", "Key path"), path) })
+			ui.Show(key, func() {
+				field(a.tr("私钥路径", "Key path"), path, func() {
+					ui.Button(a.tr("浏览…", "Browse…")).OnClick(func() {
+						a.pickKey(key, path, problem)
+					})
+				})
+			})
 			ui.DynamicOn(key.Get, func(useKey bool) {
 				input := field(a.authLabel(useKey), secret).Password(true).OnSubmit(func() { submit(true, true) })
 				if host.Peek() != "" && user.Peek() != "" {
@@ -165,8 +208,8 @@ func (a *app) editor(p profile.Profile) {
 func (a *app) settings() {
 	pref := a.data.Settings
 	lang := ui.NewSignal(map[bool]string{true: "中文", false: "English"}[pref.Language == "zh"])
-	themes := []string{a.tr("系统", "System"), a.tr("浅色", "Light"), a.tr("深色", "Dark")}
-	theme := ui.NewSignal(themes[map[string]int{"light": 1, "dark": 2}[pref.Theme]])
+	themes := a.themeLabels()
+	theme := ui.NewSignal(themes[a.themeIndex()])
 	zoom := ui.NewSignal(strconv.Itoa(pref.Zoom))
 	points := ui.NewSignal(strconv.Itoa(pref.Points))
 	a.show(&dialog{build: func() {
@@ -189,7 +232,7 @@ func (a *app) settings() {
 			ui.PrimaryButton(a.tr("应用", "Apply")).OnClick(func() {
 				a.finish()
 				pref.Language = map[string]string{"中文": "zh", "English": "en"}[lang.Peek()]
-				pref.Theme = map[string]string{themes[0]: "system", themes[1]: "light", themes[2]: "dark"}[theme.Peek()]
+				pref.Theme = themeModes[max(0, slices.Index(themes, theme.Peek()))]
 				pref.Zoom, _ = strconv.Atoi(zoom.Peek())
 				pref.Points, _ = strconv.Atoi(points.Peek())
 				for _, t := range a.tabs {
@@ -216,7 +259,25 @@ func fontSizes() []string {
 func (a *app) preferences() {
 	p := a.data.Settings
 	a.language.Set(p.Language)
-	switch p.Theme {
+	a.applyTheme(p.Theme)
+	a.c.SetZoom(float32(p.Zoom) / 100)
+	for _, t := range a.tabs {
+		if t.term != nil {
+			t.term.SetFont(a.font(t.points))
+		}
+	}
+}
+
+var themeModes = []string{"system", "light", "dark"}
+
+func (a *app) themeIndex() int { return max(0, slices.Index(themeModes, a.data.Settings.Theme)) }
+
+func (a *app) themeLabels() []string {
+	return []string{a.tr("跟随系统", "System"), a.tr("浅色", "Light"), a.tr("深色", "Dark")}
+}
+
+func (a *app) applyTheme(mode string) {
+	switch mode {
 	case "light":
 		a.theme.Set(ui.LightTheme().WithAccent(accent))
 	case "dark":
@@ -224,10 +285,25 @@ func (a *app) preferences() {
 	default:
 		a.theme.Set(nil)
 	}
-	a.c.SetZoom(float32(p.Zoom) / 100)
-	for _, t := range a.tabs {
-		if t.term != nil {
-			t.term.SetFont(a.font(t.points))
-		}
-	}
+}
+
+func (a *app) pickKey(key *ui.Signal[bool], path, problem *ui.Signal[string]) {
+	opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("选择 SSH 私钥", "Select SSH private key"), ShowHiddenFiles: true}
+	owner := a.dialogs[0]
+	go func() {
+		files, err := mygo.Dialog.Open(opts)
+		a.post(func() {
+			if !a.modal.Peek() || len(a.dialogs) == 0 || a.dialogs[0] != owner || !key.Peek() {
+				return
+			}
+			if err != nil {
+				problem.Set(a.tr("无法打开文件选择器，请手动输入路径", "Cannot open file picker. Enter the path manually."))
+				return
+			}
+			if len(files) == 1 {
+				path.Set(files[0])
+				problem.Set("")
+			}
+		})
+	}()
 }
