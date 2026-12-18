@@ -198,3 +198,27 @@ func TestMixedButtonsDoNotCloseTab(t *testing.T) {
 		t.Fatal("unmatched middle release closed tab")
 	}
 }
+
+func TestCloseButtonMatchesPress(t *testing.T) {
+	a, w := fixtureWindow(t)
+	tab, _ := a.newTab(profile.Profile{ID: "one", Name: "One"}, nil)
+	w.Frame()
+	w.Frame()
+	r, ok := w.Find("Close tab")
+	if !ok {
+		t.Fatal("no close button")
+	}
+	w.PressButton(ui.Point{X: 720, Y: 190}, 0, 1)
+	w.PressButton(r.Center(), 2, 1)
+	w.ReleaseButton(r.Center(), 0)
+	w.ReleaseButton(r.Center(), 2)
+	w.Frame()
+	if a.current.Peek() != tab {
+		t.Fatal("unmatched primary release closed tab")
+	}
+	w.ClickAt(r.Center())
+	w.Frame()
+	if len(a.tabs) != 0 {
+		t.Fatal("ordinary close button click ignored")
+	}
+}
