@@ -60,6 +60,7 @@ func (a *app) mount() {
 	a.probing = ui.NewSignal(false)
 	a.revision = ui.NewSignal(0)
 	a.treeRev = ui.NewSignal(0)
+	a.initTreeRows()
 	a.jobs.Go(a.writer)
 	if len(a.data.Retired) > 0 {
 		a.save()
@@ -124,7 +125,7 @@ func (a *app) tree() {
 			a.search = ui.TextInput(a.query).Placeholder(a.tr("查找连接", "Find connections")).Search().Style(s.Grow(1), s.MinWidth(0))
 			tool("search", a.tr("查找连接", "Find connections"), 16, a.find)
 		})
-		ui.Column().Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).Children(func() {
+		ui.Column().Role(ui.RoleListBox).Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(a.treeContents)
 		})
 	})
@@ -134,15 +135,15 @@ func (a *app) remove(p profile.Profile) {
 	a.deleteProfiles(map[string]bool{p.ID: true}, "")
 }
 
-func (a *app) node(p profile.Profile, depth int) {
+func (a *app) node(p profile.Profile, depth int, source treeSource) {
+	row := treeRow{p.ID, source}
 	open := func() { a.open(p, nil) }
-	ui.Row().Style(s.Height(28), s.Width(s.Fill), s.PaddingRight(7), s.Align(s.Center), s.Gap(6), s.Radius(4), s.Background(func() s.Color {
-		if a.selected.Get() == p.ID {
-			return selected
-		}
-		return side
-	}), s.Hover(s.Background(bar))).Drag(draggedProfile(p.ID)).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, p.Group, p.ID) }).Tooltip(p.User + "@" + p.Host).OnPointer(func(ev ui.PointerEvent) {
+	ui.Row().Role(ui.RoleOption).Checked(func() bool { return a.selectedRow.Get() == row }).Style(
+		s.Height(28), s.Width(s.Fill), s.PaddingRight(7), s.Align(s.Center), s.Gap(6), s.Radius(4),
+		s.Background(side), s.Hover(s.Background(bar)), s.Checked(s.Background(selected)),
+	).Drag(draggedProfile(p.ID)).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, p.Group, p.ID) }).Tooltip(p.User + "@" + p.Host).OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress {
+			a.selectedRow.Set(row)
 			a.selected.Set(p.ID)
 			if ev.Button == 0 && ev.Clicks == 2 {
 				open()
@@ -158,7 +159,7 @@ func (a *app) node(p profile.Profile, depth int) {
 		m.Item(a.tr("删除", "Delete")).OnClick(func() { a.remove(p) })
 	}).Children(func() {
 		ui.Box().Style(s.Width(2), s.Height(16), s.NoShrink(true), s.MarginRight(depth*12), s.Background(func() s.Color {
-			if t := a.current.Get(); t != nil && t.p.ID == p.ID {
+			if a.activeRow.Get() == row {
 				return accent
 			}
 			return s.Transparent

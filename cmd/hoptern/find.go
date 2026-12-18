@@ -126,30 +126,62 @@ func (a *app) findBar(t *tab) {
 		})
 		closeFind := func() { t.find.Set(false); t.view.Focus() }
 		ui.OnCleanup(func() { t.exactFind = false; t.term.EndSearch(); t.find.Set(false) })
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(4), s.Height(34), s.Background(bar)).OnKey(func(e ui.KeyEvent) bool {
-			if e.Key == ui.KeyEscape {
-				closeFind()
-				return true
-			}
-			return false
-		}).Children(func() {
-			ui.TextInput(text).Placeholder(a.tr("终端查找", "Find in terminal")).Style(s.Width(220), s.MinWidth(40)).Label(a.tr("终端查找", "Find in terminal")).OnKey(func(e ui.KeyEvent) bool {
-				switch e.Key {
-				case ui.KeyEnter:
+		// Keep the existing 34 DIP slot above the terminal so the toolbar
+		// cannot obscure a match on the first visible line.
+		ui.Row().Style(s.Width(s.Fill), s.Height(34), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+			toolbar := ui.Row().Role(ui.RoleToolbar).Style(
+				s.Width(398), s.MaxWidth(s.Percent(100)), s.Height(34), s.Align(s.Center), s.PaddingX(4), s.Gap(2),
+				s.Background(side), s.BorderWidth(1), s.BorderColor(border), s.Radius(5), s.FocusWithin(s.BorderColor(accent)),
+			).OnKey(func(e ui.KeyEvent) bool {
+				if e.Key == ui.KeyEscape {
+					closeFind()
+					return true
+				}
+				return false
+			})
+			size := toolbar.Size()
+			toolbar.Children(func() {
+				ui.Show(func() bool { return size.Get().Width >= 300 }, func() {
+					icon("search", 16).Style(s.TextColor(muted), s.MarginX(3))
+				})
+				label := a.tr("终端查找", "Find in terminal")
+				ui.TextInputBase(text).Placeholder(label).Label(label).Style(
+					s.Width(0), s.MinWidth(0), s.Grow(1), s.Height(26), s.PaddingX(2),
+				).OnKey(func(e ui.KeyEvent) bool {
+					if e.Key != ui.KeyEnter {
+						return false
+					}
 					if e.Mods&ui.Shift != 0 {
 						move(-1)
 					} else {
 						move(1)
 					}
 					return true
-				}
-				return false
-			}).Focus()
-			ui.Text(t.matches)
-			ui.Switch(exact, "Aa")
-			ui.Button("↑").OnClick(func() { move(-1) })
-			ui.Button("↓").OnClick(func() { move(1) })
-			tool("x", a.tr("关闭", "Close"), 16, closeFind)
+				}).Focus()
+				ui.Text(t.matches).Style(
+					s.Width(80), s.MaxWidth(s.Percent(21)), s.NoShrink(true), s.SingleLine(true),
+					s.TextAlign(s.Center), s.FontSize(12), s.TextColor(muted),
+				).TooltipTruncated()
+				matchCase := a.tr("区分大小写", "Match case")
+				ui.ToggleBase(exact).Label(matchCase).Tooltip(matchCase).Style(
+					findButtonStyle(), s.Checked(s.Background(selected), s.TextColor(accent)),
+				).Children(func() { ui.Text("Aa") })
+				ui.Box().Style(s.Width(1), s.Height(16), s.Background(border), s.NoShrink(true))
+				findIconButton("arrow-right", -90, a.tr("上一个", "Previous match"), "Shift+Enter", func() { move(-1) })
+				findIconButton("arrow-right", 90, a.tr("下一个", "Next match"), "Enter", func() { move(1) })
+				findIconButton("x", 0, a.tr("关闭", "Close"), "Esc", closeFind)
+			})
 		})
+	})
+}
+
+func findButtonStyle() s.Attr {
+	return s.Of(s.Width(26), s.Height(26), s.Radius(4), s.TextColor(muted), s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(selected), s.TextColor(fg)), s.FocusVisible(s.BorderWidth(1), s.BorderColor(accent)))
+}
+
+func findIconButton(name string, rotation int, label, key string, click func()) {
+	ui.ButtonBase().Label(label).Tooltip(label + " (" + key + ")").Style(findButtonStyle()).OnClick(click).Children(func() {
+		icon(name, 16).Style(s.Rotate(rotation))
 	})
 }

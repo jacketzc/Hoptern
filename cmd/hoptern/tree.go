@@ -13,6 +13,66 @@ import (
 type draggedProfile string
 type draggedGroup string
 
+type treeSource uint8
+
+const (
+	treeProfile treeSource = iota
+	treeFavorite
+	treeRecent
+	treeSearch
+)
+
+type treeRow struct {
+	id     string
+	source treeSource
+}
+
+func (a *app) initTreeRows() {
+	a.selectedRow = ui.NewSignal(treeRow{})
+	// The editor and Save as profile select by ID. Keep the clicked
+	// reference for edits of the same profile, never for another ID.
+	ui.Watch(a.selected.Get, func(id, _ string) {
+		if a.selectedRow.Peek().id != id {
+			a.selectedRow.Set(treeRow{id, treeProfile})
+		}
+	})
+	a.activeRow = ui.NewMemo(a.activeTreeRow)
+}
+
+func (a *app) activeTreeRow() treeRow {
+	t := a.current.Get()
+	if t == nil || t.p.ID == "" {
+		return treeRow{}
+	}
+	id := t.p.ID
+	if a.query.Get() != "" {
+		return treeRow{id, treeSearch}
+	}
+	a.treeRev.Get()
+	p, ok := a.saved(id)
+	if !ok {
+		return treeRow{}
+	}
+	recent := slices.Contains(a.data.Recent, id)
+	if row := a.selectedRow.Get(); row.id == id {
+		if row.source == treeFavorite && p.Favorite || row.source == treeRecent && recent {
+			return row
+		}
+	}
+	if !slices.ContainsFunc(a.data.Groups, func(g profile.Group) bool {
+		return g.Folded && inGroup(p.Group, g.Path)
+	}) {
+		return treeRow{id, treeProfile}
+	}
+	if p.Favorite {
+		return treeRow{id, treeFavorite}
+	}
+	if recent {
+		return treeRow{id, treeRecent}
+	}
+	return treeRow{}
+}
+
 func (a *app) groupDialog(old, initial string) {
 	value, problem := ui.NewSignal(initial), ui.NewSignal("")
 	a.show(&dialog{build: func() {
@@ -83,7 +143,7 @@ func (a *app) treeContents() {
 	if q != "" {
 		for _, p := range a.data.Profiles {
 			if matches(p) {
-				a.node(p, 0)
+				a.node(p, 0, treeSearch)
 			}
 		}
 		return
@@ -95,7 +155,7 @@ func (a *app) treeContents() {
 		heading("star", a.tr("收藏", "Favorites"))
 		for _, p := range a.data.Profiles {
 			if p.Favorite {
-				a.node(p, 1)
+				a.node(p, 1, treeFavorite)
 			}
 		}
 	}
@@ -103,9 +163,12 @@ func (a *app) treeContents() {
 		heading("history", a.tr("最近连接", "Recent")).ContextMenu(func(m *ui.Menu) {
 			m.Item(a.tr("清空最近", "Clear recent")).OnClick(func() { a.data.Recent = nil; a.save() })
 		})
-		for _, id := range a.data.Recent {
+		for i, id := range a.data.Recent {
+			if slices.Contains(a.data.Recent[:i], id) {
+				continue
+			}
 			if p, ok := a.saved(id); ok {
-				a.node(p, 1)
+				a.node(p, 1, treeRecent)
 			}
 		}
 	}
@@ -141,7 +204,7 @@ func (a *app) treeContents() {
 		}
 		for _, p := range a.data.Profiles {
 			if p.Group == parent {
-				a.node(p, depth)
+				a.node(p, depth, treeProfile)
 			}
 		}
 	}

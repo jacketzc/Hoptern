@@ -32,6 +32,8 @@ type app struct {
 	tabs                                     []*tab
 	current                                  *ui.Signal[*tab]
 	revision, treeRev                        *ui.Signal[int]
+	selectedRow                              *ui.Signal[treeRow]
+	activeRow                                *ui.Memo[treeRow]
 	theme                                    *ui.Signal[*ui.Theme]
 	language, selected, query, quick, notice *ui.Signal[string]
 	openMenus                                int

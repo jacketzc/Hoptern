@@ -109,7 +109,7 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	if !tab.exactFind || tab.matches.Peek() != "1 / 1" {
 		t.Fatal("native search overwrote exact count")
 	}
-	if err := w.Click("↓"); err != nil {
+	if err := w.Click("Next match"); err != nil {
 		t.Fatal(err)
 	}
 	w.Frame()
