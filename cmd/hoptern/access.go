@@ -149,7 +149,7 @@ func (a *app) prompts(d profile.Data, p profile.Profile, input string) remote.Pr
 	}}
 }
 
-func (a *app) testProfile(p profile.Profile, input string, done func(string)) {
+func (a *app) testProfile(p profile.Profile, input string, done func(message)) {
 	if a.testing != nil {
 		return
 	}
@@ -163,11 +163,12 @@ func (a *app) testProfile(p profile.Profile, input string, done func(string)) {
 		a.post(func() {
 			a.testing = nil
 			a.probing.Set(false)
-			msg := a.tr("测试成功", "Connection test succeeded")
-			if err != nil {
-				msg = a.tr("测试失败", "Test failed") + " · " + err.Error()
+			msg := message{a.tr("测试成功", "Connection test succeeded"), passed}
+			if errors.Is(err, context.Canceled) {
+				msg = message{text: a.tr("测试已取消", "Test cancelled")}
+			} else if err != nil {
+				msg = failure(a.tr("测试失败", "Test failed") + " · " + err.Error())
 			}
-			a.notice.Set(msg)
 			done(msg)
 		})
 	})

@@ -107,33 +107,6 @@ func parseNumber(v *ui.Signal[string], max int) int {
 	return n
 }
 
-type termForm struct{ family, palette, points, height *ui.Signal[string] }
-
-func terminalForm(v profile.Terminal) termForm {
-	if v.Palette == "" {
-		v.Palette = "auto"
-	}
-	return termForm{ui.NewSignal(v.Family), ui.NewSignal(v.Palette), number(v.Points), number(v.LineHeight)}
-}
-
-func (f termForm) read() (profile.Terminal, bool) {
-	v := profile.Terminal{Family: strings.TrimSpace(f.family.Peek()), Palette: f.palette.Peek(), Points: parseNumber(f.points, 32), LineHeight: parseNumber(f.height, 200)}
-	return v, (v.Points == 0 || v.Points >= 8) && (v.LineHeight == 0 || v.LineHeight >= 80)
-}
-
-func (a *app) terminalEditor(f termForm, local bool) {
-	field(a.tr("字体", "Font"), f.family)
-	if local {
-		field(a.tr("字号 pt", "Size pt"), f.points)
-	}
-	field(a.tr("行高 %", "Line height %"), f.height)
-	ui.Text(a.tr("字号 8–32，行高 80–200。0 表示默认", "Size 8–32, line height 80–200. Use 0 for defaults."))
-	ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.Text(a.tr("终端配色", "Terminal palette"))
-		ui.Select(f.palette, []string{"auto", "light", "dark"}).Style(s.Width(180))
-	})
-}
-
 func (a *app) editor(p profile.Profile) {
 	if p.Port == 0 {
 		p.Port = 22
@@ -144,14 +117,14 @@ func (a *app) editor(p profile.Profile) {
 	agentIDs := ui.NewSignal("")
 	viaJump := ui.NewSignal(p.JumpID != "")
 	jump := ui.NewSignal(p.JumpID)
-	timeout, keepalive := number(p.Timeout), number(p.Keepalive)
-	problem := ui.NewSignal("")
+	timeout, keepalive := optionalNumber(p.Timeout), optionalNumber(p.Keepalive)
+	problem := ui.NewSignal(message{})
 	remember, forget := ui.NewSignal(false), ui.NewSignal(false)
 	alg := algorithms(p.Algorithms, p.Legacy)
 	alg.inherited = a.data.Settings.Algorithms
 	term := terminalForm(p.Terminal)
 	page := ui.NewSignal(0)
-	d := &dialog{restore: a.current.Peek(), cancel: func() { secret.Set("") }}
+	d := &dialog{form: true, restore: a.current.Peek(), cancel: func() { secret.Set("") }}
 	d.build = func() {
 		ui.Effect(func() {
 			host.Get()
@@ -164,13 +137,36 @@ func (a *app) editor(p profile.Profile) {
 			secret.Set("")
 			remember.Set(false)
 		})
+		// A probe reopens this dialog with the same draft. Only a subsequent
+		// edit invalidates the result, not rebuilding controls or changing tabs.
+		mounted := false
+		ui.Effect(func() {
+			host.Get()
+			port.Get()
+			user.Get()
+			path.Get()
+			auth.Get()
+			fingerprint.Get()
+			viaJump.Get()
+			jump.Get()
+			timeout.Get()
+			keepalive.Get()
+			alg.values.Get()
+			alg.legacy.Get()
+			secret.Get()
+			forget.Get()
+			if mounted && !a.writing {
+				problem.Set(message{})
+			}
+			mounted = true
+		})
 		submit := func(save, connect, test bool) {
 			if a.writing {
 				return
 			}
 			if p.ID != "" {
 				if current, ok := a.saved(p.ID); !ok || current != p {
-					problem.Set(a.tr("档案已改变，请重新打开", "Profile changed. Reopen the editor."))
+					problem.Set(failure(a.tr("档案已改变，请重新打开", "Profile changed. Reopen the editor.")))
 					return
 				}
 			}
@@ -187,16 +183,16 @@ func (a *app) editor(p profile.Profile) {
 			if viaJump.Peek() {
 				q.JumpID = jump.Peek()
 				if q.JumpID == "" {
-					problem.Set(a.tr("请选择跳板档案或改用直连", "Choose a jump host or switch to Direct"))
+					problem.Set(failure(a.tr("请选择跳板档案或改用直连", "Choose a jump host or switch to Direct")))
 					return
 				}
 			}
-			q.Timeout, q.Keepalive = parseNumber(timeout, 86400), parseNumber(keepalive, 86400)
+			q.Timeout, q.Keepalive = optionalValue(timeout, 86400), optionalValue(keepalive, 86400)
 			q.Algorithms, q.Legacy = alg.values.Peek(), alg.legacy.Peek()
 			var ok bool
 			q.Terminal, ok = term.read()
 			if q.Prepare() != nil || !ok || strings.Contains(q.Group, "//") || !a.data.ValidJump(q) {
-				problem.Set(a.tr("请检查地址、用户、密钥路径、分组、跳板与终端参数", "Check address, user, key path, group, jump and terminal settings"))
+				problem.Set(failure(a.tr("请检查地址、用户、密钥路径、分组、跳板与终端参数", "Check address, user, key path, group, jump and terminal settings")))
 				return
 			}
 			data := a.data
@@ -206,18 +202,18 @@ func (a *app) editor(p profile.Profile) {
 				q.Binding = ""
 			}
 			if err := remote.Validate(destination(data, q)); err != nil {
-				problem.Set(err.Error())
+				problem.Set(failure(err.Error()))
 				return
 			}
 			input := secret.Peek()
 			if test {
 				if a.testing != nil {
-					problem.Set(a.tr("已有测试进行中", "A test is already running"))
+					problem.Set(message{text: a.tr("已有测试进行中", "A test is already running")})
 					return
 				}
 				secret.Set("")
 				a.finish()
-				a.testProfile(q, input, func(msg string) { problem.Set(msg); a.show(d) })
+				a.testProfile(q, input, func(msg message) { problem.Set(msg); a.show(d) })
 				return
 			}
 			finish := func(saved profile.Profile) {
@@ -234,7 +230,7 @@ func (a *app) editor(p profile.Profile) {
 				data = data.With(q, false).Reconcile()
 				if remember.Peek() && (q.Auth == "password" || q.Auth == "key") {
 					if input == "" {
-						problem.Set(a.tr("请输入要保存的秘密", "Enter a value to save"))
+						problem.Set(failure(a.tr("请输入要保存的秘密", "Enter a value to save")))
 						return
 					}
 					a.remember(data, q, input, problem, func(saved profile.Profile) { input = ""; finish(saved) })
@@ -245,132 +241,165 @@ func (a *app) editor(p profile.Profile) {
 			}
 			finish(q)
 		}
-		ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
-			for i, label := range []string{a.tr("基本", "Basic"), a.tr("高级", "Advanced"), a.tr("算法", "Algorithms"), a.tr("终端", "Terminal")} {
-				ui.Button(label).OnClick(func() { page.Set(i) })
-			}
-		})
-		ui.Column().Style(s.Gap(7), s.Shrink(1), s.Width(s.Fill), s.Overflow(s.Scroll)).Children(func() {
-			ui.DynamicOn(page.Get, func(n int) {
-				switch n {
-				case 1:
-					field(a.tr("超时 秒", "Timeout s"), timeout)
-					field(a.tr("保活 秒", "Keepalive s"), keepalive)
-					ui.Text(a.tr("0 继承全局设置。", "0 inherits global settings."))
-				case 2:
-					a.algorithmEditor(alg, false)
-				case 3:
-					a.terminalEditor(term, true)
-				default:
-					field(a.tr("名称", "Name"), name)
-					field(a.tr("分组", "Group"), group, func() {
-						ui.Button(a.tr("已有分组", "Groups")).PopoverMenuButton(func(m *ui.Menu) {
-							m.Item(a.tr("不分组", "Ungrouped")).OnClick(func() { group.Set("") })
-							for _, g := range a.data.Groups {
-								m.Item(g.Path).OnClick(func() { group.Set(g.Path) })
-							}
-						})
-					}).Placeholder("Work/Dev")
-					h := field(a.tr("主机", "Host"), host)
-					field(a.tr("端口", "Port"), port)
-					u := field(a.tr("用户", "User"), user)
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text(a.tr("连接方式", "Connection")).Style(s.Width(106))
-						ui.RadioGroup(func() {
-							ui.Radio(viaJump, false, a.tr("直连", "Direct"))
-							ui.Radio(viaJump, true, a.tr("跳板", "Jump host"))
-						}).Style(s.Direction(s.Horizontal), s.Gap(16))
-					})
-					ui.Show(viaJump, func() {
-						ui.Button(a.tr("选择跳板", "Select jump host")).PopoverMenuButton(func(m *ui.Menu) {
-							choices := 0
-							for _, j := range a.data.Profiles {
-								if j.ID == p.ID || j.JumpID != "" {
-									continue
-								}
-								choices++
-								m.Item(j.Name + " · " + endpoint(j)).Radio(jump.Peek() == j.ID).OnClick(func() { jump.Set(j.ID) })
-							}
-							if choices == 0 {
-								m.Item(a.tr("请先保存一个直连档案", "Save a direct profile first")).Disabled(true)
-							}
-						})
-						ui.Text(func() string {
-							if j, ok := a.saved(jump.Get()); ok {
-								return j.Name + " · " + endpoint(j) + " → " + host.Get()
-							}
-							return a.tr("跳板和目标分别验证。", "Each host is verified separately.")
-						})
-					})
-					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-						ui.Text(a.tr("认证方式", "Authentication"))
-						ui.Select(auth, []string{"password", "key", "agent", "interactive"}).Style(s.Width(200))
-					})
-					ui.DynamicOn(auth.Get, func(method string) {
-						key := ui.NewSignal(method == "key")
-						switch method {
+		title := a.tr("新建 SSH 连接", "New SSH connection")
+		if p.ID != "" {
+			title = a.tr("编辑 SSH 连接", "Edit SSH connection") + " · " + p.Name
+		}
+		a.formHeader(title, "server", page, a.tr("基本", "Basic"), a.tr("高级", "Advanced"), a.tr("算法", "Algorithms"), a.tr("终端", "Terminal"))
+		formPages(page, func(n int) {
+			switch n {
+			case 1:
+				a.timers(timeout, keepalive, false)
+			case 2:
+				a.algorithmEditor(alg, false)
+			case 3:
+				a.terminalEditor(term, nil)
+			default:
+				formField(a.tr("名称", "Name"), name)
+				formField(a.tr("分组", "Group"), group, func() {
+					ui.ButtonBase().Label(a.tr("已有分组", "Groups")).Style(formControl(), s.Width(32), s.Align(s.Center), s.Justify(s.Center)).PopoverMenuButton(func(m *ui.Menu) {
+						m.Item(a.tr("不分组", "Ungrouped")).OnClick(func() { group.Set("") })
+						for _, g := range a.data.Groups {
+							m.Item(g.Path).OnClick(func() { group.Set(g.Path) })
+						}
+					}).Children(func() { icon("chevron-down", 16) })
+				}).Placeholder(a.tr("输入或选择分组", "Enter or choose group"))
+				h := formField(a.tr("主机", "Host"), host, func() {
+					ui.Text(a.tr("端口", "Port")).Style(s.MarginLeft(6), s.NoShrink(true))
+					ui.TextInput(port).Label(a.tr("端口", "Port")).Style(formControl(), s.Width(88), s.NoShrink(true))
+				})
+				u := formField(a.tr("用户名", "Username"), user)
+				a.routeField(p.ID, viaJump, jump, host)
+				formRuleLine()
+				formRow(a.tr("认证方式", "Authentication"), func() {
+					ui.SelectNamed(auth, []string{"password", "key", "agent", "interactive"}, func(v string) string {
+						switch v {
+						case "password":
+							return a.tr("密码", "Password")
+						case "key":
+							return a.tr("私钥", "Private key")
 						case "agent":
-							field(a.tr("指纹", "Fingerprint"), fingerprint, func() {
-								ui.Button(a.tr("读取身份", "List keys")).OnClick(func() {
-									a.jobs.Go(func() {
-										ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-										defer cancel()
-										ids, err := remote.AgentIdentities(ctx)
-										a.post(func() {
-											if len(a.dialogs) == 0 || a.dialogs[0] != d || auth.Peek() != "agent" {
-												return
-											}
-											if err != nil || len(ids) == 0 {
-												problem.Set(a.tr("Agent 不可用或无身份", "Agent unavailable or empty"))
-												return
-											}
-											problem.Set(fmt.Sprintf("%d SSH Agent", len(ids)))
-											// Discovery is read-only. Only an explicit choice changes the fingerprint.
-											agentIDs.Set(strings.Join(ids, ","))
-										})
+							return "SSH Agent"
+						default:
+							return a.tr("交互式认证", "Keyboard interactive")
+						}
+					}).Style(formControl(), s.Width(s.Fill))
+				})
+				ui.DynamicOn(auth.Get, func(method string) {
+					key := ui.NewSignal(method == "key")
+					switch method {
+					case "agent":
+						formField(a.tr("指纹", "Fingerprint"), fingerprint, func() {
+							formButton(a.tr("读取身份", "List keys"), func() {
+								a.jobs.Go(func() {
+									ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+									defer cancel()
+									ids, err := remote.AgentIdentities(ctx)
+									a.post(func() {
+										if len(a.dialogs) == 0 || a.dialogs[0] != d || auth.Peek() != "agent" {
+											return
+										}
+										if err != nil || len(ids) == 0 {
+											problem.Set(failure(a.tr("Agent 不可用或无身份", "Agent unavailable or empty")))
+											return
+										}
+										problem.Set(message{text: fmt.Sprintf(a.tr("已读取 %d 个身份", "%d SSH Agent identities"), len(ids))})
+										// Discovery is read-only. Only an explicit choice changes the fingerprint.
+										agentIDs.Set(strings.Join(ids, ","))
 									})
 								})
 							})
-							ui.Dynamic(func() {
-								for _, id := range strings.Split(agentIDs.Get(), ",") {
-									if id != "" {
-										ui.Button(id).OnClick(func() { fingerprint.Set(id) })
-									}
+						})
+						ui.Dynamic(func() {
+							for _, id := range strings.Split(agentIDs.Get(), ",") {
+								if id != "" {
+									formRow("", func() { ui.Button(id).Tooltip(id).OnClick(func() { fingerprint.Set(id) }) })
 								}
-							})
-						case "interactive":
-							ui.Text("Keyboard Interactive")
-						default:
-							if key.Peek() {
-								field(a.tr("私钥路径", "Key path"), path, func() { ui.Button(a.tr("浏览…", "Browse…")).OnClick(func() { a.pickKey(key, path, problem) }) })
 							}
-							input := field(a.authLabel(key.Peek()), secret).Password(true).OnSubmit(func() { submit(p.ID != "", true, false) })
-							if host.Peek() != "" && user.Peek() != "" {
-								input.Focus()
-							}
-							ui.Switch(remember, a.tr("保存档案时记住密码或口令（Secret Service）", "Remember in Secret Service when saving profile"))
+						})
+					case "interactive":
+						formRow("", func() {
+							ui.Text(a.tr("连接时按提示完成认证", "Respond to prompts when connecting.")).Style(s.TextColor(formHint))
+						})
+					default:
+						if key.Peek() {
+							formField(a.tr("私钥路径", "Key path"), path, func() { formButton(a.tr("浏览…", "Browse…"), func() { a.pickKey(key, path, problem) }) })
 						}
-					})
-					if p.CredentialRef != "" {
-						ui.Switch(forget, a.tr("已保存 · 保存时清除", "Saved · clear on save"))
+						label, saveLabel, placeholder := a.tr("密码", "Password"), a.tr("保存时记住密码", "Remember password on save"), a.tr("输入密码", "Enter password")
+						if key.Peek() {
+							label, saveLabel, placeholder = a.tr("私钥口令", "Passphrase"), a.tr("保存时记住口令", "Remember passphrase on save"), a.tr("可选", "Optional")
+						}
+						input := formField(label, secret).Placeholder(placeholder).Password(true).OnSubmit(func() { submit(p.ID != "", true, false) })
+						if host.Peek() != "" && user.Peek() != "" {
+							input.Focus()
+						}
+						formRow("", func() {
+							ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+								ui.Checkbox(remember, saveLabel)
+								ui.Text(a.tr("存入系统密钥环", "System keyring")).Style(s.TextColor(formHint), s.FontSize(12))
+							})
+						})
 					}
-					if host.Peek() == "" {
-						h.Focus()
-					} else if user.Peek() == "" {
-						u.Focus()
-					}
+				})
+				if p.CredentialRef != "" {
+					formRow("", func() { ui.Checkbox(forget, a.tr("已保存 · 保存时清除", "Saved · clear on save")) })
 				}
-			})
-		})
-		ui.Text(problem).Style(s.TextColor(danger), s.MaxHeight(52), s.Overflow(s.Scroll))
-		a.actions(func() {
-			ui.Button(a.tr("测试连接", "Test")).OnClick(func() { submit(false, false, true) })
-			if p.ID == "" {
-				ui.Button(a.tr("仅连接", "Connect once")).OnClick(func() { submit(false, true, false) })
+				if host.Peek() == "" {
+					h.Focus()
+				} else if user.Peek() == "" {
+					u.Focus()
+				}
 			}
-			ui.Button(a.tr("保存", "Save")).OnClick(func() { submit(true, false, false) })
-			ui.PrimaryButton(a.tr("保存并连接", "Save & connect")).OnClick(func() { submit(true, true, false) })
+		})
+		formFooter(func() {
+			formButton(a.tr("测试连接", "Test"), func() { submit(false, false, true) })
+			messageText(problem).Tooltip(func() string { return problem.Get().text }).Style(s.Grow(1), s.Width(54), s.MinWidth(54), s.FontSize(12), s.MaxHeight(32), s.Overflow(s.Scroll))
+			a.cancelButton()
+			if p.ID == "" {
+				formButton(a.tr("仅连接", "Connect once"), func() { submit(false, true, false) })
+			}
+			formButton(a.tr("保存", "Save"), func() { submit(true, false, false) })
+			primaryAction(a.tr("保存并连接", "Save & connect")).OnClick(func() { submit(true, true, false) })
 		})
 	}
 	a.show(d)
+}
+
+func (a *app) routeField(id string, viaJump *ui.Signal[bool], jump, host *ui.Signal[string]) {
+	formRow(a.tr("连接方式", "Connection"), func() {
+		ui.RadioGroup(func() {
+			ui.Radio(viaJump, false, a.tr("直连", "Direct"))
+			ui.Radio(viaJump, true, a.tr("通过跳板机", "Jump host"))
+		}).Style(s.Direction(s.Horizontal), s.Gap(16), s.Wrap(true))
+	})
+	ui.Show(viaJump, func() {
+		formRow(a.tr("跳板机", "Jump host"), func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+				summary := func() string {
+					if j, ok := a.saved(jump.Get()); ok {
+						return j.Name + " · " + endpoint(j) + " → " + host.Get()
+					}
+					return a.tr("选择跳板", "Select jump host")
+				}
+				ui.ButtonBase().Style(formControl(), s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.PaddingX(11), s.Gap(6)).Tooltip(summary).PopoverMenuButton(func(m *ui.Menu) {
+					choices := 0
+					for _, j := range a.data.Profiles {
+						if j.ID == id || j.JumpID != "" {
+							continue
+						}
+						choices++
+						m.Item(j.Name + " · " + endpoint(j)).Radio(jump.Peek() == j.ID).OnClick(func() { jump.Set(j.ID) })
+					}
+					if choices == 0 {
+						m.Item(a.tr("请先保存一个直连档案", "Save a direct profile first")).Disabled(true)
+					}
+				}).Children(func() {
+					ui.Text(summary).Style(s.SingleLine(true), s.MinWidth(0), s.Grow(1))
+					icon("chevron-down", 16).Style(s.TextColor(formHint))
+				})
+				ui.Text(a.tr("分别验证跳板机与目标主机", "Verify the jump host and destination separately.")).Style(s.FontSize(12), s.TextColor(formHint))
+			})
+		})
+	})
+
 }

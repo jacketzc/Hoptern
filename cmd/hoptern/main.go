@@ -17,29 +17,30 @@ import (
 )
 
 type app struct {
-	probing                                  *ui.Signal[bool]
-	writing                                  bool
-	testing                                  context.CancelFunc
-	search                                   ui.Element
-	dir                                      string
-	data                                     profile.Data
-	saves                                    chan writeRequest
-	jobs                                     sync.WaitGroup
-	ssh                                      *remote.Manager
-	c                                        *ui.Context
-	w                                        *mygo.Window
-	closing                                  bool
-	tabs                                     []*tab
-	current                                  *ui.Signal[*tab]
-	revision, treeRev                        *ui.Signal[int]
-	selectedRow                              *ui.Signal[treeRow]
-	activeRow                                *ui.Memo[treeRow]
-	theme                                    *ui.Signal[*ui.Theme]
-	language, selected, query, quick, notice *ui.Signal[string]
-	openMenus                                int
-	sidebar, modal                           *ui.Signal[bool]
-	dialogs                                  []*dialog
-	marked                                   map[string]bool
+	probing                          *ui.Signal[bool]
+	writing                          bool
+	testing                          context.CancelFunc
+	search                           ui.Element
+	dir                              string
+	data                             profile.Data
+	saves                            chan writeRequest
+	jobs                             sync.WaitGroup
+	ssh                              *remote.Manager
+	c                                *ui.Context
+	w                                *mygo.Window
+	closing                          bool
+	tabs                             []*tab
+	current                          *ui.Signal[*tab]
+	revision, treeRev                *ui.Signal[int]
+	selectedRow                      *ui.Signal[treeRow]
+	activeRow                        *ui.Memo[treeRow]
+	theme                            *ui.Signal[*ui.Theme]
+	language, selected, query, quick *ui.Signal[string]
+	notice                           *ui.Signal[message]
+	openMenus                        int
+	sidebar, modal                   *ui.Signal[bool]
+	dialogs                          []*dialog
+	marked                           map[string]bool
 }
 
 func loadLibrary() error {

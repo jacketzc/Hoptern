@@ -187,7 +187,9 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 			a.jobs.Go(func() {
 				<-ctx.Done()
 				if err := sh.Close(); err != nil {
-					a.post(func() { a.notice.Set(a.tr("无法确认本地作业已退出", "Could not confirm local job cleanup")) })
+					a.post(func() {
+						a.notice.Set(failure(a.tr("无法确认本地作业已退出", "Could not confirm local job cleanup")))
+					})
 				}
 			})
 		}
@@ -203,7 +205,7 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 			t.local = &localConfig{path, dir}
 			t.label = a.tr("本地 · ", "Local · ") + filepath.Base(path)
 			if warn != "" {
-				a.notice.Set(warn)
+				a.notice.Set(message{text: warn})
 			}
 			a.attach(ctx, t, sh)
 		})

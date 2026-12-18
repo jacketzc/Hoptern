@@ -271,7 +271,7 @@ func TestProbeCancelSurvivesNotifications(t *testing.T) {
 	cancelled := false
 	a.testing = func() { cancelled = true }
 	a.probing.Set(true)
-	a.notice.Set("fixture notice")
+	a.notice.Set(message{text: "fixture notice"})
 	w.Frame()
 	if err := w.Click("fixture notice"); err != nil {
 		t.Fatal(err)

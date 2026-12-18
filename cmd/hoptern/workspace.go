@@ -56,7 +56,7 @@ func (a *app) mount() {
 	a.selected = ui.NewSignal("")
 	a.query = ui.NewSignal("")
 	a.quick = ui.NewSignal("")
-	a.notice = ui.NewSignal("")
+	a.notice = ui.NewSignal(message{})
 	a.probing = ui.NewSignal(false)
 	a.revision = ui.NewSignal(0)
 	a.treeRev = ui.NewSignal(0)
@@ -97,10 +97,10 @@ func (a *app) quickConnect() {
 	p, e := profile.Parse(a.quick.Peek())
 	a.quick.Set("")
 	if e != nil {
-		a.notice.Set(a.tr("地址格式错误", "Invalid SSH address"))
+		a.notice.Set(failure(a.tr("地址格式错误", "Invalid SSH address")))
 		return
 	}
-	a.notice.Set("")
+	a.notice.Set(message{})
 	a.editor(p)
 }
 
@@ -412,8 +412,8 @@ func (a *app) status() {
 				}
 			})
 		})
-		ui.Text(a.notice).Style(s.TextColor(danger), s.MaxWidth(s.Percent(55)), s.SingleLine(true)).OnClick(func() {
-			a.notice.Set("")
+		messageText(a.notice).Style(s.MaxWidth(s.Percent(55)), s.SingleLine(true)).OnClick(func() {
+			a.notice.Set(message{})
 		})
 		ui.Text(func() string {
 			a.treeRev.Get()

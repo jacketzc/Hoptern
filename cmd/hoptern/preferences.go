@@ -146,7 +146,7 @@ func (a *app) settings() {
 	zoom, points := number(pref.Zoom), number(pref.Points)
 	shell, dir := ui.NewSignal(pref.LocalShell), ui.NewSignal(pref.LocalDir)
 	copySel, right, ctrlK := ui.NewSignal(pref.CopySelection), ui.NewSignal(pref.RightPaste), ui.NewSignal(pref.TerminalCtrlK)
-	timeout, keepalive := number(pref.Timeout), number(pref.Keepalive)
+	timeout, keepalive := optionalNumber(pref.Timeout), optionalNumber(pref.Keepalive)
 	term := terminalForm(pref.Terminal)
 	alg := algorithms(pref.Algorithms, false)
 	keys := map[string]*ui.Signal[ui.KeyShortcut]{}
@@ -154,65 +154,52 @@ func (a *app) settings() {
 		keys[cmd.id] = ui.NewSignal(binding(pref.Keys, cmd))
 	}
 	page, problem := ui.NewSignal(0), ui.NewSignal("")
-	a.show(&dialog{build: func() {
-		ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
-			for i, label := range []string{a.tr("常规", "General"), a.tr("终端", "Terminal"), "SSH", a.tr("快捷键", "Shortcuts")} {
-				ui.Button(label).OnClick(func() { page.Set(i) })
+	a.show(&dialog{form: true, build: func() {
+		a.formHeader(a.tr("偏好设置", "Preferences"), "settings", page, a.tr("常规", "General"), a.tr("终端", "Terminal"), "SSH", a.tr("快捷键", "Shortcuts"))
+		formPages(page, func(n int) {
+			switch n {
+			case 0:
+				for _, item := range []struct {
+					label   string
+					v       *ui.Signal[string]
+					options []string
+				}{
+					{a.tr("语言", "Language"), lang, []string{"中文", "English"}}, {a.tr("界面主题", "Theme"), theme, themes},
+					{a.tr("界面缩放 %", "UI zoom %"), zoom, []string{"75", "90", "100", "110", "125", "150", "175", "200"}},
+				} {
+					formRow(item.label, func() { ui.Select(item.v, item.options).Style(formControl(), s.Width(s.Fill)) })
+				}
+			case 1:
+				formField(a.tr("本地 Shell", "Local shell"), shell).Placeholder(a.tr("默认或绝对路径", "Default or absolute path"))
+				formField(a.tr("初始目录", "Start in"), dir).Placeholder(a.tr("主目录", "Home directory"))
+				formRow(a.tr("字号", "Font size"), func() {
+					ui.Select(points, fontSizes()).Style(formControl(), s.Width(212))
+					ui.Text("pt").Style(s.TextColor(formHint))
+				})
+				a.terminalEditor(term, points)
+				formRow("", func() { ui.Checkbox(copySel, a.tr("选中即复制", "Copy on selection")) })
+				formRow("", func() { ui.Checkbox(right, a.tr("右键粘贴", "Right click to paste")) })
+			case 2:
+				a.timers(timeout, keepalive, true)
+				formRuleLine()
+				a.algorithmEditor(alg, true)
+			case 3:
+				formRow("", func() { ui.Checkbox(ctrlK, a.tr("终端优先接收 Ctrl+K", "Send Ctrl+K to focused terminal")) })
+				ui.Button(a.tr("恢复默认", "Restore defaults")).OnClick(func() {
+					for _, cmd := range commands {
+						keys[cmd.id].Set(binding(nil, cmd))
+					}
+					ctrlK.Set(false)
+				})
+				for _, cmd := range commands {
+					formRow(a.tr(cmd.zh, cmd.en), func() { ui.ShortcutRecorder(keys[cmd.id]).Style(s.Width(190)) })
+				}
 			}
 		})
-		ui.Column().Style(s.Gap(8), s.Overflow(s.Scroll), s.Shrink(1), s.Width(s.Fill)).Children(func() {
-			ui.DynamicOn(page.Get, func(n int) {
-				switch n {
-				case 0:
-					for _, item := range []struct {
-						label   string
-						v       *ui.Signal[string]
-						options []string
-					}{
-						{"语言 · Language", lang, []string{"中文", "English"}}, {a.tr("界面主题", "Theme"), theme, themes},
-						{a.tr("界面缩放 %", "UI zoom %"), zoom, []string{"75", "90", "100", "110", "125", "150", "175", "200"}},
-					} {
-						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() { ui.Text(item.label).Style(s.Width(140)); ui.Select(item.v, item.options).Style(s.Width(160)) })
-					}
-				case 1:
-					field(a.tr("本地 Shell", "Local shell"), shell).Placeholder(a.tr("默认或绝对路径", "Default or absolute path"))
-					field(a.tr("初始目录", "Start in"), dir).Placeholder(a.tr("主目录", "Home directory"))
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text(a.tr("终端字号 pt", "Terminal pt"))
-						ui.Select(points, fontSizes()).Style(s.Width(130))
-					})
-					a.terminalEditor(term, false)
-					ui.Switch(copySel, a.tr("选中即复制", "Copy on selection"))
-					ui.Switch(right, a.tr("右键粘贴", "Right click to paste"))
-				case 2:
-					field(a.tr("超时 秒", "Timeout s"), timeout)
-					field(a.tr("保活 秒", "Keepalive s"), keepalive)
-					ui.Text(a.tr("0 使用 15 秒超时、禁用保活", "0 uses a 15 second timeout and disables keepalive"))
-					a.algorithmEditor(alg, true)
-				case 3:
-					ui.Switch(ctrlK, a.tr("终端优先接收 Ctrl+K", "Send Ctrl+K to focused terminal"))
-					ui.Button(a.tr("恢复默认", "Restore defaults")).OnClick(func() {
-						for _, cmd := range commands {
-							keys[cmd.id].Set(binding(nil, cmd))
-						}
-						ctrlK.Set(false)
-					})
-					for _, cmd := range commands {
-						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-							label := a.tr("工作区", "Workspace")
-							if cmd.id == "find" {
-								label = a.tr("终端", "Terminal")
-							}
-							ui.Text(a.tr(cmd.zh, cmd.en) + " · " + label).Style(s.Width(240))
-							ui.ShortcutRecorder(keys[cmd.id]).Style(s.Width(190))
-						})
-					}
-				}
-			})
-		})
-		ui.Text(problem).Style(s.TextColor(danger))
-		a.actions(func() {
-			ui.PrimaryButton(a.tr("应用", "Apply")).OnClick(func() {
+		formFooter(func() {
+			ui.Text(problem).Tooltip(problem).Style(s.Grow(1), s.Width(54), s.SingleLine(true), s.TextColor(danger))
+			a.cancelButton()
+			primaryAction(a.tr("应用", "Apply")).OnClick(func() {
 				pref.Keys = map[string]string{}
 				for _, cmd := range commands {
 					key := keys[cmd.id].Peek()
@@ -226,7 +213,7 @@ func (a *app) settings() {
 					problem.Set(a.tr("快捷键冲突或保留按键", "Shortcut conflict or reserved key"))
 					return
 				}
-				pref.Timeout, pref.Keepalive = parseNumber(timeout, 86400), parseNumber(keepalive, 86400)
+				pref.Timeout, pref.Keepalive = optionalValue(timeout, 86400), optionalValue(keepalive, 86400)
 				pref.Algorithms = alg.values.Peek()
 				if err := remote.Validate(destination(profile.Data{Settings: pref}, profile.Profile{Host: "fixture.invalid", User: "test", Port: 22})); err != nil {
 					problem.Set(err.Error())

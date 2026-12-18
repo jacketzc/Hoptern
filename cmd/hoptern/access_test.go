@@ -127,7 +127,7 @@ func TestDelayedCleanupCannotReappear(t *testing.T) {
 	}
 	d.Retired = []profile.Retired{{ID: "fixture", Binding: "bound", Ref: "pending:fixture"}}
 	store := &delayedDelete{entered: make(chan struct{}), release: make(chan struct{})}
-	a := &app{dir: dir, data: d, saves: make(chan writeRequest, 1), language: ui.NewSignal("en"), notice: ui.NewSignal("")}
+	a := &app{dir: dir, data: d, saves: make(chan writeRequest, 1), language: ui.NewSignal("en"), notice: ui.NewSignal(message{})}
 	w := ui.NewTester(func() { a.c = ui.Current() }, 600, 400)
 	defer w.Close()
 	a.jobs.Go(func() { a.writeLoop(store) })

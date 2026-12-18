@@ -12,6 +12,7 @@ import (
 )
 
 type dialog struct {
+	form    bool
 	restore *tab
 	ctx     context.Context
 	build   func()
@@ -33,6 +34,10 @@ func (a *app) finish() {
 func (a *app) dialogHost() {
 	ui.Dialog(a.modal, func(panel ui.Element) {
 		d := a.dialogs[0]
+		if d.form {
+			panel.Style(s.Width(672), s.Height(598), s.MaxWidth(s.Percent(97)), s.MaxHeight(s.Percent(97)), s.Padding(0), s.Gap(0), s.Radius(10), s.Background(formPanel), s.BorderWidth(1), s.BorderColor(formEdge), s.FontSize(13), s.TextColor(formText)).Children(d.build)
+			return
+		}
 		panel.Style(s.Width(640), s.MaxWidth(s.Percent(96)), s.MaxHeight(s.Percent(95)), s.Padding(16), s.Gap(10), s.Radius(8)).Children(d.build)
 	})
 	ui.Effect(func() {
@@ -144,7 +149,7 @@ func (a *app) applyTheme(mode string) {
 	}
 }
 
-func (a *app) pickKey(key *ui.Signal[bool], path, problem *ui.Signal[string]) {
+func (a *app) pickKey(key *ui.Signal[bool], path *ui.Signal[string], problem *ui.Signal[message]) {
 	opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("选择 SSH 私钥", "Select SSH private key"), ShowHiddenFiles: true}
 	owner := a.dialogs[0]
 	go func() {
@@ -154,12 +159,12 @@ func (a *app) pickKey(key *ui.Signal[bool], path, problem *ui.Signal[string]) {
 				return
 			}
 			if err != nil {
-				problem.Set(a.tr("无法打开文件选择器，请手动输入路径", "Cannot open file picker. Enter the path manually."))
+				problem.Set(failure(a.tr("无法打开文件选择器，请手动输入路径", "Cannot open file picker. Enter the path manually.")))
 				return
 			}
 			if len(files) == 1 {
 				path.Set(files[0])
-				problem.Set("")
+				problem.Set(message{})
 			}
 		})
 	}()
@@ -197,7 +202,7 @@ func (a *app) saveTemporary(t *tab) {
 				p := t.p
 				p.Name = name.Peek()
 				if p.Prepare() != nil || !a.data.ValidJump(p) {
-					a.notice.Set(a.tr("跳板已改变，请重新建立连接", "Jump host changed. Open a new connection."))
+					a.notice.Set(failure(a.tr("跳板已改变，请重新建立连接", "Jump host changed. Open a new connection.")))
 					a.finish()
 					return
 				}

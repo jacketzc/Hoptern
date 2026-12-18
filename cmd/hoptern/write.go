@@ -37,7 +37,9 @@ func (a *app) writeLoop(store vault) {
 			snapshot := d
 			a.post(func() { done(snapshot, err) })
 		} else if err != nil {
-			a.post(func() { a.notice.Set(a.tr("写入失败，改动尚未保存", "Write failed, changes unsaved")) })
+			a.post(func() {
+				a.notice.Set(failure(a.tr("写入失败，改动尚未保存", "Write failed, changes unsaved")))
+			})
 		}
 		if err != nil || len(d.Retired) == 0 {
 			continue
@@ -57,11 +59,11 @@ func (a *app) writeLoop(store vault) {
 					a.data.Retired = slices.DeleteFunc(slices.Clone(a.data.Retired), func(v profile.Retired) bool { return slices.Contains(confirmed, v) })
 				})
 			} else {
-				a.post(func() { a.notice.Set(a.tr("清理记录写入失败", "Could not save cleanup status")) })
+				a.post(func() { a.notice.Set(failure(a.tr("清理记录写入失败", "Could not save cleanup status"))) })
 			}
 		}
 		if len(pending) > 0 {
-			a.post(func() { a.notice.Set(a.tr("凭据清理待重试", "Credential cleanup pending")) })
+			a.post(func() { a.notice.Set(message{text: a.tr("凭据清理待重试", "Credential cleanup pending")}) })
 		}
 	}
 }
@@ -83,12 +85,12 @@ func (a *app) save() {
 
 // Keep the editor open through a credential write. Recent successes are
 // the only profile updates allowed while the modal transaction runs.
-func (a *app) remember(d profile.Data, p profile.Profile, input string, problem *ui.Signal[string], done func(profile.Profile)) {
+func (a *app) remember(d profile.Data, p profile.Profile, input string, problem *ui.Signal[message], done func(profile.Profile)) {
 	if a.writing {
 		return
 	}
 	a.writing = true
-	problem.Set(a.tr("正在写入密钥环…", "Saving in keyring…"))
+	problem.Set(message{text: a.tr("正在写入密钥环…", "Saving in keyring…")})
 	owner := a.dialogs[0]
 	select {
 	case <-a.saves:
@@ -98,7 +100,7 @@ func (a *app) remember(d profile.Data, p profile.Profile, input string, problem 
 		a.writing = false
 		if err != nil {
 			a.data.Retired = saved.Retired
-			problem.Set(a.tr("保存失败，请检查密钥环与配置目录或取消勾选后仅本次输入", "Save failed. Check keyring and configuration directory or uncheck to use session input."))
+			problem.Set(failure(a.tr("保存失败，请检查密钥环与配置目录或取消勾选后仅本次输入", "Save failed. Check keyring and configuration directory or uncheck to use session input.")))
 			a.save()
 		} else {
 			saved.Recent = a.data.Recent
