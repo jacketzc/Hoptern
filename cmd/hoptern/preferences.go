@@ -75,6 +75,9 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 	if t != nil && t.find != nil && t.find.Peek() {
 		return false
 	}
+	if key == ui.KeyK && mods == ui.Ctrl && a.data.Settings.TerminalCtrlK && t != nil && t.term != nil && t.view.FocusWithin() {
+		return false
+	}
 	if key == ui.KeyEqual && mods == ui.Ctrl|ui.Shift {
 		a.zoom(1)
 		return true
@@ -104,9 +107,6 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 				t.find.Set(true)
 			}
 		case "tree":
-			if key == ui.KeyK && mods == ui.Ctrl && a.data.Settings.TerminalCtrlK && t != nil && t.term != nil && t.view.FocusWithin() {
-				return false
-			}
 			a.find()
 		case "next":
 			if len(a.tabs) > 0 {

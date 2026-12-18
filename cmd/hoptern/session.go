@@ -24,6 +24,7 @@ type terminalStream interface {
 }
 type localConfig struct{ path, dir string }
 type tab struct {
+	exactFind  bool
 	find       *ui.Signal[bool]
 	matches    *ui.Signal[string]
 	custom     string
@@ -278,6 +279,9 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 		Conn: shell, NoExitMessage: true, Font: a.fontFor(t), Scrollback: 10 << 20,
 		NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny,
 		OnSearch: func(status terminal.SearchStatus) {
+			if t.exactFind {
+				return
+			}
 			t.matches.Set(fmt.Sprintf("%d / %d", status.Selected, status.Total))
 		}, OnDrop: func([]string) bool { return true },
 		OnPaste: func(d transfer.Data) bool {

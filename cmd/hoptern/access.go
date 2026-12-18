@@ -155,13 +155,14 @@ func (a *app) testProfile(p profile.Profile, input string, done func(string)) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.testing = cancel
-	a.notice.Set(a.tr("测试中，点击取消", "Testing · click to cancel"))
+	a.probing.Set(true)
 	t, prompts := destination(a.data, p), a.prompts(a.data, p, input)
 	a.jobs.Go(func() {
 		err := a.ssh.Test(ctx, t, prompts)
 		cancel()
 		a.post(func() {
 			a.testing = nil
+			a.probing.Set(false)
 			msg := a.tr("测试成功", "Connection test succeeded")
 			if err != nil {
 				msg = a.tr("测试失败", "Test failed") + " · " + err.Error()

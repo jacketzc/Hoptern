@@ -17,6 +17,7 @@ import (
 )
 
 type app struct {
+	probing                                  *ui.Signal[bool]
 	writing                                  bool
 	testing                                  context.CancelFunc
 	search                                   ui.Element

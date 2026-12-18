@@ -15,8 +15,22 @@ type writeRequest struct {
 }
 
 func (a *app) writer() {
-	store := credential.New()
+	a.writeLoop(credential.New())
+}
+
+func (a *app) writeLoop(store vault) {
+	// A snapshot can be queued while a slow deletion is in flight. A missing
+	// pending item cannot prove successful deletion on a later retry. Keep
+	// confirmed removals authoritative for normal writes and rollbacks.
+	removed := make(map[profile.Retired]bool)
+	filter := func(d *profile.Data) {
+		if len(removed) > 0 {
+			d.Retired = slices.DeleteFunc(slices.Clone(d.Retired), func(v profile.Retired) bool { return removed[v] })
+		}
+	}
 	for req := range a.saves {
+		filter(&req.previous)
+		filter(&req.data)
 		d, err := persist(req.previous, req.data, a.dir, req.id, req.input, store)
 		req.input = ""
 		if done := req.complete; done != nil {
@@ -30,14 +44,20 @@ func (a *app) writer() {
 		}
 		pending := cleanup(d, store)
 		if len(pending) < len(d.Retired) {
-			previous := d.Retired
+			var confirmed []profile.Retired
+			for _, v := range d.Retired {
+				if !slices.Contains(pending, v) {
+					removed[v] = true
+					confirmed = append(confirmed, v)
+				}
+			}
 			d.Retired = pending
 			if d.Save(a.dir) == nil {
 				a.post(func() {
-					if slices.Equal(a.data.Retired, previous) {
-						a.data.Retired = pending
-					}
+					a.data.Retired = slices.DeleteFunc(slices.Clone(a.data.Retired), func(v profile.Retired) bool { return slices.Contains(confirmed, v) })
 				})
+			} else {
+				a.post(func() { a.notice.Set(a.tr("清理记录写入失败", "Could not save cleanup status")) })
 			}
 		}
 		if len(pending) > 0 {

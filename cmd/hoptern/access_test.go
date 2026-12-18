@@ -2,15 +2,22 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/jacketzc/Hoptern/internal/profile"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 type testVault struct {
@@ -94,5 +101,114 @@ func TestEffectiveSettings(t *testing.T) {
 	d.Settings.Algorithms[0] = "curve25519-sha256"
 	if destination(d, p) == orig {
 		t.Fatal("policy change reused")
+	}
+}
+
+type delayedDelete struct {
+	testVault
+	entered, release chan struct{}
+}
+
+func (v *delayedDelete) Delete(_ context.Context, _, _, ref string) error {
+	if len(v.deleted) > 0 {
+		return errors.New("already deleted, pending status unknown")
+	}
+	close(v.entered)
+	<-v.release
+	v.deleted = append(v.deleted, ref)
+	return nil
+}
+
+func TestDelayedCleanupCannotReappear(t *testing.T) {
+	dir := t.TempDir()
+	d, f, err := profile.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Retired = []profile.Retired{{ID: "fixture", Binding: "bound", Ref: "pending:fixture"}}
+	store := &delayedDelete{entered: make(chan struct{}), release: make(chan struct{})}
+	a := &app{dir: dir, data: d, saves: make(chan writeRequest, 1), language: ui.NewSignal("en"), notice: ui.NewSignal("")}
+	w := ui.NewTester(func() { a.c = ui.Current() }, 600, 400)
+	defer w.Close()
+	a.jobs.Go(func() { a.writeLoop(store) })
+	a.saves <- writeRequest{data: d}
+	select {
+	case <-store.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deletion not started")
+	}
+	d.Settings.Zoom = 125
+	a.saves <- writeRequest{data: d}
+	close(store.release)
+	close(a.saves)
+	a.jobs.Wait()
+	w.Frame()
+	f.Close()
+	loaded, lock, err := profile.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if len(loaded.Retired) != 0 || len(a.data.Retired) != 0 || loaded.Settings.Zoom != 125 || len(store.deleted) != 1 {
+		t.Fatal("stale cleanup queue on restart")
+	}
+}
+
+func TestListIdentitiesKeepsSelection(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "hoptern-agent-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "socket")
+	socket, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	t.Setenv("SSH_AUTH_SOCK", path)
+	ring := agent.NewKeyring()
+	var ids []string
+	for range 2 {
+		pub, priv, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = ring.Add(agent.AddedKey{PrivateKey: priv}); err != nil {
+			t.Fatal(err)
+		}
+		key, err := ssh.NewPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, ssh.FingerprintSHA256(key))
+	}
+	go func() {
+		conn, err := socket.Accept()
+		if err == nil {
+			defer conn.Close()
+			agent.ServeAgent(ring, conn)
+		}
+	}()
+	a, w := fixtureWindow(t)
+	p := profile.Profile{ID: "agent", Name: "fixture", Host: "fixture.invalid", Port: 22, User: "tester", Auth: "agent", AgentFingerprint: ids[1]}
+	a.data = a.data.With(p, false)
+	a.editor(p)
+	w.Frame()
+	if err := w.Click("List keys"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && !w.HasText("2 SSH Agent"); time.Sleep(4 * time.Millisecond) {
+		w.Frame()
+	}
+	if !w.HasText("2 SSH Agent") {
+		t.Fatal("missing identities")
+	}
+	if err := w.Click("Save"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if a.modal.Peek() || a.data.Profiles[0].AgentFingerprint != ids[1] {
+		t.Fatal("list changed identity")
 	}
 }

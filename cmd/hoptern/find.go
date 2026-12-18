@@ -113,19 +113,21 @@ func (a *app) findBar(t *tab) {
 		}
 		ui.Effect(func() {
 			q := text.Get()
-			if exact.Get() {
+			t.exactFind = exact.Get()
+			if t.exactFind {
 				t.term.EndSearch()
 				rows = exactRows(t.term, q)
 				index = 0
 				move(0)
 			} else {
+				t.matches.Set("")
 				t.term.Search(q)
 			}
 		})
 		closeFind := func() { t.find.Set(false); t.view.Focus() }
-		ui.OnCleanup(func() { t.term.EndSearch(); t.find.Set(false) })
+		ui.OnCleanup(func() { t.exactFind = false; t.term.EndSearch(); t.find.Set(false) })
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(4), s.Height(34), s.Background(bar)).Children(func() {
-			ui.TextInput(text).Placeholder(a.tr("终端查找", "Find in terminal")).Style(s.Width(220), s.MinWidth(40)).OnKey(func(e ui.KeyEvent) bool {
+			ui.TextInput(text).Placeholder(a.tr("终端查找", "Find in terminal")).Style(s.Width(220), s.MinWidth(40)).Label(a.tr("终端查找", "Find in terminal")).OnKey(func(e ui.KeyEvent) bool {
 				switch e.Key {
 				case ui.KeyEnter:
 					if e.Mods&ui.Shift != 0 {

@@ -302,7 +302,7 @@ func (a *app) editor(p profile.Profile) {
 												return
 											}
 											problem.Set(fmt.Sprintf("%d SSH Agent", len(ids)))
-											fingerprint.Set(ids[0])
+											// Discovery is read-only. Only an explicit choice changes the fingerprint.
 											agentIDs.Set(strings.Join(ids, ","))
 										})
 									})

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/localpty"
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
 
@@ -64,13 +65,30 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	wait(func() bool { return a.current.Peek().term != nil })
 	tab := a.current.Peek()
 	term := tab.term
+	background, ctx := a.newTab(profile.Profile{}, nil)
+	background.local = &localConfig{"/bin/sh", home}
+	w.Frame()
+	a.current.Set(tab)
+	w.Frame()
 	term.Feed([]byte("ALPHA\r\n" + strings.Repeat("padding\r\n", 90) + "alpha\r\n"))
 	if len(exactRows(term, "ALPHA")) != 1 {
 		t.Fatal("exact case history")
 	}
 	w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
 	wait(func() bool { return tab.find.Peek() })
-	w.Type("alpha")
+	w.Type("alp")
+	sh, err := localpty.Start("/bin/sh", home, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+	a.attach(ctx, background, sh)
+	w.Frame()
+	w.Frame()
+	if !tab.find.Peek() || w.Focused("Terminal") {
+		t.Fatal("background open stole find focus")
+	}
+	w.Type("ha")
 	wait(func() bool { return term.SearchStatus().Total == 2 })
 	before := term.SearchStatus().Selected
 	w.Key(0, ui.KeyEnter)
@@ -82,6 +100,24 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	w.Frame()
 	if term.SearchStatus().Selected != before {
 		t.Fatal("previous")
+	}
+	if err := w.Click("Aa"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	w.Frame()
+	if !tab.exactFind || tab.matches.Peek() != "1 / 1" {
+		t.Fatal("native search overwrote exact count")
+	}
+	if err := w.Click("↓"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if tab.matches.Peek() != "1 / 1" {
+		t.Fatal("exact navigation")
+	}
+	if err := w.Focus("Find in terminal"); err != nil {
+		t.Fatal(err)
 	}
 	w.Key(0, ui.KeyEscape)
 	w.Frame()
@@ -180,6 +216,7 @@ func TestTerminalPreferencesAndPastePolicy(t *testing.T) {
 	t.Setenv("HISTFILE", "/dev/null")
 	a.data.Settings.LocalShell = "/bin/sh"
 	a.data.Settings.TerminalCtrlK = true
+	a.data.Settings.Keys = map[string]string{"close": "Ctrl+K", "tree": "Ctrl+Shift+G"}
 	a.localTerminal()
 	tab := a.current.Peek()
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) && tab.term == nil; time.Sleep(time.Millisecond * 5) {
@@ -192,7 +229,7 @@ func TestTerminalPreferencesAndPastePolicy(t *testing.T) {
 	w.Key(ui.Ctrl, ui.KeyK)
 	w.Frame()
 	w.Frame()
-	if a.search.FocusWithin() {
+	if a.search.FocusWithin() || a.current.Peek() != tab {
 		t.Fatal("terminal Ctrl+K intercepted")
 	}
 	w.SetClipboard("exit 10\n")
@@ -220,5 +257,28 @@ func TestTerminalPreferencesAndPastePolicy(t *testing.T) {
 	w.Frame()
 	if !w.HasText("文件") || a.current.Peek() != tab {
 		t.Fatal("lost session on language switch")
+	}
+}
+
+func TestProbeCancelSurvivesNotifications(t *testing.T) {
+	a, w := fixtureWindow(t)
+	cancelled := false
+	a.testing = func() { cancelled = true }
+	a.probing.Set(true)
+	a.notice.Set("fixture notice")
+	w.Frame()
+	if err := w.Click("fixture notice"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if cancelled {
+		t.Fatal("notice cancelled probe")
+	}
+	if err := w.Click("Testing · Cancel"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if !cancelled {
+		t.Fatal("lost probe cancel")
 	}
 }

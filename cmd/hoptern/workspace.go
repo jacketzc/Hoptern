@@ -57,6 +57,7 @@ func (a *app) mount() {
 	a.query = ui.NewSignal("")
 	a.quick = ui.NewSignal("")
 	a.notice = ui.NewSignal("")
+	a.probing = ui.NewSignal(false)
 	a.revision = ui.NewSignal(0)
 	a.treeRev = ui.NewSignal(0)
 	a.jobs.Go(a.writer)
@@ -302,9 +303,23 @@ func (a *app) workspace() {
 			})
 			a.menuTool("plus", a.tr("新建", "New")).Label(a.tr("新建", "New")).PopoverMenuButton(a.newMenu)
 		})
-		ui.Dynamic(func() {
+		// Background attaches and tab reordering update the strip. Keep the
+		// active view, input focus and search state until its own stream changes.
+		type viewKey struct {
+			tab        *tab
+			stream     *terminal.Terminal
+			rightPaste bool
+			findKey    string
+		}
+		ui.DynamicOn(func() viewKey {
 			a.revision.Get()
 			t := a.current.Get()
+			if t == nil {
+				return viewKey{}
+			}
+			return viewKey{t, t.term, a.data.Settings.RightPaste, a.keyText("find")}
+		}, func(key viewKey) {
+			t := key.tab
 			if t == nil {
 				a.welcome()
 				return
@@ -351,10 +366,14 @@ func (a *app) status() {
 			}
 			return t.state.Get() + "   " + endpoint(t.p)
 		}).Style(s.Grow(1), s.SingleLine(true))
+		ui.Show(a.probing, func() {
+			ui.Text(a.tr("测试中 · 取消", "Testing · Cancel")).Style(s.NoShrink(true), s.TextColor(accent), s.Cursor(s.CursorPointer)).OnClick(func() {
+				if a.testing != nil {
+					a.testing()
+				}
+			})
+		})
 		ui.Text(a.notice).Style(s.TextColor(danger), s.MaxWidth(s.Percent(55)), s.SingleLine(true)).OnClick(func() {
-			if a.testing != nil {
-				a.testing()
-			}
 			a.notice.Set("")
 		})
 		ui.Text(func() string {
