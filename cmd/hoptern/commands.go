@@ -99,7 +99,7 @@ func (a *app) zoom(step int) {
 }
 
 func (a *app) shortcut(mods ui.Modifiers, k ui.Key) bool {
-	if a.modal.Peek() || a.closing {
+	if a.modal.Peek() || a.closing || a.sidebar.Peek() && a.search.FocusWithin() {
 		return false
 	}
 	t := a.current.Peek()

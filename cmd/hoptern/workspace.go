@@ -278,7 +278,11 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 		}
 	}).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).OnHover(hover.Set).Children(func() {
 		title := t.description()
-		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).OnClick(func() { a.current.Set(t) }).Children(func() {
+		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).OnPointer(func(e ui.PointerEvent) {
+			if !active && width < 96 && e.Kind == ui.PointerPress && e.Button == 0 && e.X >= width-24 {
+				a.current.Set(t)
+			}
+		}).OnClick(func() { a.current.Set(t) }).Children(func() {
 			if width >= 110 {
 				icon("terminal", 16).Style(s.MarginLeft(8))
 			}
@@ -294,25 +298,16 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 		})
 		// Below 48 DIP the whole inactive tab remains a switch target.
 		if active || width >= 48 {
-			closeTab := func() {
-				if active || width >= 96 || hover.Peek() || row.FocusWithin() {
-					a.closeTab(t)
-				} else {
-					a.current.Set(t)
-				}
-			}
-			ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected)), s.Opacity(func() float32 {
-				if active || width >= 96 || hover.Get() || row.FocusWithin() {
-					return 1
-				}
-				return 0
-			})).Focusable().Tooltip(a.tr("关闭标签", "Close tab")).OnClick(closeTab).OnKey(func(e ui.KeyEvent) bool {
-				if e.Key == ui.KeyEnter || e.Key == ui.KeySpace {
-					closeTab()
-					return true
-				}
-				return false
-			}).Children(func() { icon("x", 16) })
+			ui.Show(func() bool { return active || width >= 96 || hover.Get() || row.FocusWithin() }, func() {
+				closeTab := func() { a.closeTab(t) }
+				ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected))).Focusable().Tooltip(a.tr("关闭标签", "Close tab")).OnClick(closeTab).OnKey(func(e ui.KeyEvent) bool {
+					if e.Key == ui.KeyEnter || e.Key == ui.KeySpace {
+						closeTab()
+						return true
+					}
+					return false
+				}).Children(func() { icon("x", 16) })
+			})
 		}
 		if divider && !active {
 			ui.Box().Style(s.Width(1), s.Height(18), s.Background(border))
@@ -333,7 +328,7 @@ func (a *app) workspace() {
 					a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.tabMenu(m, t) })
 				}
 			})
-			a.menuTool("plus", a.tr("新建", "New")).PopoverMenuButton(a.newMenu)
+			a.menuTool("plus", a.tr("新建", "New")).Label(a.tr("新建", "New")).PopoverMenuButton(a.newMenu)
 		})
 		ui.Dynamic(func() {
 			a.revision.Get()
@@ -345,7 +340,8 @@ func (a *app) workspace() {
 			if t.term != nil {
 				// Handle workspace keys before the terminal records a pending key.
 				// A tab switch may deliver the release to a different view.
-				terminal.View(t.term).OnKey(func(e ui.KeyEvent) bool { return a.shortcut(e.Mods, e.Key) }).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Focus()
+				t.view = terminal.View(t.term).OnKey(func(e ui.KeyEvent) bool { return a.shortcut(e.Mods, e.Key) }).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+				t.view.Focus()
 			} else {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(20)).Children(func() {
 					ui.Text(t.state)

@@ -93,6 +93,23 @@ func TestWorkspaceLocal(t *testing.T) {
 	if len(a.tabs) != 1 || a.current.Peek() != first {
 		t.Fatal("wrong close target")
 	}
+	if err := w.Click("New"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if err := w.Click("Quick connect    Ctrl+Shift+Q"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if !a.modal.Peek() {
+		t.Fatal("menu failed")
+	}
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	w.Frame()
+	if !w.Focused("Terminal") {
+		t.Fatal("menu cancel lost focus")
+	}
 	w.Type("exit 6")
 	w.Key(0, ui.KeyEnter)
 	wait(func() bool { return first.failed.Peek() })
@@ -140,5 +157,53 @@ func TestConfirmChangedMembers(t *testing.T) {
 	w.Frame()
 	if !third.failed.Peek() || !first.failed.Peek() {
 		t.Fatal("did not disconnect confirmed members")
+	}
+}
+
+func TestHiddenCloseIsSwitch(t *testing.T) {
+	a := &app{language: ui.NewSignal("en"), current: ui.NewSignal[*tab](nil), revision: ui.NewSignal(0)}
+	target := &tab{ordinal: 1, cancel: func() {}}
+	a.tabs = []*tab{target}
+	w := ui.NewTester(func() { a.tabButton(target, 1, 65, false, false) }, 100, 48)
+	defer w.Close()
+	w.Frame()
+	at := ui.Point{X: 53, Y: 16}
+	w.PressButton(at, 0, 1)
+	w.ReleaseButton(at, 0)
+	w.Frame()
+	if len(a.tabs) != 1 || a.current.Peek() != target {
+		t.Fatalf("hidden control intercepted switch: %d, %v", len(a.tabs), a.current.Peek() == target)
+	}
+}
+
+func TestSidebarSearchScope(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.find()
+	w.Frame()
+	w.Frame()
+	w.Key(ui.Ctrl|ui.Shift, ui.KeyL)
+	w.Frame()
+	if len(a.tabs) > 0 {
+		t.Fatal("search opened local shell")
+	}
+}
+
+func TestReopenChangedKey(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := profile.Profile{ID: "stable", User: "tester", Host: "fixture.invalid", Port: 22}
+	old, _ := a.newTab(p, nil)
+	old.actual = target(p)
+	old.failed.Set(true)
+	p.KeyPath = "/fixture/key"
+	a.data = a.data.With(p, false)
+	a.reopen(old, true)
+	w.Frame()
+	if !w.HasText("/fixture/key") {
+		t.Fatal("missing new identity")
+	}
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	if a.current.Peek() != old || len(a.tabs) != 1 {
+		t.Fatal("cancel replaced tab")
 	}
 }

@@ -45,6 +45,15 @@ func (a *app) dialogHost() {
 		if d.cancel != nil {
 			d.cancel()
 		}
+		if d.cancel != nil && len(a.dialogs) == 0 {
+			if t := a.current.Peek(); t != nil && t.term != nil {
+				a.post(func() {
+					if !a.modal.Peek() && a.current.Peek() == t {
+						t.view.Focus()
+					}
+				})
+			}
+		}
 		for len(a.dialogs) > 0 {
 			next := a.dialogs[0]
 			if next.ctx == nil || next.ctx.Err() == nil {
@@ -314,7 +323,7 @@ func (a *app) pickKey(key *ui.Signal[bool], path, problem *ui.Signal[string]) {
 
 func (a *app) quickDialog() {
 	addr, problem := ui.NewSignal(""), ui.NewSignal("")
-	a.show(&dialog{build: func() {
+	a.show(&dialog{cancel: func() { addr.Set("") }, build: func() {
 		next := func() {
 			p, err := profile.Parse(addr.Peek())
 			if err != nil {

@@ -24,6 +24,7 @@ type terminalStream interface {
 }
 type localConfig struct{ path, dir string }
 type tab struct {
+	view       ui.Element
 	local      *localConfig
 	label      string
 	generation remote.Generation
@@ -84,6 +85,13 @@ func (a *app) saved(id string) (profile.Profile, bool) {
 func endpoint(p profile.Profile) string {
 	return p.User + "@" + net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 }
+func identity(p profile.Profile) string {
+	kind := "password"
+	if p.KeyPath != "" {
+		kind = "key · " + p.KeyPath
+	}
+	return endpoint(p) + " · " + kind
+}
 func (t *tab) description() string {
 	if t.local != nil {
 		return t.title() + " · " + t.local.path
@@ -102,7 +110,7 @@ func (a *app) reopen(t *tab, replace bool) {
 	}
 	if p, ok := a.saved(t.p.ID); ok {
 		if target(p) != t.actual {
-			a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+endpoint(t.p)+" → "+endpoint(p), a.tr("使用新配置", "Use new settings"), func() { a.open(p, old) }, nil)
+			a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+identity(t.p)+" → "+identity(p), a.tr("使用新配置", "Use new settings"), func() { a.open(p, old) }, nil)
 			return
 		}
 		a.open(p, old)
