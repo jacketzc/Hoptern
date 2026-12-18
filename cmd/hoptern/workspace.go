@@ -224,7 +224,7 @@ func (a *app) tabStrip() {
 			for i, t := range a.tabs {
 				m.Item(fmt.Sprintf("%d  %s", i+1, t.description())).Radio(t == a.current.Peek()).OnClick(func() { a.current.Set(t) })
 			}
-		})
+		}, a.menuOptions())
 	})
 }
 
@@ -242,9 +242,19 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 	hover := ui.NewSignal(false)
 	held := ui.NewSignal(false)
 	// MyGo sends pointer events to the captured child, without bubbling.
+	middleDown := false
 	middleClose := func(e ui.PointerEvent) {
-		if e.Button == 2 && e.Kind == ui.PointerRelease && row.Bounds().Contains(e.Window) {
-			a.closeTab(t)
+		switch e.Kind {
+		case ui.PointerPress:
+			middleDown = e.Button == 2
+		case ui.PointerCancel:
+			middleDown = false
+		case ui.PointerRelease:
+			closeHere := middleDown && e.Button == 2 && row.Bounds().Contains(e.Window)
+			middleDown = false
+			if closeHere {
+				a.closeTab(t)
+			}
 		}
 	}
 	row.OnPointer(middleClose).OnDrop(func(from *tab, _ ui.Point) {
@@ -305,10 +315,10 @@ func (a *app) workspace() {
 					if t.failed.Get() {
 						tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.reopen(t, true) })
 					}
-					a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.tabMenu(m, t) })
+					a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.tabMenu(m, t) }, a.menuOptions())
 				}
 			})
-			a.menuTool("plus", a.tr("新建", "New")).Label(a.tr("新建", "New")).PopoverMenuButton(a.newMenu)
+			a.menuTool("plus", a.tr("新建", "New")).Label(a.tr("新建", "New")).PopoverMenuButton(a.newMenu, a.menuOptions())
 		})
 		// Background attaches and tab reordering update the strip. Keep the
 		// active view, input focus and search state until its own stream changes.

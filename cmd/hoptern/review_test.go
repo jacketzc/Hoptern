@@ -153,3 +153,48 @@ func TestBasicRoute(t *testing.T) {
 		t.Fatal("direct retained jump")
 	}
 }
+
+func TestMenuShortcutScope(t *testing.T) {
+	a, w := fixtureWindow(t)
+	tab, _ := a.newTab(profile.Profile{ID: "one", Name: "One"}, nil)
+	w.Frame()
+	w.Frame()
+	if err := w.Click("New"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if !w.HasText("Local terminal") {
+		t.Fatal("menu not open")
+	}
+	w.Key(ui.Ctrl|ui.Shift, ui.KeyW)
+	w.Frame()
+	if a.current.Peek() != tab {
+		t.Fatal("closed behind menu")
+	}
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	w.Key(ui.Ctrl|ui.Shift, ui.KeyW)
+	w.Frame()
+	if len(a.tabs) != 0 {
+		t.Fatal("shortcut not restored")
+	}
+}
+
+func TestMixedButtonsDoNotCloseTab(t *testing.T) {
+	a, w := fixtureWindow(t)
+	tab, _ := a.newTab(profile.Profile{ID: "one", Name: "One"}, nil)
+	w.Frame()
+	w.Frame()
+	r, ok := w.Find(tab.name())
+	if !ok {
+		t.Fatal("no tab")
+	}
+	w.PressButton(ui.Point{X: 720, Y: 190}, 2, 1)
+	w.PressButton(r.Center(), 0, 1)
+	w.ReleaseButton(r.Center(), 2)
+	w.ReleaseButton(r.Center(), 0)
+	w.Frame()
+	if a.current.Peek() != tab {
+		t.Fatal("unmatched middle release closed tab")
+	}
+}

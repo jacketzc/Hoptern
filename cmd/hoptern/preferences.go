@@ -82,7 +82,7 @@ func (a *app) windowShortcuts() {
 }
 
 func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
-	if a.modal.Peek() || a.closing || a.sidebar.Peek() && a.search.FocusWithin() {
+	if a.openMenus > 0 || a.modal.Peek() || a.closing || a.sidebar.Peek() && a.search.FocusWithin() {
 		return false
 	}
 	t := a.current.Peek()

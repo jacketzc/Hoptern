@@ -21,10 +21,23 @@ func (a *app) menuTheme() *ui.Theme {
 	return &theme
 }
 
+// Drawn menu buttons use non-modal layers. Suspend workspace shortcuts
+// until the menu closes, including when its trigger is unmounted.
+func (a *app) menuOptions() ui.PopoverMenuButtonOptions {
+	open := ui.NewSignal(false)
+	ui.Effect(func() {
+		if open.Get() {
+			a.openMenus++
+			ui.OnCleanup(func() { a.openMenus-- })
+		}
+	})
+	return ui.PopoverMenuButtonOptions{Open: open}
+}
+
 func (a *app) menus() {
 	ui.Themed(a.menuTheme).Style(s.Direction(s.Horizontal), s.FontSize(13), s.TextColor(fg), s.Height(28), s.Align(s.Center), s.Width(s.Fill), s.Background(side), s.PaddingX(4)).Children(func() {
 		menu := func(name string, build func(*ui.Menu)) {
-			ui.Text(name).Style(s.Padding(4, 9), s.Radius(4), s.Hover(s.Background(selected))).PopoverMenuButton(build)
+			ui.Text(name).Style(s.Padding(4, 9), s.Radius(4), s.Hover(s.Background(selected))).PopoverMenuButton(build, a.menuOptions())
 		}
 		menu(a.tr("文件", "File"), func(m *ui.Menu) {
 			a.newMenu(m)

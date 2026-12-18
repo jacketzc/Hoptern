@@ -34,6 +34,7 @@ type app struct {
 	revision, treeRev                        *ui.Signal[int]
 	theme                                    *ui.Signal[*ui.Theme]
 	language, selected, query, quick, notice *ui.Signal[string]
+	openMenus                                int
 	sidebar, modal                           *ui.Signal[bool]
 	dialogs                                  []*dialog
 	marked                                   map[string]bool
