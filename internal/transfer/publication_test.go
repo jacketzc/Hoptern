@@ -416,3 +416,40 @@ func (c *swapDuringGuard) Err() error {
 	}
 	return c.Context.Err()
 }
+
+func TestRepeatedDisconnectAfterLink(t *testing.T) {
+	req := request(t, true, []byte("payload"))
+	r := newJob(req, newID(), "", fingerprint(req.Target)).record
+	r.Size = 7
+	first, err := fixture(t.Context(), req.Target)
+	must(t, err)
+	dst := filesystem{first.Client}
+	f, err := dst.newRemotePartial(&r)
+	must(t, err)
+	_, err = f.WriteAt([]byte("payload"), 0)
+	must(t, err)
+	must(t, f.Close())
+	h := sha256.New()
+	h.Write([]byte("payload"))
+	r.Digest, r.Offset, r.Committing = digest(h), 7, true
+	must(t, dst.seal(t.Context(), &r))
+	must(t, first.Client.Link(r.Temp, r.Destination))
+	first.Release()
+	for _, at := range []int{0, 1} {
+		l, err := fixture(t.Context(), req.Target)
+		must(t, err)
+		ctx := &duringRead{Context: t.Context(), n: at, swap: func() { l.Client.Close() }}
+		done, err := (filesystem{l.Client}).recoverCommit(ctx, &r)
+		l.Release()
+		if done || !networkError(err) || !r.Committing {
+			t.Fatal("lost intent during verification", at, err)
+		}
+	}
+	last, err := fixture(t.Context(), req.Target)
+	must(t, err)
+	defer last.Release()
+	if done, err := (filesystem{last.Client}).recoverCommit(t.Context(), &r); !done || err != nil {
+		t.Fatal("unrecognized publication", err)
+	}
+	checkFile(t, req.Destination, []byte("payload"))
+}

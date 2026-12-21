@@ -294,7 +294,9 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error)
 			}
 			// The staged name remains and no probe needs recovery. A failed
 			// verification must allow explicit cancellation or restart.
-			r.Committing = false
+			if r.Replace {
+				r.Committing = false
+			}
 			if r.Nonce == "" {
 				return false, errStage
 			}
