@@ -1,0 +1,330 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/transfer"
+)
+
+func (a *app) queueState(state string) string {
+	switch state {
+	case transfer.Queued:
+		return a.tr("排队中", "Queued")
+	case transfer.Running:
+		return a.tr("传输中", "Transferring")
+	case transfer.Verifying:
+		return a.tr("校验中", "Verifying")
+	case transfer.Waiting:
+		return a.tr("等待连接", "Waiting for connection")
+	case transfer.Paused:
+		return a.tr("已暂停", "Paused")
+	case transfer.Disconnected:
+		return a.tr("断开后暂停", "Paused after disconnect")
+	case transfer.Conflict:
+		return a.tr("需要处理", "Needs attention")
+	case transfer.Failed:
+		return a.tr("失败", "Failed")
+	case transfer.Completed:
+		return a.tr("完成", "Completed")
+	case transfer.Canceled:
+		return a.tr("已取消", "Canceled")
+	}
+	return state
+}
+
+func queueBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", max(n, 0))
+	}
+	value := float64(n) / 1024
+	for _, unit := range []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"} {
+		if value < 1024 || unit == "EiB" {
+			return fmt.Sprintf("%.1f %s", value, unit)
+		}
+		value /= 1024
+	}
+	return ""
+}
+
+func queueRate(task transfer.Task) string {
+	if task.State != transfer.Running || task.Speed <= 0 {
+		return ""
+	}
+	rate := queueBytes(task.Speed) + "/s"
+	if task.Size <= task.Offset {
+		return rate
+	}
+	seconds := math.Ceil(float64(task.Size-task.Offset) / float64(task.Speed))
+	if seconds < float64(math.MaxInt64/int64(time.Second)) {
+		rate += " · " + (time.Duration(seconds) * time.Second).String()
+	}
+	return rate
+}
+
+func (a *app) queueActionLabel(action string) string {
+	switch action {
+	case "pause":
+		return a.tr("暂停", "Pause")
+	case "resume":
+		return a.tr("继续", "Resume")
+	case "retry":
+		return a.tr("重试", "Retry")
+	default:
+		return a.tr("取消传输", "Cancel transfer")
+	}
+}
+
+var queueActions = [...]string{"pause", "resume", "retry", "cancel"}
+
+func queueCan(task transfer.Task, action string) bool {
+	switch action {
+	case "pause":
+		return task.State == transfer.Queued || task.State == transfer.Running ||
+			task.State == transfer.Verifying || task.State == transfer.Waiting || task.State == transfer.Disconnected
+	case "resume":
+		return task.State == transfer.Paused || task.State == transfer.Disconnected || task.State == transfer.Waiting
+	case "retry":
+		return task.State == transfer.Failed
+	case "cancel":
+		return task.State != transfer.Completed && task.State != transfer.Canceled
+	}
+	return false
+}
+
+func (a *app) queueFind(id string) (transfer.Task, bool) {
+	for _, task := range a.queue.Snapshot() {
+		if task.ID == id {
+			return task, true
+		}
+	}
+	return transfer.Task{}, false
+}
+
+func (a *app) queueTaskMenu(m *ui.Menu, id string) {
+	task, ok := a.queueFind(id)
+	if !ok {
+		return
+	}
+	label := a.tr("详情", "Details")
+	if task.State == transfer.Conflict {
+		label = a.tr("处理冲突", "Resolve conflict")
+	}
+	m.Item(label).OnClick(func() { a.queueDetails(id) })
+	m.Separator()
+	for _, action := range queueActions {
+		if queueCan(task, action) {
+			m.Item(a.queueActionLabel(action)).OnClick(func() {
+				a.queuePerform([]string{id}, action, false)
+			})
+		}
+	}
+	if task.Batch != "" {
+		m.Item(a.tr("取消整批传输…", "Cancel entire batch…")).OnClick(func() {
+			a.queuePerform([]string{id}, "cancel", true)
+		})
+	}
+}
+
+func (a *app) queueToolbar(v *queueView, tasks func() []transfer.Task, scope *remote.Target) {
+	a.menuTool("ellipsis", a.tr("队列操作", "Queue actions")).Label(a.tr("队列操作", "Queue actions")).
+		PopoverMenuButton(func(m *ui.Menu) {
+			var chosen []transfer.Task
+			host := v.host.Peek()
+			for _, task := range tasks() {
+				if v.selected.PeekHas(task.ID) && (host == "" || task.Target.ID == host) {
+					chosen = append(chosen, task)
+				}
+			}
+			for _, action := range queueActions {
+				var ids []string
+				for _, task := range chosen {
+					if queueCan(task, action) {
+						ids = append(ids, task.ID)
+					}
+				}
+				if len(ids) > 0 {
+					label := a.queueActionLabel(action) + fmt.Sprintf(" (%d)", len(ids))
+					m.Item(label).OnClick(func() { a.queuePerform(ids, action, false) })
+				}
+			}
+			if len(chosen) > 0 {
+				m.Separator()
+			}
+			m.Item(a.tr("速率限制…", "Speed limit…")).OnClick(a.queueLimit)
+			m.Item(a.tr("清除所有已完成记录", "Clear all completed records")).OnClick(func() {
+				a.queue.Clear()
+				bump(a.fileRev)
+			})
+			switch {
+			case scope != nil:
+				host = scope.ID
+			case host == "" && len(chosen) > 0:
+				host = chosen[0].Target.ID
+				for _, task := range chosen[1:] {
+					if task.Target.ID != host {
+						host = ""
+						break
+					}
+				}
+			}
+			if host != "" {
+				m.Separator()
+				m.Item(a.tr("断开主机…", "Disconnect host…")).OnClick(func() {
+					a.ask(a.tr("断开此档案的主机连接？终端会话将结束，传输将暂停。", "Disconnect this profile? Terminal sessions will end and transfers will pause."),
+						a.tr("断开", "Disconnect"), func() { a.disconnect(host) }, nil)
+				})
+			}
+		}, a.menuOptions())
+}
+
+func (a *app) queuePerform(ids []string, action string, batch bool) {
+	apply := func() {
+		var errs []error
+		for _, id := range ids {
+			var err error
+			if action == "resume" || action == "retry" {
+				err = a.resumeTask(id, action, batch)
+			} else {
+				err = a.queue.Action(id, action, "", batch)
+			}
+			if err != nil {
+				errs = append(errs, err)
+			}
+		}
+		bump(a.fileRev)
+		if err := errors.Join(errs...); err != nil {
+			a.notice.Set(failure(err.Error()))
+		}
+	}
+	if action != "cancel" {
+		apply()
+		return
+	}
+	message := fmt.Sprintf(a.tr("取消所选的 %d 项传输？", "Cancel %d selected transfers?"), len(ids))
+	if batch {
+		message = a.tr("取消此批次的所有未完成传输？", "Cancel all unfinished transfers in this batch?")
+	}
+	a.ask(message, a.queueActionLabel(action), apply, nil)
+}
+
+func (a *app) queueLimit() {
+	title := a.tr("全局传输速率限制", "Global transfer speed limit")
+	value := ui.NewSignal(strconv.FormatInt(a.queue.Limit(), 10))
+	problem := ui.NewSignal("")
+	a.show(&dialog{build: func() {
+		apply := func() {
+			rate, err := strconv.ParseInt(strings.TrimSpace(value.Peek()), 10, 64)
+			if err != nil || rate < 0 {
+				problem.Set(a.tr("请输入非负整数。", "Enter a non-negative integer."))
+				return
+			}
+			a.queue.SetLimit(rate)
+			a.finish()
+		}
+		ui.Text(title).Style(s.FontWeight(s.Bold))
+		field(a.tr("字节/秒", "Bytes/sec"), value).OnSubmit(apply).Focus()
+		ui.Text(a.tr("0 表示不限速。", "0 means unlimited.")).Style(s.TextColor(muted))
+		ui.Text(problem).Style(s.TextColor(danger))
+		a.actions(func() { ui.PrimaryButton(a.tr("应用", "Apply")).OnClick(apply) })
+	}})
+}
+
+func queueTimestamp(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return t.Local().Format("2006-01-02 15:04:05 MST")
+}
+
+func queueBasenameValid(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
+}
+
+func (a *app) queueDetails(id string) {
+	task, ok := a.queueFind(id)
+	if !ok {
+		return
+	}
+	conflict := task.State == transfer.Conflict
+	title := a.tr("传输详情", "Transfer details")
+	if conflict {
+		title = a.tr("处理传输冲突", "Resolve transfer conflict")
+	}
+	name := ui.NewSignal("")
+	applyBatch := ui.NewSignal(false)
+	problem := ui.NewSignal("")
+	a.show(&dialog{build: func() {
+		resolve := func(action string) {
+			current, ok := a.queueFind(task.ID)
+			if !ok || current.State != transfer.Conflict || current.Request != task.Request ||
+				current.Reason != task.Reason || current.ExistingSize != task.ExistingSize ||
+				!current.ExistingModified.Equal(task.ExistingModified) {
+				problem.Set(a.tr("任务已更新。请关闭后重新打开详情。", "The transfer changed. Close and reopen its details."))
+				return
+			}
+			var value string
+			batch := applyBatch.Peek()
+			if action == "rename" {
+				value = name.Peek()
+				if !queueBasenameValid(value) || value == path.Base(task.Destination) {
+					problem.Set(a.tr("请输入不同的有效文件名，不能包含路径。", "Enter a different, valid file name without a path."))
+					return
+				}
+				batch = false
+			}
+			if err := a.queue.Action(task.ID, action, value, batch); err != nil {
+				problem.Set(err.Error())
+				return
+			}
+			bump(a.fileRev)
+			a.finish()
+		}
+		ui.Text(title).Style(s.FontWeight(s.Bold), s.FontSize(15))
+		ui.Column().Style(s.Width(s.Fill), s.MaxHeight(s.Percent(48)), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(6)).Children(func() {
+			ui.Text(a.queueHost(task.Target))
+			direction := a.tr("下载", "Download")
+			if task.Upload {
+				direction = a.tr("上传", "Upload")
+			}
+			ui.Text(direction + " · " + a.queueState(task.State))
+			ui.Text(a.tr("来源", "Source") + " · " + task.Source)
+			ui.Text(queueBytes(task.Size) + " · " + queueTimestamp(task.Modified)).Style(s.TextColor(muted))
+			ui.Text(a.tr("目标", "Destination") + " · " + task.Destination)
+			if conflict {
+				destinationInfo := a.tr("目标大小与修改时间不可用", "Destination size and modification time unavailable")
+				if !task.ExistingModified.IsZero() || task.ExistingSize > 0 {
+					destinationInfo = queueBytes(task.ExistingSize) + " · " + queueTimestamp(task.ExistingModified)
+				}
+				ui.Text(destinationInfo).Style(s.TextColor(muted))
+			}
+			if task.Reason != "" {
+				ui.Text(task.Reason).Style(s.TextColor(danger))
+			}
+		})
+		if conflict {
+			field(a.tr("新文件名", "New file name"), name)
+			if task.Batch != "" {
+				ui.Checkbox(applyBatch, a.tr("仅应用于本批次（重命名仅改单项）", "Apply within this batch (rename affects this item)"))
+			}
+			ui.Text(problem).Style(s.TextColor(danger))
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+			ui.Button(a.tr("关闭", "Close")).OnClick(func() { a.finish() })
+			if conflict {
+				ui.Button(a.tr("取消传输", "Cancel transfer")).OnClick(func() { resolve("cancel") })
+				ui.Button(a.tr("跳过", "Skip")).OnClick(func() { resolve("skip") })
+				ui.Button(a.tr("重命名", "Rename")).OnClick(func() { resolve("rename") })
+				ui.Button(a.tr("覆盖", "Overwrite")).OnClick(func() { resolve("overwrite") })
+			}
+		})
+	}})
+}

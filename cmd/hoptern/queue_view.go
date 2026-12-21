@@ -1,0 +1,333 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"net"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/transfer"
+)
+
+// queueView owns presentation state for one tab. Tasks belong to the manager.
+type queueView struct {
+	collapsed *ui.Signal[bool]
+	height    *ui.Signal[float32]
+	host      *ui.Signal[string]
+	selected  *ui.Set[string]
+	expanded  *ui.Set[string]
+}
+
+func (v *queueView) init() {
+	if v.selected != nil {
+		return
+	}
+	v.collapsed = ui.NewSignal(false)
+	v.height = ui.NewSignal(float32(208))
+	v.host = ui.NewSignal("")
+	v.selected = ui.NewSet[string]()
+	v.expanded = ui.NewSet[string]()
+}
+
+func (a *app) queuePanel(t *tab) {
+	a.transferQueue(t, false)
+}
+
+func (a *app) transfersView(t *tab) ui.Element {
+	return a.transferQueue(t, true)
+}
+
+func (a *app) transferQueue(t *tab, global bool) ui.Element {
+	v := t.queueView
+	v.init()
+	scope := &t.actual
+	if global {
+		scope = nil
+	}
+	snapshot := ui.NewMemoFunc(func() []transfer.Task {
+		a.fileRev.Get()
+		return a.queue.Snapshot()
+	}, slices.Equal)
+	scoped := ui.NewMemoFunc(func() []transfer.Task {
+		tasks := snapshot.Get()
+		if scope == nil {
+			return tasks
+		}
+		var filtered []transfer.Task
+		for _, task := range tasks {
+			if task.Target == *scope {
+				filtered = append(filtered, task)
+			}
+		}
+		return filtered
+	}, slices.Equal)
+	panel := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Background(side), s.Overflow(s.Clip))
+	if global {
+		panel.Style(s.Grow(1))
+	} else {
+		panel.Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(border), s.Height(func() float32 {
+			if v.collapsed.Get() {
+				return 35
+			}
+			return v.height.Get()
+		}), s.MaxHeight(s.Percent(65)))
+	}
+	return panel.Children(func() {
+		if !global {
+			ui.Show(func() bool { return !v.collapsed.Get() }, func() { a.queueResize(v) })
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Height(34), s.NoShrink(true), s.PaddingX(6), s.Gap(4), s.Align(s.Center)).Children(func() {
+			if !global {
+				label := a.tr("收起或展开传输队列", "Collapse or expand transfer queue")
+				a.queueDisclosure(label, func() bool { return !v.collapsed.Get() }, func() { v.collapsed.Set(!v.collapsed.Peek()) })
+			}
+			ui.Text(a.tr("传输", "Transfers")).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Bold))
+			if !global {
+				a.queueIcon("arrow-right", a.tr("打开全局传输", "Open global transfers"), a.openTransfers)
+			}
+			a.queueToolbar(v, scoped.Peek, scope)
+		})
+		ui.Show(func() bool { return global || !v.collapsed.Get() }, func() {
+			if global {
+				a.queueHostFilter(v, scoped.Get)
+			}
+			a.queueList(v, scoped.Get, panel.Size(), global)
+		})
+	})
+}
+
+func (a *app) queueIcon(glyph, label string, click func()) {
+	ui.Button("").Style(s.Width(28), s.MinWidth(28), s.Height(27), s.Padding(0), s.NoShrink(true)).
+		Label(label).Tooltip(label).OnClick(click).Children(func() { icon(glyph, 15) })
+}
+
+func (a *app) queueDisclosure(label string, open func() bool, click func()) {
+	ui.Button("").Style(s.Width(28), s.MinWidth(28), s.Height(27), s.Padding(0), s.NoShrink(true)).
+		Label(label).Tooltip(label).OnClick(click).Children(func() {
+		ui.DynamicOn(open, func(expanded bool) {
+			glyph := "chevron-right"
+			if expanded {
+				glyph = "chevron-down"
+			}
+			icon(glyph, 15)
+		})
+	})
+}
+
+func (a *app) queueResize(v *queueView) {
+	var start, height float32
+	drag := false
+	label := a.tr("调整队列高度（↑ / ↓）", "Resize transfer queue (↑ / ↓)")
+	ui.Box().Style(s.Width(s.Fill), s.Height(6), s.NoShrink(true), s.Background(border), s.Hover(s.Background(accent)), s.Cursor(s.CursorResizeNS)).
+		Focusable().Label(label).Tooltip(label).OnPointer(func(e ui.PointerEvent) {
+		switch e.Kind {
+		case ui.PointerPress:
+			drag = e.Button == 0
+			start, height = e.Window.Y, v.height.Peek()
+		case ui.PointerMove:
+			if drag {
+				v.height.Set(max(112, min(640, height+start-e.Window.Y)))
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			drag = false
+		}
+	}).OnKey(func(e ui.KeyEvent) bool {
+		switch e.Key {
+		case ui.KeyUp:
+			v.height.Set(min(640, v.height.Peek()+24))
+		case ui.KeyDown:
+			v.height.Set(max(112, v.height.Peek()-24))
+		default:
+			return false
+		}
+		return true
+	})
+}
+
+func (a *app) queueHost(t remote.Target) string {
+	address := t.User + "@" + net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
+	a.treeRev.Get()
+	if p, ok := a.saved(t.ID); ok && p.Name != "" {
+		return p.Name + " · " + address
+	}
+	return address
+}
+
+func (a *app) queueHostFilter(v *queueView, tasks func() []transfer.Task) {
+	hosts := ui.NewMemoFunc(func() map[string]string {
+		result := make(map[string]string)
+		for _, task := range tasks() {
+			if _, exists := result[task.Target.ID]; !exists {
+				result[task.Target.ID] = a.queueHost(task.Target)
+			}
+		}
+		return result
+	}, maps.Equal)
+	// A view whose last task disappeared remains navigable after clearing.
+	ui.Effect(func() {
+		id := v.host.Get()
+		if id != "" && hosts.Get()[id] == "" {
+			v.host.Set("")
+		}
+	})
+	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(3, 6)).Children(func() {
+		ui.SelectNamed(v.host, func() []string {
+			h := hosts.Get()
+			ids := make([]string, 0, len(h))
+			for id := range h {
+				ids = append(ids, id)
+			}
+			slices.SortFunc(ids, func(x, y string) int {
+				if h[x] == h[y] {
+					return strings.Compare(x, y)
+				}
+				return strings.Compare(h[x], h[y])
+			})
+			return append([]string{""}, ids...)
+		}, func(id string) string {
+			if id == "" {
+				return a.tr("所有主机", "All hosts")
+			}
+			return hosts.Get()[id]
+		}).Label(a.tr("按主机筛选", "Filter by host")).Style(s.Width(360), s.MaxWidth(s.Percent(100)), s.MinWidth(0))
+	})
+}
+
+type queueRow struct {
+	id          string
+	depth       int
+	hasChildren bool
+}
+
+func queueRows(tasks []transfer.Task, host string, expanded func(string) bool) []queueRow {
+	byID := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		if host == "" || task.Target.ID == host {
+			byID[task.ID] = true
+		}
+	}
+	children := make(map[string][]string)
+	var roots []string
+	for _, task := range tasks {
+		if !byID[task.ID] {
+			continue
+		}
+		if task.Parent == task.ID || !byID[task.Parent] {
+			roots = append(roots, task.ID)
+		} else {
+			children[task.Parent] = append(children[task.Parent], task.ID)
+		}
+	}
+	var rows []queueRow
+	var add func(string, int)
+	add = func(id string, depth int) {
+		rows = append(rows, queueRow{id, depth, len(children[id]) > 0})
+		if len(children[id]) > 0 && expanded(id) {
+			for _, child := range children[id] {
+				add(child, depth+1)
+			}
+		}
+	}
+	for _, id := range roots {
+		add(id, 0)
+	}
+	return rows
+}
+
+func (a *app) queueList(v *queueView, tasks func() []transfer.Task, size ui.Reader[ui.Size], global bool) {
+	byID := ui.NewMemoFunc(func() map[string]transfer.Task {
+		index := make(map[string]transfer.Task)
+		for _, task := range tasks() {
+			index[task.ID] = task
+		}
+		return index
+	}, nil)
+	rows := ui.NewMemoFunc(func() []queueRow {
+		return queueRows(tasks(), v.host.Get(), v.expanded.Has)
+	}, slices.Equal)
+	ui.Effect(func() {
+		visible := make(map[string]bool)
+		for _, row := range rows.Get() {
+			visible[row.id] = true
+		}
+		for _, id := range v.selected.Keys() {
+			if !visible[id] {
+				v.selected.Delete(id)
+			}
+		}
+	})
+	rowTask := func(id string) transfer.Task { return byID.Get()[id] }
+	open := func(r queueRow) { a.queueDetails(r.id) }
+	ui.List(rows, func(r queueRow) string { return r.id }, func(r queueRow, row ui.ListRow) {
+		task := ui.NewMemo(func() transfer.Task { return rowTask(r.id) })
+		a.queueRow(v, r, task.Get, size, global)
+		row.Element().ContextMenu(func(m *ui.Menu) { a.queueTaskMenu(m, r.id) })
+	}).RowHeight(32).SelectMany(v.selected).OnActivate(open).
+		RowLabel(func(r queueRow) string { return queueName(rowTask(r.id)) }).
+		Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.FontSize(12))
+	ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
+		ui.Text(a.tr("暂无传输任务", "No transfers")).Style(s.Padding(8), s.TextColor(muted), s.NoShrink(true))
+	})
+}
+
+func queueName(task transfer.Task) string { return path.Base(task.Source) }
+
+func (a *app) queueRow(v *queueView, row queueRow, live func() transfer.Task, size ui.Reader[ui.Size], global bool) {
+	ui.Row().Style(s.Height(32), s.Width(s.Fill), s.PaddingX(6), s.Gap(6), s.Align(s.Center)).Children(func() {
+		if row.depth > 0 {
+			ui.Box().Style(s.Width(min(row.depth, 4)*12), s.NoShrink(true))
+		}
+		if row.hasChildren {
+			a.queueDisclosure(a.tr("展开或收起目录任务", "Expand or collapse directory transfers"),
+				func() bool { return v.expanded.Has(row.id) }, func() { v.expanded.Toggle(row.id) })
+		}
+		upload := live().Upload
+		glyph, direction := "download", a.tr("下载", "Download")
+		if upload {
+			glyph, direction = "upload", a.tr("上传", "Upload")
+		}
+		icon(glyph, 14).Label(direction).Tooltip(direction)
+		ui.Text(queueName(live())).TooltipTruncated().Style(s.Width(0), s.MinWidth(0), s.Grow(1), s.SingleLine(true))
+		if global {
+			ui.Show(func() bool { return size.Get().Width >= 645 }, func() {
+				ui.Text(a.queueHost(live().Target)).TooltipTruncated().Style(s.Width(132), s.SingleLine(true))
+			})
+		}
+		ui.Text(func() string {
+			task := live()
+			status := a.queueState(task.State)
+			if task.State == transfer.Completed {
+				return status + " · 100%"
+			}
+			if task.Size > 0 {
+				return fmt.Sprintf("%s · %.0f%%", status, queueProgress(task)*100)
+			}
+			return status
+		}).Style(s.SingleLine(true), s.NoShrink(true))
+		ui.Show(func() bool { return size.Get().Width >= 430 }, func() {
+			ui.ProgressBar(func() float64 { return queueProgress(live()) }).Style(s.Width(58), s.Height(5), s.NoShrink(true))
+		})
+		ui.Show(func() bool { return size.Get().Width >= 520 }, func() {
+			ui.Text(func() string { return queueRate(live()) }).Tooltip(a.tr("速率与预计剩余时间", "Speed and estimated time remaining")).
+				Style(s.Width(118), s.SingleLine(true), s.NoShrink(true))
+		})
+		a.menuTool("ellipsis", a.tr("任务操作", "Transfer actions")).Label(a.tr("任务操作", "Transfer actions")).
+			PopoverMenuButton(func(m *ui.Menu) { a.queueTaskMenu(m, row.id) }, a.menuOptions())
+	})
+}
+
+func queueProgress(task transfer.Task) float64 {
+	if task.State == transfer.Completed {
+		return 1
+	}
+	if task.Size <= 0 {
+		return 0
+	}
+	return float64(max(0, min(task.Offset, task.Size))) / float64(task.Size)
+}
