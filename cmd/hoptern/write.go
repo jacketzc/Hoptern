@@ -72,6 +72,7 @@ func (a *app) save() {
 	if a.closing {
 		return
 	}
+	a.refreshFileRoutes()
 	bump(a.treeRev)
 	if a.writing {
 		return

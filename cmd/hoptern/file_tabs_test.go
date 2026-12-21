@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -24,6 +26,7 @@ import (
 type filePeer struct {
 	profile.Profile
 	root             string
+	openSSH          atomic.Bool
 	sessions, shells atomic.Int32
 	socket           atomic.Pointer[net.Conn]
 }
@@ -87,6 +90,14 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 								var sub struct{ Name string }
 								if ssh.Unmarshal(r.Payload, &sub) != nil || sub.Name != "sftp" {
 									r.Reply(false, nil)
+									return
+								}
+								if p.openSSH.Load() {
+									cmd := exec.CommandContext(t.Context(), "/usr/lib/openssh/sftp-server")
+									cmd.Dir = p.root
+									cmd.Stdin, cmd.Stdout = ch, ch
+									r.Reply(true, nil)
+									cmd.Run()
 									return
 								}
 								srv, err := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(p.root))
@@ -197,6 +208,126 @@ func TestFileTabLifetime(t *testing.T) {
 	if err != nil || sha256.Sum256(got) != sha256.Sum256(payload) {
 		t.Fatal("download digest mismatch")
 	}
+	a.closeTab(page)
+	w.Frame()
+}
+
+func TestServerSideCopy(t *testing.T) {
+	if _, err := os.Stat("/usr/lib/openssh/sftp-server"); err != nil {
+		t.Skip("needs OpenSSH sftp-server")
+	}
+	dir := t.TempDir()
+	peer := loopbackFiles(t, dir)
+	peer.openSSH.Store(true)
+	pool := remote.NewFilePool(dir)
+	defer pool.Close()
+	s, err := pool.Open(t.Context(), destination(profile.Data{}, peer.Profile), remote.Prompts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Release()
+	if s.CopyData == nil {
+		t.Skip("server lacks copy-data or hardlink")
+	}
+	src, dst := filepath.Join(peer.root, "file"), filepath.Join(peer.root, "copies")
+	if err = os.Mkdir(dst, 0700); err != nil {
+		t.Fatal(err)
+	}
+	content := bytes.Repeat([]byte("payload"), 10000)
+	if err = os.WriteFile(src, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Client.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() error {
+		return copyRemoteFiles(t.Context(), transfer.Lease(s), peer.root, dst, []fileEntry{{st, src}})
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(run(), os.ErrExist) {
+		t.Fatal("expected conflict")
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "file"))
+	if err != nil || !bytes.Equal(content, got) {
+		t.Fatal("bad server copy")
+	}
+	listing, err := os.ReadDir(dst)
+	if err != nil || len(listing) != 1 {
+		t.Fatal("staged copy leaked")
+	}
+}
+
+func TestDisconnectFileTasks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	a, w := fixtureWindow(t)
+	peer := loopbackFiles(t, a.dir)
+	a.data = a.data.With(peer.Profile, false)
+	if err := a.initFiles(); err != nil {
+		t.Fatal(err)
+	}
+	a.watchQueue()
+	a.openFiles(peer.Profile)
+	page := a.current.Peek()
+	wait := func(ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			w.Frame()
+			if ok() {
+				return
+			}
+		}
+		t.Fatal("timeout", page.state.Peek())
+	}
+	wait(func() bool { return page.files.online && page.files.remote.dir == peer.root })
+	a.queue.SetLimit(256 * 1024)
+	var sources []string
+	for _, name := range []string{"first", "second"} {
+		src := filepath.Join(home, name)
+		if err := os.WriteFile(src, make([]byte, 512*1024), 0600); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, src)
+	}
+	a.enqueueFiles(page, true, sources, peer.root)
+	wait(func() bool {
+		j := a.queue.Snapshot()
+		return len(j) == 2 && j[0].Offset > 0 && j[1].Offset > 0
+	})
+	first := a.queue.Snapshot()[0]
+	if err := a.queue.Action(first.ID, "pause", "", false); err != nil {
+		t.Fatal(err)
+	}
+	a.closeTab(page)
+	w.Frame()
+	a.requestDisconnect(peer.Profile)
+	w.Frame()
+	if err := w.Click("Disconnect"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	before := peer.sessions.Load()
+	for end := time.Now().Add(2200 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		w.Frame()
+	}
+	jobs := a.queue.Snapshot()
+	if jobs[0].State != transfer.Paused || jobs[1].State != transfer.Disconnected || before != peer.sessions.Load() {
+		t.Fatalf("disconnect barrier: %s, %s, %d → %d", jobs[0].State, jobs[1].State, before, peer.sessions.Load())
+	}
+	a.queue.SetLimit(0)
+	a.openFiles(peer.Profile)
+	page = a.current.Peek()
+	wait(func() bool { return a.queue.Snapshot()[1].State == transfer.Completed })
+	if a.queue.Snapshot()[0].State != transfer.Paused {
+		t.Fatal("manual pause lost on reconnect")
+	}
+	if err := a.resumeTask(first.ID, "resume", false); err != nil {
+		t.Fatal(err)
+	}
+	wait(func() bool { return a.queue.Snapshot()[0].State == transfer.Completed })
 	a.closeTab(page)
 	w.Frame()
 }

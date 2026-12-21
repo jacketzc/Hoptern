@@ -282,6 +282,12 @@ func (a *app) queueDetails(id string) {
 				}
 				batch = false
 			}
+			if action == "overwrite" || action == "rename" {
+				if err := a.authorizeTask(task); err != nil {
+					problem.Set(err.Error())
+					return
+				}
+			}
 			if err := a.queue.Action(task.ID, action, value, batch); err != nil {
 				problem.Set(err.Error())
 				return
@@ -297,9 +303,9 @@ func (a *app) queueDetails(id string) {
 				direction = a.tr("上传", "Upload")
 			}
 			ui.Text(direction + " · " + a.queueState(task.State))
-			ui.Text(a.tr("来源", "Source") + " · " + task.Source)
+			ui.Text(a.tr("来源", "Source") + " · " + fileText(task.Source))
 			ui.Text(queueBytes(task.Size) + " · " + queueTimestamp(task.Modified)).Style(s.TextColor(muted))
-			ui.Text(a.tr("目标", "Destination") + " · " + task.Destination)
+			ui.Text(a.tr("目标", "Destination") + " · " + fileText(task.Destination))
 			if conflict {
 				destinationInfo := a.tr("目标大小与修改时间不可用", "Destination size and modification time unavailable")
 				if !task.ExistingModified.IsZero() || task.ExistingSize > 0 {
@@ -308,7 +314,7 @@ func (a *app) queueDetails(id string) {
 				ui.Text(destinationInfo).Style(s.TextColor(muted))
 			}
 			if task.Reason != "" {
-				ui.Text(task.Reason).Style(s.TextColor(danger))
+				ui.Text(fileText(task.Reason)).Style(s.TextColor(danger))
 			}
 		})
 		if restart {

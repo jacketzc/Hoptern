@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -18,11 +19,14 @@ import (
 )
 
 type app struct {
+	fileRoutes                       map[string]remote.Target
 	filePool                         *remote.FilePool
 	queue                            *transfer.Manager
 	fileRev                          *ui.Signal[int]
 	stopQueueUI                      context.CancelFunc
 	fileErr                          error
+	shutdownDone                     chan struct{}
+	shutdownErr                      error
 	probing                          *ui.Signal[bool]
 	writing                          bool
 	testing                          context.CancelFunc
@@ -120,7 +124,7 @@ func run() error {
 			}
 			msg := a.tr("断开所有会话并退出？", "Disconnect all sessions and quit?")
 			if n > 0 {
-				msg += fmt.Sprintf(a.tr("\n%d 个未完成的传输将停止，试用版不保留任务。", "\n%d unfinished transfers will stop. This preview does not persist tasks."), n)
+				msg += fmt.Sprintf(a.tr("\n%d 个未完成的传输将保留，重启后需手动恢复。", "\n%d unfinished transfers will need manual resume after restart."), n)
 			}
 			a.ask(msg, a.tr("退出", "Quit"), a.quit, nil)
 		})
@@ -128,9 +132,9 @@ func run() error {
 	})
 	e = mygo.App.Run()
 	a.shutdown()
-	a.jobs.Wait()
-	if a.fileErr != nil {
-		return fmt.Errorf("transfer shutdown: %w", a.fileErr)
+	<-a.shutdownDone
+	if a.shutdownErr != nil {
+		return a.shutdownErr
 	}
 	return e
 }
@@ -149,11 +153,40 @@ func (a *app) shutdown() {
 	a.closeFiles()
 	close(a.saves)
 	a.jobs.Go(a.ssh.Close)
+	a.shutdownDone = make(chan struct{})
+	go func() {
+		defer close(a.shutdownDone)
+		drained := make(chan struct{})
+		go func() { a.jobs.Wait(); close(drained) }()
+		select {
+		case <-drained:
+			if a.fileErr != nil {
+				a.shutdownErr = fmt.Errorf("transfer shutdown: %w", a.fileErr)
+			}
+		case <-time.After(8 * time.Second):
+			a.shutdownErr = fmt.Errorf("shutdown timed out, changes may not have been saved")
+		}
+	}()
 }
 
 func (a *app) quit() {
 	a.shutdown()
-	go func() { a.jobs.Wait(); a.c.Post(func() { a.w.Destroy() }) }()
+	go func() {
+		<-a.shutdownDone
+		a.c.Post(func() {
+			if a.shutdownErr == nil {
+				a.w.Destroy()
+				return
+			}
+			// No operations are accepted after shutdown. Keep a save failure
+			// visible until acknowledged, including launches without a terminal.
+			a.show(&dialog{cancel: func() { a.w.Destroy() }, build: func() {
+				ui.Text(a.tr("清理未完成，部分改动可能未保存。", "Shutdown incomplete. Some changes may be unsaved."))
+				ui.Text(a.shutdownErr.Error())
+				ui.Button(a.tr("退出", "Quit")).OnClick(func() { a.w.Destroy() })
+			}})
+		})
+	}()
 }
 
 func (a *app) post(fn func()) {

@@ -18,7 +18,33 @@ func (a *app) initFiles() error {
 	a.filePool = remote.NewFilePool(a.dir)
 	var err error
 	a.queue, err = transfer.New(a.dir, a.acquireFiles)
+	if err == nil {
+		a.fileRoutes = a.savedRoutes()
+		a.queue.RestoreTargets(a.fileRoutes)
+	}
 	return err
+}
+
+func (a *app) savedRoutes() map[string]remote.Target {
+	routes := make(map[string]remote.Target, len(a.data.Profiles))
+	for _, p := range a.data.Profiles {
+		routes[p.ID] = destination(a.data, p)
+	}
+	return routes
+}
+
+// A profile edit may also change an inherited algorithm or a jump route.
+func (a *app) refreshFileRoutes() {
+	if a.queue == nil {
+		return
+	}
+	next := a.savedRoutes()
+	for id, prev := range a.fileRoutes {
+		if next[id] != prev {
+			a.stopFiles(id)
+		}
+	}
+	a.fileRoutes = next
 }
 
 func (a *app) watchQueue() {
@@ -150,22 +176,24 @@ func (a *app) enqueueFiles(t *tab, upload bool, sources []string, destDir string
 	}
 }
 
-func (a *app) resumeTask(id, action string, batch bool) error {
-	for _, job := range a.queue.Snapshot() {
-		if job.ID != id {
-			continue
-		}
-		if !a.currentRoute(job.Target) {
-			return errors.New(a.tr("档案或身份已变更", "Profile or identity changed"))
-		}
-		if job.State == transfer.Disconnected {
-			a.filePool.Allow(job.Target.ID)
-			a.queue.Reconnect(job.Target)
-			return nil
-		}
-		return a.queue.Action(id, action, "", batch)
+func (a *app) authorizeTask(task transfer.Task) error {
+	p, ok := a.saved(task.Target.ID)
+	if !ok || !a.queue.Authorize(task.ID, destination(a.data, p)) {
+		return errors.New(a.tr("档案或身份已变更，无法恢复", "Profile or identity changed. Cannot resume."))
 	}
-	return errors.New(a.tr("任务已移除", "Task removed"))
+	a.filePool.Allow(p.ID)
+	return nil
+}
+
+func (a *app) resumeTask(id, action string, batch bool) error {
+	job, ok := a.queueFind(id)
+	if !ok {
+		return errors.New(a.tr("任务已移除", "Task removed"))
+	}
+	if err := a.authorizeTask(job); err != nil {
+		return err
+	}
+	return a.queue.Action(id, action, "", batch)
 }
 
 func (a *app) pendingTasks(id string) int {

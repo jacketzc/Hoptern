@@ -261,19 +261,20 @@ func (a *app) deleteProfiles(ids map[string]bool, group string) {
 			return
 		}
 	}
+	hasTasks := false
 	msg := fmt.Sprintf(a.tr("删除 %s 及 %d 个档案？%d 个活动会话保持打开。已保存凭据将清除。", "Delete %s and %d profiles? %d active sessions stay open. Saved secrets will be cleared."), group, len(del), active)
 	for _, p := range a.data.Profiles {
 		if del[p.ID] {
 			msg += "\n" + p.Name
 			if n := a.pendingTasks(p.ID); n > 0 {
+				hasTasks = true
 				msg += fmt.Sprintf(a.tr(" · %d 个传输将暂停，删除后无法恢复", " · %d transfers will pause and cannot resume after deletion"), n)
 			}
 		}
 	}
-	a.ask(msg, a.tr("删除", "Delete"), func() {
+	remove := func() {
 		for _, p := range a.data.Profiles {
 			if del[p.ID] {
-				a.stopFiles(p.ID)
 				a.data = a.data.Drop(p)
 			}
 		}
@@ -283,5 +284,17 @@ func (a *app) deleteProfiles(ids map[string]bool, group string) {
 		clear(a.marked)
 		a.selected.Set("")
 		a.save()
-	}, nil)
+	}
+	if !hasTasks {
+		a.ask(msg, a.tr("删除", "Delete"), remove, nil)
+		return
+	}
+	a.show(&dialog{build: func() {
+		ui.Text(msg).Style(s.Overflow(s.Scroll), s.Shrink(1))
+		ui.Text(a.tr("临时文件将保留。也可先查看传输并稍后删除档案。", "Partial files will be retained. You can inspect transfers before deleting profiles."))
+		a.actions(func() {
+			ui.Button(a.tr("查看传输", "View transfers")).OnClick(func() { a.finish(); a.openTransfers() })
+			ui.PrimaryButton(a.tr("暂停并删除档案", "Pause and delete profiles")).OnClick(func() { a.finish(); remove() })
+		})
+	}})
 }
