@@ -27,18 +27,24 @@ func (a *app) mappingEditor(old profile.Mapping) {
 		old.ListenIP = "127.0.0.1"
 		old.Host = "127.0.0.1"
 	}
-	owner, kind, name := ui.NewSignal(old.ProfileID), ui.NewSignal(old.Kind), ui.NewSignal(old.Name)
+	owner, name := ui.NewSignal(old.ProfileID), ui.NewSignal(old.Name)
 	bind, port := ui.NewSignal(old.ListenIP), optionalNumber(old.Port)
 	host, target := ui.NewSignal(old.Host), optionalNumber(old.TargetPort)
 	connect, launch := ui.NewSignal(old.OnConnect), ui.NewSignal(old.OnLaunch)
 	problem := ui.NewSignal(message{})
-	page := ui.NewSignal(0)
+	kinds := []string{profile.Local, profile.Remote, profile.SOCKS}
+	page := ui.NewSignal(max(0, slices.Index(kinds, old.Kind)))
+	title := a.tr("新建端口映射", "New port mapping")
+	if old.ID != "" {
+		title = a.tr("编辑端口映射", "Edit port mapping")
+	}
+	d := &dialog{form: true, compact: true}
 	submit := func(save, start bool) {
 		if a.runs[old.ID].running() {
 			problem.Set(failure(a.tr("请先等待映射停止", "Wait for the mapping to stop")))
 			return
 		}
-		r := profile.Mapping{ID: old.ID, Name: strings.TrimSpace(name.Peek()), ProfileID: owner.Peek(), Kind: kind.Peek(), ListenIP: strings.TrimSpace(bind.Peek()), Port: parseNumber(port, 65535), OnConnect: connect.Peek(), OnLaunch: launch.Peek()}
+		r := profile.Mapping{ID: old.ID, Name: strings.TrimSpace(name.Peek()), ProfileID: owner.Peek(), Kind: kinds[page.Peek()], ListenIP: strings.TrimSpace(bind.Peek()), Port: parseNumber(port, 65535), OnConnect: connect.Peek(), OnLaunch: launch.Peek()}
 		if r.Kind != profile.SOCKS {
 			r.Host = strings.TrimSpace(host.Peek())
 			r.TargetPort = parseNumber(target, 65535)
@@ -51,7 +57,18 @@ func (a *app) mappingEditor(old profile.Mapping) {
 			r.ApprovedIP = r.ListenIP
 		}
 		if !r.Valid() {
-			problem.Set(failure(a.tr("检查名称、监听 IP、目标及端口 (1–65535)", "Check name, listen IP, target and ports (1–65535)")))
+			switch {
+			case r.Name == "":
+				problem.Set(failure(a.tr("请输入映射名称", "Enter a mapping name")))
+			case net.ParseIP(r.ListenIP) == nil:
+				problem.Set(failure(a.tr("请输入有效的监听 IP", "Enter a valid listen IP")))
+			case r.Port < 1:
+				problem.Set(failure(a.tr("监听端口须为 1–65535", "Listen port must be 1–65535")))
+			case r.Kind != profile.SOCKS && r.TargetPort < 1:
+				problem.Set(failure(a.tr("目标端口须为 1–65535", "Target port must be 1–65535")))
+			default:
+				problem.Set(failure(a.tr("请检查目标主机", "Check the target host")))
+			}
 			return
 		}
 		apply := func() {
@@ -69,46 +86,79 @@ func (a *app) mappingEditor(old profile.Mapping) {
 		}
 		a.finish()
 		if public {
-			a.ask(a.tr("非回环监听可能允许其他设备通过此映射访问目标。SOCKS5 无需认证。确认允许此地址（包括自动启动）？", "Other devices may access targets through this listener. SOCKS5 has no authentication. Allow this address, including automatic starts?")+"\n"+r.Listen(), a.tr("允许监听", "Allow listener"), apply, nil)
+			prompt := a.tr("其他设备可能通过此监听地址访问目标。确认允许此地址（包括自动启动）？", "Other devices may access targets through this address. Allow this listener, including automatic starts?")
+			if r.Kind == profile.SOCKS {
+				prompt += a.tr(" SOCKS5 无需认证。", " SOCKS5 has no authentication.")
+			}
+			a.ask(prompt+"\n"+r.Listen(), a.tr("允许监听", "Allow listener"), apply, func() {
+				// Return to the same signals, without applying or persisting the draft.
+				a.post(func() { a.show(d) })
+			})
 		} else {
 			apply()
 		}
 	}
-	a.show(&dialog{form: true, build: func() {
-		a.formHeader(a.mappingTitle(), "network", page, a.tr("规则", "Rule"))
-		formPages(page, func(int) {
-			formField(a.tr("名称", "Name"), name).Focus()
-			formRow(a.tr("连接", "Profile"), func() { ui.SelectNamed(owner, ids, a.mappingProfile).Style(formControl(), s.Width(s.Fill)) })
-			formRow(a.tr("类型", "Type"), func() {
-				ui.SelectNamed(kind, []string{profile.Local, profile.Remote, profile.SOCKS}, a.mappingKind).Style(formControl(), s.Width(s.Fill))
+	d.build = func() {
+		tabs := a.formHeader(title, "network", page, a.tr("本地转发", "Local"), a.tr("远程转发", "Remote"), "SOCKS5")
+		opening := true
+		formPages(page, func(i int) {
+			field := formField(a.tr("名称", "Name"), name)
+			if opening || !tabs.FocusWithin() {
+				field.Focus()
+			}
+			opening = false
+			problem.Set(message{})
+			formRow(a.tr("SSH 连接", "SSH profile"), func() {
+				ui.SelectNamed(owner, ids, a.mappingProfile).Style(formControl(), s.Width(s.Fill))
 			})
-			ui.DynamicOn(kind.Get, func(k string) {
-				direction := a.tr("本地监听 → 远端目标", "Local listener → remote target")
-				switch k {
-				case profile.Remote:
-					direction = a.tr("远端监听 → 本地目标。监听范围和端口受服务器配置限制。", "Remote listener → local target. Server policy controls port and exposure.")
-				case profile.SOCKS:
-					direction = a.tr("本地监听 → 经 SSH 访问客户端指定的目标，仅 TCP CONNECT，无认证。", "Local listener → client destination over SSH. TCP CONNECT only, no authentication.")
-				}
-				ui.Text(direction).Style(s.TextColor(formHint))
-				formField(a.tr("监听 IP", "Listen IP"), bind, func() {
-					ui.TextInput(port).Placeholder(a.tr("端口", "Port")).Label(a.tr("监听端口", "Listen port")).Style(formControl(), s.Width(90))
+			formRuleLine()
+			listen, dest := a.tr("本地监听", "Local listen"), a.tr("远端目标", "Remote target")
+			if kinds[i] == profile.Remote {
+				listen, dest = a.tr("远端监听", "Remote listen"), a.tr("本地目标", "Local target")
+			}
+			address := func(label, portLabel string, addr, number *ui.Signal[string]) {
+				formField(label, addr, func() {
+					ui.Text(a.tr("端口", "Port")).Style(s.MarginLeft(6), s.NoShrink(true))
+					ui.TextInput(number).Label(portLabel).Style(formControl(), s.Width(88), s.NoShrink(true))
 				})
-				if k != profile.SOCKS {
-					formField(a.tr("目标主机", "Target host"), host, func() {
-						ui.TextInput(target).Placeholder(a.tr("端口", "Port")).Label(a.tr("目标端口", "Target port")).Style(formControl(), s.Width(90))
-					})
-				}
+			}
+			address(listen, a.tr("监听端口", "Listen port"), bind, port)
+			if kinds[i] == profile.SOCKS {
+				formRow(a.tr("目标", "Target"), func() {
+					ui.Text(a.tr("由客户端指定，仅支持 TCP CONNECT，无需认证。", "Set by client. TCP CONNECT only, no authentication.")).Style(s.TextColor(formHint), s.Grow(1), s.MinWidth(0))
+				})
+			} else {
+				address(dest, a.tr("目标端口", "Target port"), host, target)
+			}
+			if kinds[i] == profile.Remote {
+				formRow("", func() {
+					ui.Text(a.tr("监听范围和端口受服务器配置限制。", "Server policy controls port and exposure.")).Style(s.FontSize(12), s.TextColor(formHint), s.Grow(1), s.MinWidth(0))
+				})
+			}
+			formRuleLine()
+			formRow(a.tr("自动启动", "Auto-start"), func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Wrap(true)).Children(func() {
+					ui.Checkbox(connect, a.tr("SSH 终端连接后", "On terminal connection"))
+					ui.Checkbox(launch, a.tr("应用启动时", "On app launch"))
+				})
 			})
-			ui.Checkbox(connect, a.tr("交互终端连接时启动", "Start on terminal connection"))
-			ui.Checkbox(launch, a.tr("应用启动时启动", "Start on app launch"))
 		})
 		formFooter(func() {
-			formMessage(problem)
-			a.cancelButton()
-			formButton(a.tr("仅启动", "Start only"), func() { submit(false, true) })
-			formButton(a.tr("仅保存", "Save only"), func() { submit(true, false) })
-			primaryAction(a.tr("保存并启动", "Save & start")).OnClick(func() { submit(true, true) })
+			// Leave room for the first field at maximum zoom. The footer
+			// still wraps for validation messages and longer labels.
+			narrow := func() bool { return a.c.Size().Get().Width < 500 }
+			ui.Show(func() bool { return !narrow() || problem.Get().text != "" }, func() { formMessage(problem) })
+			compact := s.PaddingX(func() float32 {
+				if narrow() {
+					return 5
+				}
+				return 12
+			})
+			formButton(a.tr("取消", "Cancel"), a.cancelForm).Style(compact, s.Background(s.Transparent), s.BorderWidth(0))
+			formButton(a.tr("仅启动", "Start only"), func() { submit(false, true) }).Style(compact)
+			formButton(a.tr("仅保存", "Save only"), func() { submit(true, false) }).Style(compact)
+			primaryAction(a.tr("保存并启动", "Save & start")).Style(compact).OnClick(func() { submit(true, true) })
 		})
-	}})
+	}
+	a.show(d)
 }

@@ -121,7 +121,12 @@ func (a *app) mappingPage(t *tab) ui.Element {
 						}
 						cell(0, name).Style(s.TextColor(accent), s.Cursor(s.CursorPointer)).OnClick(func() { a.mappingDetails(r) })
 						p, _ := a.saved(r.ProfileID)
-						cell(1, p.Name).Tooltip(a.mappingProfile(p.ID))
+						if run.running() && !a.currentRoute(run.target) {
+							// A profile edit does not move an existing SSH listener.
+							cell(1, a.tr("旧配置 · ", "Previous · ")+p.Name).Tooltip(a.tr("仍在使用原连接，停止并重新启动后应用新配置。", "Using the previous connection. Stop and start to apply changes.") + "\n" + route(run.target))
+						} else {
+							cell(1, p.Name).Tooltip(a.mappingProfile(p.ID))
+						}
 						cell(2, a.mappingKind(r.Kind))
 						cell(3, r.Listen())
 						cell(4, a.mappingTarget(r))

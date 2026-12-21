@@ -13,6 +13,7 @@ import (
 
 type dialog struct {
 	form    bool
+	compact bool
 	restore *tab
 	ctx     context.Context
 	build   func()
@@ -35,7 +36,11 @@ func (a *app) dialogHost() {
 	ui.Dialog(a.modal, func(panel ui.Element) {
 		d := a.dialogs[0]
 		if d.form {
-			panel.Style(s.Width(672), s.Height(598), s.MaxWidth(s.Percent(97)), s.MaxHeight(s.Percent(97)), s.Padding(0), s.Gap(0), s.Radius(10), s.Background(formPanel), s.BorderWidth(1), s.BorderColor(formEdge), s.FontSize(13), s.TextColor(formText)).Children(d.build)
+			width, height := 672, 598
+			if d.compact {
+				width, height = 608, 440
+			}
+			panel.Style(s.Width(width), s.Height(height), s.MaxWidth(s.Percent(97)), s.MaxHeight(s.Percent(97)), s.Padding(0), s.Gap(0), s.Radius(10), s.Background(formPanel), s.BorderWidth(1), s.BorderColor(formEdge), s.FontSize(13), s.TextColor(formText)).Children(d.build)
 			return
 		}
 		panel.Style(s.Width(640), s.MaxWidth(s.Percent(96)), s.MaxHeight(s.Percent(95)), s.Padding(16), s.Gap(10), s.Radius(8)).Children(d.build)

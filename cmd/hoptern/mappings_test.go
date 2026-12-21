@@ -575,3 +575,173 @@ func TestMappingDeletedBeforeCancelReply(t *testing.T) {
 		t.Fatal("lost sibling")
 	}
 }
+
+func TestMappingConsentKeepsDraft(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := loopbackFiles(t, a.dir)
+	a.data = a.data.With(p.Profile, false)
+	r := profile.Mapping{ID: "draft", Name: "Example", ProfileID: p.ID, Kind: profile.Remote, ListenIP: "0.0.0.0", Port: 12345, Host: loopIP, TargetPort: 23456, OnConnect: true, OnLaunch: true}
+	a.mappingEditor(r)
+	w.Frame()
+	if !w.Focused("Name") || !w.HasText("Edit port mapping") || !w.HasText("Remote listen") {
+		t.Fatal("expected remote editor with name focused", w.Texts())
+	}
+	w.Key(ui.Ctrl, ui.KeyA)
+	w.Type("Updated")
+	for _, label := range []string{"Save & start", "Cancel", "Save only", "Allow listener"} {
+		mappingWait(t, w, func() bool { return a.modal.Peek() && w.HasText(label) })
+		if len(a.mappingRules()) != 0 || len(a.runs) != 0 {
+			t.Fatal("unapproved rule was applied")
+		}
+		if err := w.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+	}
+	if len(a.data.Mappings) != 1 || len(a.runs) != 0 {
+		t.Fatal("expected only one saved rule, no listener")
+	}
+	got := a.data.Mappings[0]
+	if got.Name != "Updated" || got.ApprovedIP != r.ListenIP {
+		t.Fatal("draft or consent lost", got)
+	}
+	r.Name, r.ApprovedIP = got.Name, got.ApprovedIP
+	if got != r {
+		t.Fatal("draft fields changed", got)
+	}
+}
+
+func TestMappingTypeTabs(t *testing.T) {
+	a, w := fixtureWindow(t)
+	first := profile.Profile{ID: "first", Name: "First", User: "tester", Host: "first.invalid", Port: 22}
+	p := profile.Profile{ID: "second", Name: "Second", User: "tester", Host: "second.invalid", Port: 22}
+	a.data = a.data.With(first, false).With(p, false)
+	a.mappingEditor(profile.Mapping{ProfileID: p.ID})
+	w.Frame()
+	if !w.HasText("New port mapping") || !w.HasText("Local listen") || !w.Focused("Name") {
+		t.Fatal("new editor", w.Texts())
+	}
+	w.Type("Draft")
+	for i, label := range []string{"Listen port", "Target port"} {
+		if err := w.Focus(label); err != nil {
+			t.Fatal(err)
+		}
+		w.Type(strconv.Itoa(4567 + i))
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := w.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+	}
+	click("On terminal connection")
+	click("On app launch")
+	click("Remote")
+	if !w.HasText("Local target") {
+		t.Fatal("missing local target")
+	}
+	w.Key(0, ui.KeyRight)
+	w.Frame()
+	if w.HasText("Target port") || !w.HasText("Target") {
+		t.Fatal("SOCKS tab", w.Texts())
+	}
+	w.Key(0, ui.KeyLeft)
+	w.Frame()
+	if !w.HasText("Remote listen") {
+		t.Fatal("keyboard lost tab focus")
+	}
+	click("Save only")
+	if len(a.data.Mappings) != 1 {
+		t.Fatal("missing rule", w.Texts())
+	}
+	r := a.data.Mappings[0]
+	if r.Name != "Draft" || r.ProfileID != p.ID || r.Port != 4567 || r.TargetPort != 4568 || r.Host != loopIP || r.Kind != profile.Remote || !r.OnConnect || !r.OnLaunch {
+		t.Fatal("draft changed", r)
+	}
+	a.mappingEditor(r)
+	w.Frame()
+	click("SOCKS5")
+	click("Save only")
+	r.Kind = profile.SOCKS
+	r.Host = ""
+	r.TargetPort = 0
+	if len(a.data.Mappings) != 1 || a.data.Mappings[0] != r {
+		t.Fatal("hidden target submitted")
+	}
+	a.mappingEditor(r)
+	w.Frame()
+	if !w.HasText("Target") || w.HasText("Target port") {
+		t.Fatal("SOCKS rule opened on wrong tab")
+	}
+}
+
+func TestMappingNarrowFooter(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.data.Settings.Zoom = 200
+	a.preferences()
+	w.Resize(800, 520)
+	w.Frame()
+	a.data = a.data.With(profile.Profile{ID: "fixture", Name: "Profile", Host: "example.invalid", User: "test", Port: 22}, false)
+	a.mappingEditor(profile.Mapping{})
+	w.Frame()
+	for _, label := range []string{"Start only", "Save only", "Save & start", "Cancel"} {
+		if err := w.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+		if a.modal.Peek() != (label != "Cancel") || (label != "Cancel" && !w.HasText("Enter a mapping name")) {
+			t.Fatal("unexpected footer action", label)
+		}
+	}
+	if len(a.mappingRules()) != 0 || len(a.runs) != 0 {
+		t.Fatal("invalid draft applied")
+	}
+}
+
+func TestMappingPreviousProfile(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := loopbackFiles(t, a.dir)
+	defer a.ssh.Close()
+	a.data = a.data.With(p.Profile, false)
+	r := profile.Mapping{ID: "forward", ProfileID: p.ID, Name: "Initial", Kind: profile.SOCKS, ListenIP: loopIP, Port: freePort(t)}
+	a.storeMapping(r, true)
+	a.openMappings(p.ID)
+	a.startMapping(r)
+	run := a.runs[r.ID]
+	mappingWait(t, w, run.live.Listening.Load)
+	update := func(q profile.Profile) {
+		a.data = a.data.With(q, false)
+		a.save()
+		w.Frame()
+	}
+	q := p.Profile
+	q.Name = "Renamed"
+	update(q)
+	if !w.HasText(q.Name) || w.HasText("Previous · "+q.Name) {
+		t.Fatal("profile rename marked stale")
+	}
+	// Change the endpoint while the original loopback connection is live.
+	replacement := loopbackFiles(t, a.dir)
+	q.Port = replacement.Port
+	update(q)
+	if !w.HasText("Previous · "+q.Name) || run != a.runs[r.ID] || !run.live.Listening.Load() {
+		t.Fatal("profile change must leave original listener running", w.Texts())
+	}
+	if err := w.Hover("Previous · " + q.Name); err != nil {
+		t.Fatal(err)
+	}
+	w.Advance(time.Second)
+	if !w.HasText("Using the previous connection. Stop and start to apply changes.\n" + route(run.target)) {
+		t.Fatal("missing actual route", w.Texts())
+	}
+	a.stopMapping(r.ID)
+	mappingWait(t, w, func() bool { return !run.running() })
+	a.startMapping(r)
+	next := a.runs[r.ID]
+	mappingWait(t, w, next.live.Listening.Load)
+	w.Frame()
+	if next == run || next.target != destination(a.data, q) || w.HasText("Previous · "+q.Name) {
+		t.Fatal("restart used stale profile")
+	}
+}
