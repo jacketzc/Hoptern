@@ -34,10 +34,11 @@ func (c authConn) Close() error {
 // first also interrupts blocked direct-tcpip writes and pending handshakes.
 type link struct {
 	*ssh.Client
-	jump    *link
-	details string
-	done    chan struct{}
-	once    sync.Once
+	jump        *link
+	details     string
+	fingerprint string
+	done        chan struct{}
+	once        sync.Once
 }
 
 func (l *link) Close() {
@@ -154,6 +155,7 @@ func (m *Manager) dialHop(parent context.Context, e Endpoint, p Prompts, isJump 
 		return nil, errAuth
 	}
 	l := &link{Client: ssh.NewClient(c, channels, requests), jump: jump, done: make(chan struct{})}
+	l.fingerprint = fingerprint
 	l.details = auth.details(c, fingerprint)
 	// x/crypto retains a copy of ClientConfig for rekeying. Drop the
 	// callbacks (including any captured M1 password) after authentication.

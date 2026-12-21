@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -177,6 +178,19 @@ func (p *peer) serve(ch ssh.Channel, reqs <-chan *ssh.Request) {
 				return
 			}
 			switch req.Type {
+			case "subsystem":
+				var subsystem struct{ Name string }
+				if ssh.Unmarshal(req.Payload, &subsystem) != nil || subsystem.Name != "sftp" {
+					req.Reply(false, nil)
+					continue
+				}
+				server, err := sftp.NewServer(ch, sftp.ReadOnly())
+				req.Reply(err == nil, nil)
+				if err == nil {
+					server.Serve()
+					server.Close()
+				}
+				return
 			case "pty-req":
 				var pty struct {
 					Term                      string

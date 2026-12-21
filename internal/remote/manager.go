@@ -53,14 +53,14 @@ func (m *Manager) Connected(t Target) bool {
 }
 
 func (m *Manager) Disconnect(id string) {
-	m.disconnect(func(t Target) bool { return t.ID == id })
+	m.disconnect(func(t Target) bool { return t.ID == id })()
 }
 
 func (m *Manager) Close() {
-	m.disconnect(nil)
+	m.disconnect(nil)()
 }
 
-func (m *Manager) disconnect(match func(Target) bool) {
+func (m *Manager) disconnect(match func(Target) bool) func() {
 	m.mu.Lock()
 	if match == nil {
 		m.closed = true
@@ -81,8 +81,10 @@ func (m *Manager) disconnect(match func(Target) bool) {
 		}
 	}
 	m.mu.Unlock()
-	for _, c := range clients {
-		c.Close()
+	return func() {
+		for _, c := range clients {
+			c.Close()
+		}
 	}
 }
 
@@ -193,6 +195,12 @@ func (m *Manager) Reserve(ctx context.Context, t Target, cols, rows int) (Reserv
 	if !validSize(cols, rows) {
 		return Reservation{}, errors.New("invalid terminal size")
 	}
+	r, err := m.reserve(ctx, t)
+	r.cols, r.rows = cols, rows
+	return r, err
+}
+
+func (m *Manager) reserve(ctx context.Context, t Target) (Reservation, error) {
 	if err := Validate(t); err != nil {
 		return Reservation{}, err
 	}
@@ -218,7 +226,7 @@ func (m *Manager) Reserve(ctx context.Context, t Target, cols, rows int) (Reserv
 	p.refs++
 	m.mu.Unlock()
 
-	return Reservation{Generation{p}, m, ctx, t, cols, rows, new(sync.Once)}, nil
+	return Reservation{Generation{p}, m, ctx, t, 0, 0, new(sync.Once)}, nil
 }
 
 func (r Reservation) Open(secret string, confirm func(context.Context, string, string) bool) (*Shell, error) {
