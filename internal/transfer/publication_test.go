@@ -1,0 +1,215 @@
+package transfer
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path"
+	"testing"
+	"time"
+)
+
+func TestSubstitutedPartial(t *testing.T) {
+	for _, kind := range []string{"replacement", "hardlink", "cloned-trailer", "insecure-directory"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			m := queue(t, dir, fixture)
+			data := bytes.Repeat([]byte("same prefix"), 9000)
+			req := request(t, true, data)
+			m.SetLimit(10000)
+			must(t, m.Enqueue([]Request{req}))
+			await(t, m, 0, mid)
+			shutdown(t, m)
+			r := m.jobs[0].record
+			d, err := os.Stat(path.Dir(r.Temp))
+			must(t, err)
+			if !d.IsDir() || d.Mode().Perm() != 0700 || path.Dir(path.Dir(r.Temp)) != path.Dir(req.Destination) {
+				t.Fatal("staging is not private and adjacent")
+			}
+			original, err := os.ReadFile(r.Temp)
+			must(t, err)
+			foreign := path.Join(path.Dir(req.Destination), "foreign")
+			replacement := bytes.Clone(original)
+			if kind == "insecure-directory" {
+				must(t, os.Chmod(path.Dir(r.Temp), 0755))
+			} else {
+				must(t, os.Rename(r.Temp, r.Temp+".old"))
+				if kind != "cloned-trailer" {
+					// Match size, owner, mode and the entire confirmed prefix.
+					for i := r.Offset; i < int64(len(replacement)); i++ {
+						replacement[i] = '!'
+					}
+				}
+				if kind == "replacement" {
+					must(t, os.WriteFile(r.Temp, replacement, 0600))
+				} else {
+					must(t, os.WriteFile(foreign, replacement, 0600))
+					must(t, os.Link(foreign, r.Temp))
+				}
+			}
+			m = queue(t, dir, fixture)
+			m.SetLimit(0)
+			m.Reconnect(req.Target)
+			j := await(t, m, 0, state(Failed))
+			if j.FirstWriteOffset != -1 {
+				t.Fatal("wrote to a substituted object")
+			}
+			checkFile(t, r.Temp, replacement)
+			if kind == "hardlink" || kind == "cloned-trailer" {
+				checkFile(t, foreign, replacement)
+			}
+			if _, err := os.Stat(req.Destination); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("published substituted file")
+			}
+		})
+	}
+}
+
+func TestOverwriteConsent(t *testing.T) {
+	for _, when := range []string{"before approval", "during copy", "new local inode"} {
+		t.Run(when, func(t *testing.T) {
+			run := func(t *testing.T, up bool) {
+				m := queue(t, t.TempDir(), fixture)
+				data := bytes.Repeat([]byte("data"), 10000)
+				r := request(t, up, data)
+				m.SetLimit(10000)
+				old := []byte("old")
+				must(t, os.WriteFile(r.Destination, old, 0600))
+				must(t, m.Enqueue([]Request{r}))
+				j := await(t, m, 0, state(Conflict))
+				if when != "before approval" {
+					must(t, m.Action(j.ID, "overwrite", "", false))
+					await(t, m, 0, mid)
+				}
+				changed := []byte("new")
+				if when == "new local inode" {
+					changed = old
+					must(t, os.Rename(r.Destination, r.Destination+".old"))
+				}
+				must(t, os.WriteFile(r.Destination, changed, 0600))
+				must(t, os.Chtimes(r.Destination, j.ExistingModified, j.ExistingModified))
+				if when == "before approval" {
+					must(t, m.Action(j.ID, "overwrite", "", false))
+				}
+				m.SetLimit(0)
+				await(t, m, 0, state(Conflict))
+				checkFile(t, r.Destination, changed)
+				must(t, m.Action(j.ID, "overwrite", "", false))
+				await(t, m, 0, state(Completed))
+				checkFile(t, r.Destination, data)
+			}
+			if when == "new local inode" {
+				run(t, false)
+			} else {
+				both(t, run)
+			}
+		})
+	}
+}
+
+func TestCanceledTreeCommitBarrier(t *testing.T) {
+	for _, boundary := range []string{"before trim", "after trim", "after publication"} {
+		t.Run(boundary, func(t *testing.T) {
+			// Stand in for the writer at the real worker barrier so cancellation
+			// occurs after the intent is published and before the snapshot is taken.
+			dir := t.TempDir()
+			store := path.Join(dir, "transfers")
+			must(t, os.Mkdir(store, 0700))
+			data := []byte("child")
+			req := request(t, true, data)
+			parentReq := req
+			parentReq.Source = path.Dir(req.Source)
+			parentReq.Destination = path.Dir(req.Destination)
+			parent := newJob(parentReq, newID(), "", fingerprint(req.Target))
+			parent.Directory, parent.Scanned, parent.State = true, true, Running
+			child := newJob(req, parent.Batch, parent.ID, parent.Route)
+			m := &Manager{dir: store, acquire: fixture, jobs: []*job{parent, child}, barrier: make(chan chan error)}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			child.cancel = cancel
+			done := make(chan struct{})
+			go func() { defer close(done); m.run(ctx, child, child.record) }()
+			var ack chan error
+			select {
+			case ack = <-m.barrier:
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing barrier")
+			}
+			must(t, m.Action(parent.ID, "cancel", "", false))
+			m.Clear()
+			must(t, m.save())
+			saved, err := readManifest(path.Join(store, "tasks.json"))
+			must(t, err)
+			if len(saved.Records) != 2 || saved.Records[0].State != Canceled || !saved.Records[1].Committing {
+				t.Fatal("commit intent lost with parent")
+			}
+			stage := saved.Records[1]
+			if boundary == "after publication" {
+				ack <- nil
+			} else {
+				cancel()
+			}
+			<-done
+			if boundary == "after trim" {
+				must(t, os.Truncate(stage.Temp, stage.Size))
+			}
+			if boundary == "after publication" {
+				checkFile(t, req.Destination, data)
+				must(t, os.Remove(req.Source))
+			}
+			// Reopen the persisted image without letting the old worker save again.
+			restored := queue(t, dir, fixture)
+			restored.Reconnect(req.Target)
+			j := await(t, restored, 1, state(Completed))
+			if j.FirstWriteOffset != -1 || restored.Snapshot()[0].State != Canceled {
+				t.Fatal("replayed child or revived parent")
+			}
+			checkFile(t, req.Destination, data)
+			shutdown(t, restored)
+			saved, err = readManifest(path.Join(store, "tasks.json"))
+			must(t, err)
+			if len(saved.Records) != 0 {
+				t.Fatal("settled canceled subtree retained")
+			}
+		})
+	}
+}
+
+func TestOverwriteChangedAtBarrier(t *testing.T) {
+	both(t, func(t *testing.T, up bool) {
+		req := request(t, up, []byte("payload"))
+		must(t, os.WriteFile(req.Destination, []byte("old"), 0600))
+		l, err := fixture(t.Context(), req.Target)
+		must(t, err)
+		defer l.Release()
+		dst := filesystem{}
+		if up {
+			dst.client = l.Client
+		}
+		j := newJob(req, newID(), "", fingerprint(req.Target))
+		if err := dst.conflict(t.Context(), &j.record); !errors.Is(err, errConflict) {
+			t.Fatal(err)
+		}
+		j.Replace = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		j.cancel = cancel
+		m := &Manager{acquire: fixture, jobs: []*job{j}, barrier: make(chan chan error)}
+		done := make(chan struct{})
+		go func() { defer close(done); m.run(ctx, j, j.record) }()
+		select {
+		case ack := <-m.barrier:
+			must(t, os.WriteFile(req.Destination, []byte("new"), 0600))
+			must(t, os.Chtimes(req.Destination, j.ExistingModified, j.ExistingModified))
+			ack <- nil
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing barrier")
+		}
+		<-done
+		if j.State != Conflict || j.Replace {
+			t.Fatalf("expected renewed consent, got %s", j.State)
+		}
+		checkFile(t, req.Destination, []byte("new"))
+	})
+}

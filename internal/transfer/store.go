@@ -51,8 +51,17 @@ func (r record) valid() bool {
 	default:
 		return false
 	}
+	if r.Sealed && (!r.Upload || r.Nonce == "" || r.Offset != r.Size) {
+		return false
+	}
 	if r.Temp == "" {
 		return r.Offset == 0 && !r.Committing
+	}
+	if r.Upload && r.Nonce != "" {
+		id := strings.TrimSuffix(strings.TrimPrefix(path.Base(path.Dir(r.Temp)), ".hoptern-"), ".stage")
+		return validHex(id, 32) && validHex(r.Nonce, 32) && (r.Witness == "" || validHex(r.Witness, 32)) &&
+			r.Temp == remotePartial(r.Destination, id) && path.Dir(r.Temp) != r.Destination && !r.Directory &&
+			r.HostKey != "" && validHex(r.Digest, 64) && (!r.Committing || r.Offset == r.Size)
 	}
 	id := strings.TrimSuffix(strings.TrimPrefix(path.Base(r.Temp), ".hoptern-"), ".part")
 	return validHex(id, 32) && r.Temp == partial(r.Destination, id) && r.Temp != r.Destination && !r.Directory &&
@@ -141,9 +150,9 @@ func (m *Manager) snapshotForDisk() manifest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d := manifest{Version: 1, Limit: m.limit}
-	keep := make(map[string]bool)
+	keep := m.retainedTrees()
 	for _, j := range m.jobs {
-		if j.Parent == "" && terminal(j.State) || j.Parent != "" && !keep[j.Parent] {
+		if !keep[j.ID] && !keep[j.Parent] {
 			continue
 		}
 		keep[j.ID] = true

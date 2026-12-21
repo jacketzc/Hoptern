@@ -22,6 +22,10 @@ import (
 type record struct {
 	Task
 	Temp, Digest        string
+	Sealed              bool                `json:",omitempty"`
+	Nonce               string              `json:",omitempty"`
+	Witness             string              `json:",omitempty"`
+	Existing            *destinationVersion `json:",omitempty"`
 	Route               string
 	Replace, Committing bool
 	Owner               objectID
@@ -125,13 +129,9 @@ func (m *Manager) Snapshot() []Task {
 	return out
 }
 
-func (m *Manager) Clear() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closing {
-		return
-	}
-	// Keep an entire subtree until its last canceled worker returns.
+// A directory may be canceled while a child is crossing the commit
+// barrier. Both clearing and persistence must retain that child's ancestry.
+func (m *Manager) retainedTrees() map[string]bool {
 	retained := make(map[string]bool)
 	for i := len(m.jobs) - 1; i >= 0; i-- {
 		j := m.jobs[i]
@@ -142,6 +142,16 @@ func (m *Manager) Clear() {
 			}
 		}
 	}
+	return retained
+}
+
+func (m *Manager) Clear() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closing {
+		return
+	}
+	retained := m.retainedTrees()
 	keep := m.jobs[:0]
 	for _, j := range m.jobs {
 		if retained[j.ID] || retained[j.Parent] {
@@ -283,7 +293,9 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 				}
 				if j.State == Failed {
 					j.Temp, j.Digest, j.Offset, j.Committing = "", "", 0, false
+					j.Nonce, j.Witness, j.Sealed = "", "", false
 				}
+				j.Existing = nil
 				j.Destination = dest
 				j.Policy = ""
 			}
@@ -566,6 +578,12 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	}
 	if r.Directory {
 		return errors.New("source directory changed")
+	}
+	if r.Sealed {
+		if err := r.checkSource(info); err != nil {
+			return err
+		}
+		return m.finish(ctx, r, src, dst, publish)
 	}
 	return m.copyFile(ctx, r, src, dst, info, publish)
 }

@@ -194,8 +194,32 @@ func TestNoAtomicOverwrite(t *testing.T) {
 	await(t, m, 0, func(j Task) bool { return j.State == Conflict && strings.Contains(j.Reason, "unavailable") })
 	checkFile(t, r.Destination, []byte("old"))
 	must(t, m.Action(j.ID, "rename", "safe", false))
-	await(t, m, 0, state(Completed))
+	j = await(t, m, 0, state(Failed))
+	if !strings.Contains(j.Reason, "no-replace") {
+		t.Fatal(j.Reason)
+	}
+	if _, err := os.Stat(j.Destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unsafe rename fallback")
+	}
 	checkFile(t, r.Destination, []byte("old"))
+
+	// Inject a competing creation after the last absence check. The v3
+	// server implements ordinary rename with a replacing os.Rename.
+	l, err := fixture(t.Context(), r.Target)
+	must(t, err)
+	defer l.Release()
+	fs := filesystem{l.Client}
+	staged := record{Task: Task{Request: r}, Temp: r.Source, Sealed: true}
+	staged.Destination = j.Destination
+	if _, err = fs.stat(staged.Destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	must(t, os.WriteFile(staged.Destination, []byte("competitor"), 0600))
+	if !errors.Is(fs.commit(t.Context(), &staged), errNoReplace) {
+		t.Fatal("publication must fail closed")
+	}
+	checkFile(t, staged.Destination, []byte("competitor"))
+	checkFile(t, staged.Temp, []byte("new"))
 }
 
 func TestNetworkRetryLimit(t *testing.T) {
