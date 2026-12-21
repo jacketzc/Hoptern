@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -247,12 +248,54 @@ func moveFile(ctx context.Context, c *sftp.Client, e fileEntry, to string) error
 		err = ctx.Err()
 	}
 	if err == nil {
-		err = c.Remove(e.path)
+		err = retireMoveSource(ctx, c, e, to)
 	}
 	if err != nil {
 		return fmt.Errorf("link created at %q, check both names: %w", to, err)
 	}
 	return nil
+}
+
+// Never unlink the public source after a long comparison. Claim the
+// entry in a new private directory, then compare that exact object again.
+// If it changed, restore only via no-replace Link and keep the claim.
+func retireMoveSource(ctx context.Context, c *sftp.Client, e fileEntry, to string) error {
+	dir := path.Join(path.Dir(e.path), ".hoptern-move-"+rand.Text())
+	if err := c.Mkdir(dir); err != nil {
+		return err
+	}
+	if err := c.Chmod(dir, 0700); err != nil {
+		return err
+	}
+	info, err := c.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0700 {
+		return unix.ESTALE
+	}
+	claimed := path.Join(dir, rand.Text())
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = c.Rename(e.path, claimed); err != nil {
+		return fmt.Errorf("check %q: %w", claimed, err)
+	}
+	previous := e.path
+	e.path = claimed
+	if err = checkFileEntry(c, e); err == nil {
+		err = verifyMove(ctx, c, e, to)
+	}
+	if err != nil {
+		if st, statErr := c.Lstat(claimed); statErr == nil && st.Mode().IsRegular() {
+			_ = c.Link(claimed, previous)
+		}
+		return fmt.Errorf("source retained at %q: %w", claimed, err)
+	}
+	if err = c.Remove(claimed); err != nil {
+		return fmt.Errorf("check %q: %w", claimed, err)
+	}
+	return c.RemoveDirectory(dir)
 }
 
 func removeSFTPEntry(ctx context.Context, c *sftp.Client, e fileEntry) error {

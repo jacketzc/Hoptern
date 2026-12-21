@@ -378,3 +378,50 @@ func TestFilesCopyStageReplacement(t *testing.T) {
 		})
 	}
 }
+
+// Replace the name after the first chunk was compared on two open handles.
+type moveRaceContext struct {
+	context.Context
+	calls int
+	swap  func()
+}
+
+func (c *moveRaceContext) Err() error {
+	c.calls++
+	if c.calls == 2 {
+		c.swap()
+	}
+	return c.Context.Err()
+}
+func TestFilesMoveSwapDuringRead(t *testing.T) {
+	dir := t.TempDir()
+	client := browserSFTP(t, dir)
+	src, dst := path.Join(dir, "src"), path.Join(dir, "dst")
+	original := make([]byte, 65536)
+	if err := os.WriteFile(src, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := client.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := &moveRaceContext{Context: t.Context(), swap: func() {
+		if err := os.Rename(src, src+".old"); err != nil {
+			t.Fatal(err)
+		}
+		original[0] = 1
+		if err := os.WriteFile(src, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(src, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := moveFile(ctx, client, fileEntry{info, src}, dst); !errors.Is(err, unix.ESTALE) {
+		t.Fatalf("expected stale source, got %v", err)
+	}
+	got, err := os.ReadFile(src)
+	if err != nil || len(got) != len(original) || got[0] != 1 {
+		t.Fatal("replacement removed")
+	}
+}
