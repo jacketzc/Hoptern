@@ -289,6 +289,14 @@ func (fs filesystem) guardOverwrite(ctx context.Context, r *record) (err error) 
 		}
 		return errors.Join(errConflict, errors.New("destination changed before replacement, review again"))
 	}
+	// Rehash the payload after pinning, then verify the latest pinned
+	// version immediately before probing. Keep the pin through publication.
+	if err = fs.checkSealedName(r); err != nil {
+		return err
+	}
+	if err = fs.seal(ctx, r); err != nil {
+		return err
+	}
 	old, err := fs.stat(guard)
 	if err != nil {
 		return err
@@ -298,17 +306,13 @@ func (fs filesystem) guardOverwrite(ctx context.Context, r *record) (err error) 
 	}
 	v, err := fs.version(ctx, guard, old)
 	if err != nil {
+		if ctx.Err() == nil && !networkError(err) {
+			return renew()
+		}
 		return err
 	}
 	if *v != *r.Existing {
 		return renew()
-	}
-	// The payload could have changed while reading the old target.
-	if err = fs.checkSealedName(r); err != nil {
-		return err
-	}
-	if err = fs.seal(ctx, r); err != nil {
-		return err
 	}
 	st, ok := old.Sys().(*sftp.FileStat)
 	if !ok {

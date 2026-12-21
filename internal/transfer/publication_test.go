@@ -349,6 +349,16 @@ func TestPublishRechecksNames(t *testing.T) {
 		t.Fatal("stale guard")
 	}
 	r.Replace = true
+	edit := &swapDuringGuard{Context: t.Context(), guard: r.guardName(), swap: func() {
+		old[2]++
+		must(t, os.WriteFile(r.Destination, old, 0600))
+		must(t, os.Chtimes(r.Destination, r.ExistingModified, r.ExistingModified))
+	}}
+	if err := dst.commit(edit, &r); !errors.Is(err, errConflict) || edit.swap != nil || r.Replace {
+		t.Fatal("missed same timestamp edit during rehash", err)
+	}
+	checkFile(t, r.Destination, old)
+	r.Replace, r.Committing = true, true
 	mutate := &swapDuringGuard{Context: t.Context(), guard: r.guardName(), swap: func() {
 		must(t, os.WriteFile(r.Temp, []byte("changed"), 0600))
 	}}
@@ -357,7 +367,15 @@ func TestPublishRechecksNames(t *testing.T) {
 	}
 	checkFile(t, req.Destination, old)
 	checkFile(t, r.guardName(), old)
-	must(t, dst.recoverGuard(t.Context(), &r))
+	if done, err := dst.recoverCommit(t.Context(), &r); err == nil || done || r.Committing {
+		t.Fatal("damaged stage still locked", err)
+	}
+	r.State = Failed
+	failed := &Manager{jobs: []*job{{record: r}}}
+	must(t, failed.Action(r.ID, "cancel", "", false))
+	if failed.jobs[0].State != Canceled {
+		t.Fatal("cannot cancel reconciled failure")
+	}
 	must(t, os.WriteFile(r.Temp, []byte("payload"), 0600))
 	// Replace the sealed name with a link to the real witness. Following
 	// it would pass handle checks but publish the link instead of its data.
