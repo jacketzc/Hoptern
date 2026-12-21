@@ -37,6 +37,7 @@ type Settings struct {
 }
 
 type Data struct {
+	Mappings []Mapping `json:",omitempty"`
 	Groups   []Group
 	Recent   []string
 	Retired  []Retired
@@ -124,6 +125,7 @@ func (d Data) With(p Profile, remove bool) Data {
 	}
 	d.Profiles = list
 	if _, ok := d.Find(p.ID); !ok {
+		d.Mappings = slices.DeleteFunc(slices.Clone(d.Mappings), func(r Mapping) bool { return r.ProfileID == p.ID })
 		d.Recent = slices.DeleteFunc(slices.Clone(d.Recent), func(id string) bool { return id == p.ID })
 	} else {
 		d = d.AddGroup(p.Group)
@@ -179,6 +181,14 @@ func Load(dir string) (Data, *os.File, error) {
 					break
 				}
 				seen[p.ID] = true
+			}
+			rules := map[string]bool{}
+			for _, r := range saved.Mappings {
+				if !seen[r.ProfileID] || rules[r.ID] || !r.Valid() {
+					e = Invalid
+					break
+				}
+				rules[r.ID] = true
 			}
 			if e == nil {
 				if err := saved.migrate(); err != nil {

@@ -40,6 +40,7 @@ func (a *app) editor(p profile.Profile) {
 	alg.inherited = a.data.Settings.Algorithms
 	term := terminalForm(p.Terminal)
 	page := ui.NewSignal(0)
+
 	d := &dialog{form: true, restore: a.current.Peek(), cancel: func() { secret.Set("") }}
 	d.build = func() {
 		ui.Effect(func() {
@@ -76,7 +77,7 @@ func (a *app) editor(p profile.Profile) {
 			}
 			mounted = true
 		})
-		submit := func(save, connect, test bool) {
+		submit := func(save, connect, test, manage bool) {
 			if a.writing {
 				return
 			}
@@ -138,7 +139,9 @@ func (a *app) editor(p profile.Profile) {
 				if save {
 					a.selected.Set(saved.ID)
 				}
-				if connect {
+				if manage {
+					a.openMappings(saved.ID)
+				} else if connect {
 					a.connect(saved, input, nil)
 				}
 			}
@@ -161,7 +164,7 @@ func (a *app) editor(p profile.Profile) {
 		if p.ID != "" {
 			title = a.tr("编辑 SSH 连接", "Edit SSH connection") + " · " + p.Name
 		}
-		tabs := a.formHeader(title, "server", page, a.tr("基本", "Basic"), a.tr("高级", "Advanced"), a.tr("算法", "Algorithms"), a.tr("终端", "Terminal"))
+		tabs := a.formHeader(title, "server", page, a.tr("基本", "Basic"), a.tr("高级", "Advanced"), a.tr("算法", "Algorithms"), a.tr("终端", "Terminal"), a.mappingTitle())
 		opening := true
 		formPages(page, func(n int) {
 			initial := opening
@@ -171,6 +174,13 @@ func (a *app) editor(p profile.Profile) {
 				a.timers(timeout, keepalive, false)
 			case 2:
 				a.algorithmEditor(alg, false)
+			case 4:
+				for _, r := range a.mappingRules() {
+					if r.ProfileID == p.ID {
+						ui.Text(r.Name + " · " + a.mappingKind(r.Kind) + " · " + r.Listen() + " → " + a.mappingTarget(r))
+					}
+				}
+				formButton(a.tr("保存连接并管理映射", "Save profile & manage mappings"), func() { submit(true, false, false, true) })
 			case 3:
 				a.terminalEditor(term, nil)
 			default:
@@ -248,7 +258,7 @@ func (a *app) editor(p profile.Profile) {
 						if key.Peek() {
 							label, saveLabel, placeholder = a.tr("私钥口令", "Passphrase"), a.tr("保存时记住口令", "Remember passphrase on save"), a.tr("可选", "Optional")
 						}
-						input := formField(label, secret).Placeholder(placeholder).Password(true).OnSubmit(func() { submit(p.ID != "", true, false) })
+						input := formField(label, secret).Placeholder(placeholder).Password(true).OnSubmit(func() { submit(p.ID != "", true, false, false) })
 						if (initial || !tabs.FocusWithin()) && host.Peek() != "" && user.Peek() != "" {
 							input.Focus()
 						}
@@ -274,14 +284,14 @@ func (a *app) editor(p profile.Profile) {
 			}
 		})
 		formFooter(func() {
-			formButton(a.tr("测试连接", "Test"), func() { submit(false, false, true) })
+			formButton(a.tr("测试连接", "Test"), func() { submit(false, false, true, false) })
 			formMessage(problem)
 			a.cancelButton()
 			if p.ID == "" {
-				formButton(a.tr("仅连接", "Connect once"), func() { submit(false, true, false) })
+				formButton(a.tr("仅连接", "Connect once"), func() { submit(false, true, false, false) })
 			}
-			formButton(a.tr("保存", "Save"), func() { submit(true, false, false) })
-			primaryAction(a.tr("保存并连接", "Save & connect")).OnClick(func() { submit(true, true, false) })
+			formButton(a.tr("保存", "Save"), func() { submit(true, false, false, false) })
+			primaryAction(a.tr("保存并连接", "Save & connect")).OnClick(func() { submit(true, true, false, false) })
 		})
 	}
 	a.show(d)

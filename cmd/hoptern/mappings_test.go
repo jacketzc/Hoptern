@@ -1,0 +1,408 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/remote"
+	"golang.org/x/crypto/ssh"
+)
+
+const loopIP = "127.0.0.1"
+
+type mappingPeer struct {
+	target   int
+	socket   atomic.Pointer[net.Conn]
+	canceled atomic.Int32
+}
+type tcpRequest struct {
+	Host string
+	Port uint32
+}
+type tcpChannel struct {
+	Host   string
+	Port   uint32
+	Origin string
+	From   uint32
+}
+
+func relayMapping(ch ssh.Channel, req <-chan *ssh.Request, c net.Conn) {
+	defer ch.Close()
+	defer c.Close()
+	go ssh.DiscardRequests(req)
+	go func() { io.Copy(ch, c); ch.Close() }()
+	io.Copy(c, ch)
+}
+
+func (p *mappingPeer) direct(c ssh.NewChannel) {
+	var msg tcpChannel
+	if ssh.Unmarshal(c.ExtraData(), &msg) != nil || int(msg.Port) != p.target || msg.Host != loopIP && msg.Host != "fixture.invalid" {
+		c.Reject(ssh.Prohibited, "test target only")
+		return
+	}
+	conn, err := net.Dial("tcp", net.JoinHostPort(loopIP, strconv.Itoa(p.target)))
+	if err != nil {
+		c.Reject(ssh.ConnectionFailed, "unavailable")
+		return
+	}
+	ch, r, err := c.Accept()
+	if err != nil {
+		conn.Close()
+		return
+	}
+	relayMapping(ch, r, conn)
+}
+func (p *mappingPeer) requests(server *ssh.ServerConn, requests <-chan *ssh.Request) {
+	var listener net.Listener
+	defer func() {
+		if listener != nil {
+			listener.Close()
+		}
+	}()
+	for req := range requests {
+		var msg tcpRequest
+		if ssh.Unmarshal(req.Payload, &msg) != nil || msg.Host != loopIP || msg.Port < 1024 || msg.Port > 65535 {
+			req.Reply(false, nil)
+			continue
+		}
+		addr := net.JoinHostPort(loopIP, strconv.Itoa(int(msg.Port)))
+		switch {
+		case req.Type == "tcpip-forward" && listener == nil:
+			l, err := net.Listen("tcp4", addr)
+			if err != nil {
+				req.Reply(false, nil)
+				continue
+			}
+			listener = l
+			req.Reply(true, nil)
+			go func() {
+				for {
+					c, err := l.Accept()
+					if err != nil {
+						return
+					}
+					payload := tcpChannel{loopIP, msg.Port, loopIP, uint32(c.RemoteAddr().(*net.TCPAddr).Port)}
+					ch, r, err := server.OpenChannel("forwarded-tcpip", ssh.Marshal(payload))
+					if err != nil {
+						c.Close()
+						return
+					}
+					go relayMapping(ch, r, c)
+				}
+			}()
+		case req.Type == "cancel-tcpip-forward" && listener != nil && listener.Addr().String() == addr:
+			listener.Close()
+			listener = nil
+			p.canceled.Add(1)
+			req.Reply(true, nil)
+		default:
+			req.Reply(false, nil)
+		}
+	}
+}
+
+func loopListener(t *testing.T) net.Listener {
+	t.Helper()
+	l, e := net.Listen("tcp4", loopIP+":0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { l.Close() })
+	return l
+}
+func freePort(t *testing.T) int {
+	l := loopListener(t)
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+func mappingWait(t *testing.T, w *ui.Tester, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		w.Frame()
+		if ok() {
+			return
+		}
+	}
+	t.Fatal("mapping transition timed out")
+}
+func roundTripMapping(t *testing.T, c net.Conn) {
+	t.Helper()
+	c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, e := c.Write([]byte("ping")); e != nil {
+		t.Fatal(e)
+	}
+	var b [4]byte
+	if _, e := io.ReadFull(c, b[:]); e != nil || string(b[:]) != "ping" {
+		t.Fatal("echo", e)
+	}
+}
+func assertReleased(t *testing.T, c net.Conn, addr string) {
+	t.Helper()
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		t.Fatal("stream not closed", err)
+	}
+	l, e := net.Listen("tcp4", addr)
+	if e != nil {
+		t.Fatal(e)
+	}
+	l.Close()
+}
+func TestMappingLifecycle(t *testing.T) {
+	for _, kind := range []string{profile.Local, profile.Remote, profile.SOCKS} {
+		t.Run(kind, func(t *testing.T) {
+			a, w := fixtureWindow(t)
+			p := loopbackFiles(t, a.dir)
+			t.Cleanup(a.ssh.Close)
+			service := loopListener(t)
+			go func() {
+				for {
+					c, e := service.Accept()
+					if e != nil {
+						return
+					}
+					go func() { defer c.Close(); io.Copy(c, c) }()
+				}
+			}()
+			peer := &mappingPeer{target: service.Addr().(*net.TCPAddr).Port}
+			p.forwarding.Store(peer)
+			a.data = a.data.With(p.Profile, false)
+			r := profile.Mapping{ID: "r", ProfileID: p.ID, Name: "Test", Kind: kind, ListenIP: loopIP, Port: freePort(t), Host: loopIP, TargetPort: peer.target}
+			if kind == profile.SOCKS {
+				r.Host = ""
+				r.TargetPort = 0
+			}
+			a.openMappings(p.ID)
+			a.storeMapping(r, false)
+			a.startMapping(r)
+			run := a.runs[r.ID]
+			mappingWait(t, w, func() bool { return run.live.Listening.Load() })
+			dial := func() net.Conn {
+				c, err := net.DialTimeout("tcp", r.Listen(), time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { c.Close() })
+				if kind == profile.SOCKS {
+					c.SetDeadline(time.Now().Add(time.Second))
+					b := append([]byte{5, 1, 0, 5, 1, 0, 3, 15}, "fixture.invalid"...)
+					c.Write(append(b, byte(peer.target>>8), byte(peer.target)))
+					reply := make([]byte, 12)
+					if _, err := io.ReadFull(c, reply); err != nil || !bytes.Equal(reply[:4], []byte{5, 0, 5, 0}) {
+						t.Fatal("SOCKS handshake", err)
+					}
+				}
+				roundTripMapping(t, c)
+				return c
+			}
+			c := dial()
+			a.storeMapping(r, true)
+			a.closeTab(a.current.Peek())
+			w.Frame()
+			roundTripMapping(t, c)
+			mappingWait(t, w, func() bool {
+				return run.live.Up.Load() == 8 && run.live.Down.Load() == 8 && run.live.Active.Load() == 1
+			})
+			if a.runs[r.ID] != run || len(a.data.Mappings) != 1 || len(a.temporaryRules) > 0 {
+				t.Fatal("save changed instance")
+			}
+			a.stopMapping(r.ID)
+			mappingWait(t, w, func() bool { return !run.running() })
+			assertReleased(t, c, r.Listen())
+			a.startMapping(r)
+			run = a.runs[r.ID]
+			mappingWait(t, w, func() bool { return run.live.Listening.Load() })
+			c = dial()
+			a.disconnect(p.ID)
+			w.Frame()
+			if err := w.Click("Disconnect"); err != nil {
+				t.Fatal(err)
+			}
+			mappingWait(t, w, func() bool { return !run.running() })
+			assertReleased(t, c, r.Listen())
+			if kind == profile.Remote && peer.canceled.Load() != 2 {
+				t.Fatal("remote listener not canceled")
+			}
+			if len(a.data.Mappings) != 1 {
+				t.Fatal("disconnect lost mapping")
+			}
+		})
+	}
+}
+
+func TestMappingTriggers(t *testing.T) {
+	if os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("needs verified terminal library")
+	}
+	t.Setenv("HOME", t.TempDir())
+	a, w := fixtureWindow(t)
+	p := loopbackFiles(t, a.dir)
+	t.Cleanup(a.ssh.Close)
+	peer := &mappingPeer{}
+	p.forwarding.Store(peer)
+	a.data = a.data.With(p.Profile, false)
+	if e := a.initFiles(); e != nil {
+		t.Fatal(e)
+	}
+	r := profile.Mapping{ID: "auto", ProfileID: p.ID, Name: "Test", Kind: profile.Local, ListenIP: loopIP, Port: freePort(t), Host: loopIP, TargetPort: 1, OnConnect: true}
+	a.storeMapping(r, true)
+	a.autoMappings("")
+	a.openFiles(p.Profile)
+	page := a.current.Peek()
+	mappingWait(t, w, func() bool { return page.files.online })
+	a.queue.Reconnect(page.actual)
+	a.testProfile(p.Profile, "", func(m message) {
+		if m.kind != passed {
+			t.Error("probe failed")
+		}
+	})
+	mappingWait(t, w, func() bool { return a.testing == nil })
+	if len(a.runs) != 0 {
+		t.Fatal("non-interactive auto-start")
+	}
+	a.open(p.Profile, nil)
+	term := a.current.Peek()
+	mappingWait(t, w, func() bool { return a.runs[r.ID].running() && a.runs[r.ID].live.Listening.Load() })
+	run := a.runs[r.ID]
+	if term.generation != run.live.Generation {
+		t.Fatal("not sharing interactive SSH")
+	}
+	a.closeTab(term)
+	a.closeTab(page)
+	w.Frame()
+	c, e := net.Dial("tcp", r.Listen())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	mappingWait(t, w, run.live.TargetFailed.Load)
+	if !run.live.Listening.Load() {
+		t.Fatal("target failure stopped listener")
+	}
+	(*peer.socket.Load()).Close()
+	mappingWait(t, w, func() bool { return !run.running() })
+	busy := loopListener(t)
+	r.Port = busy.Addr().(*net.TCPAddr).Port
+	r.OnLaunch = true
+	a.storeMapping(r, true)
+	a.autoMappings("")
+	mappingWait(t, w, func() bool { return !a.runs[r.ID].running() })
+	if !errors.Is(a.runs[r.ID].err, syscall.EADDRINUSE) {
+		t.Fatal("expected port conflict", a.runs[r.ID].err)
+	}
+}
+
+func TestMappingEditorRestart(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := loopbackFiles(t, a.dir)
+	a.data = a.data.With(p.Profile, false)
+	a.openMappings(p.ID)
+	w.Frame()
+	if e := w.Click("New mapping"); e != nil {
+		t.Fatal(e)
+	}
+	w.Frame()
+	w.Type("Example")
+	for _, label := range []string{"Listen port", "Target port"} {
+		if e := w.Focus(label); e != nil {
+			t.Fatal(e)
+		}
+		w.Type("12345")
+	}
+	w.Frame()
+	if e := w.Click("Save only"); e != nil {
+		t.Fatal(e)
+	}
+	w.Frame()
+	if len(a.data.Mappings) != 1 || len(a.runs) != 0 {
+		t.Fatal("save only", w.Texts())
+	}
+	r := a.data.Mappings[0]
+	if r.Name != "Example" || r.ListenIP != loopIP || r.OnLaunch || r.OnConnect {
+		t.Fatal("mapping defaults")
+	}
+	a.shutdown()
+	<-a.shutdownDone
+	// Use a fresh locked config directory with the writer's actual output.
+	dir := t.TempDir()
+	b, err := os.ReadFile(a.dir + "/profiles.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/profiles.json", b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, lock, err := profile.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	next := &app{dir: dir, data: data, ssh: remote.New(dir), saves: make(chan writeRequest, 1)}
+	screen := ui.NewTester(next.mount, 1100, 720)
+	defer screen.Close()
+	defer func() { next.shutdown(); <-next.shutdownDone }()
+	screen.Frame()
+	if len(next.runs) != 0 || len(data.Mappings) != 1 || data.Mappings[0] != r {
+		t.Fatal("restart")
+	}
+	next.editor(data.Profiles[0])
+	screen.Frame()
+	if err := screen.Click("Port mappings"); err != nil {
+		t.Fatal(err)
+	}
+	screen.Frame()
+	if !screen.HasText("Example · Local · 127.0.0.1:12345 → 127.0.0.1:12345") {
+		t.Fatal("missing shared rule", screen.Texts())
+	}
+	if len(data.Drop(data.Profiles[0]).Mappings) != 0 {
+		t.Fatal("orphan mapping")
+	}
+}
+
+func TestMappingIsolationAndQuit(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := loopbackFiles(t, a.dir)
+	t.Cleanup(a.ssh.Close)
+	peer := &mappingPeer{}
+	p.forwarding.Store(peer)
+	a.data = a.data.With(p.Profile, false)
+	first := profile.Mapping{ID: "first", ProfileID: p.ID, Name: "A", Kind: profile.SOCKS, ListenIP: loopIP, Port: freePort(t)}
+	a.storeMapping(first, true)
+	a.startMapping(first)
+	mappingWait(t, w, a.runs[first.ID].live.Listening.Load)
+	c, err := net.Dial("tcp", first.Listen())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	second := profile.Mapping{ID: "second", ProfileID: p.ID, Name: "B", Kind: profile.Remote, ListenIP: loopIP, Port: freePort(t), Host: loopIP, TargetPort: 1}
+	a.storeMapping(second, true)
+	a.startMapping(second)
+	mappingWait(t, w, a.runs[second.ID].live.Listening.Load)
+	a.stopMapping(first.ID)
+	mappingWait(t, w, func() bool { return !a.runs[first.ID].running() })
+	assertReleased(t, c, first.Listen())
+	if !a.runs[second.ID].live.Listening.Load() || !a.ssh.Connected(destination(a.data, p.Profile)) {
+		t.Fatal("sibling affected")
+	}
+	a.shutdown()
+	<-a.shutdownDone
+	if a.shutdownErr != nil || peer.canceled.Load() != 1 {
+		t.Fatal("quit", a.shutdownErr, peer.canceled.Load())
+	}
+	l, err := net.Listen("tcp4", second.Listen())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+}

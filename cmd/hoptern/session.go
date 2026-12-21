@@ -24,19 +24,20 @@ type terminalStream interface {
 }
 type localConfig struct{ path, dir string }
 type tab struct {
-	files      *filePage
-	queueView  *queueView
-	exactFind  bool
-	find       *ui.Signal[bool]
-	matches    *ui.Signal[string]
-	custom     string
-	view       ui.Element
-	local      *localConfig
-	label      string
-	generation remote.Generation
-	actual     remote.Target
-	details    string
-	temporary  bool
+	mappingFilter *ui.Signal[string]
+	files         *filePage
+	queueView     *queueView
+	exactFind     bool
+	find          *ui.Signal[bool]
+	matches       *ui.Signal[string]
+	custom        string
+	view          ui.Element
+	local         *localConfig
+	label         string
+	generation    remote.Generation
+	actual        remote.Target
+	details       string
+	temporary     bool
 
 	p               profile.Profile
 	term            *terminal.Terminal
@@ -50,7 +51,7 @@ type tab struct {
 func nextOrdinal(tabs []*tab, id string) int {
 	n := 1
 	for _, t := range tabs {
-		if t.queueView == nil && t.p.ID == id {
+		if t.mappingFilter == nil && t.queueView == nil && t.p.ID == id {
 			n = max(n, t.ordinal+1)
 		}
 	}
@@ -99,7 +100,7 @@ func route(t remote.Target) string {
 }
 
 func (t *tab) description() string {
-	if t.globalQueue() {
+	if t.mappingFilter != nil || t.globalQueue() {
 		return t.title()
 	}
 	if t.files != nil {
@@ -112,7 +113,7 @@ func (t *tab) description() string {
 }
 
 func (a *app) reopen(t *tab, replace bool) {
-	if t.queueView != nil {
+	if t.mappingFilter != nil || t.queueView != nil {
 		if replace && t.files != nil {
 			a.reconnectFiles(t)
 		}
@@ -140,6 +141,10 @@ func (a *app) reopen(t *tab, replace bool) {
 }
 
 func (a *app) newTab(p profile.Profile, old *tab) (*tab, context.Context) {
+	return a.newWorkspaceTab(p, old, nil)
+}
+
+func (a *app) newWorkspaceTab(p profile.Profile, old *tab, filter *ui.Signal[string]) (*tab, context.Context) {
 	if a.closing {
 		return nil, nil
 	}
@@ -170,6 +175,12 @@ func (a *app) newTab(p profile.Profile, old *tab) (*tab, context.Context) {
 		t.label = old.label
 		t.custom = old.custom
 		a.dispose(old)
+	}
+	if filter != nil {
+		t.mappingFilter = filter
+		t.label = a.mappingTitle()
+		t.state.Set(t.label)
+		t.ordinal = 1
 	}
 	a.current.Set(t)
 	bump(a.revision)
@@ -264,9 +275,12 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 			a.attach(ctx, t, shell)
 			if t.term != nil {
 				if _, ok := a.saved(t.p.ID); ok {
-					if a.queue != nil && a.currentRoute(t.actual) {
-						a.filePool.Allow(t.p.ID)
-						a.queue.Reconnect(t.actual)
+					if a.currentRoute(t.actual) {
+						a.autoMappings(t.p.ID)
+						if a.queue != nil {
+							a.filePool.Allow(t.p.ID)
+							a.queue.Reconnect(t.actual)
+						}
 					}
 					a.data = a.data.RecentSuccess(t.p.ID)
 					a.save()
@@ -407,7 +421,7 @@ func (a *app) closeTab(t *tab) {
 func (a *app) affected(id string, source *tab) []*tab {
 	var out []*tab
 	for _, t := range a.tabs {
-		if t.queueView == nil && t.local == nil && t.p.ID == id && !t.failed.Peek() && (source == nil || source.generation == t.generation) {
+		if t.mappingFilter == nil && t.queueView == nil && t.local == nil && t.p.ID == id && !t.failed.Peek() && (source == nil || source.generation == t.generation) {
 			out = append(out, t)
 		}
 	}
@@ -432,7 +446,8 @@ func (a *app) confirmDisconnect(id string, source *tab) {
 			}
 		}
 	}
-	if len(set) == 0 && (source != nil || n+pages == 0) {
+	maps := a.matchingMappings(id, source)
+	if len(maps) == 0 && len(set) == 0 && (source != nil || n+pages == 0) {
 		return
 	}
 	counts := map[remote.Generation]int{}
@@ -446,22 +461,30 @@ func (a *app) confirmDisconnect(id string, source *tab) {
 			delete(counts, t.generation)
 		}
 	}
+	if len(maps) > 0 {
+		msg += fmt.Sprintf(a.tr("\n将停止 %d 条端口映射。", "\n%d port mappings will stop."), len(maps))
+	}
 	if n+pages > 0 {
 		msg += fmt.Sprintf(a.tr("\n文件页 %d · 未完成传输 %d（将暂停）", "\nFile tabs %d · unfinished transfers %d (will pause)"), pages, n)
 	}
 	a.ask(msg, a.tr("断开", "Disconnect"), func() {
-		if !slices.Equal(set, a.affected(id, source)) {
+		if len(maps) != len(a.matchingMappings(id, source)) || !slices.Equal(set, a.affected(id, source)) {
 			a.confirmDisconnect(id, source)
 			return
 		}
 		if source == nil {
 			a.stopFiles(id)
+			a.jobs.Go(a.ssh.RetireProfile(id))
+		} else {
+			a.jobs.Go(a.ssh.Retire(source.actual, source.generation))
+		}
+		for _, run := range a.matchingMappings(id, source) {
+			a.stopMapping(run.rule.ID)
 		}
 		for _, t := range set {
 			t.cancel()
 			t.failed.Set(true)
 			t.state.Set(a.tr("已断开", "Disconnected"))
-			a.jobs.Go(a.ssh.Retire(t.actual, t.generation))
 		}
 		bump(a.treeRev)
 	}, nil)

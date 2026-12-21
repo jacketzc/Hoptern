@@ -19,6 +19,9 @@ import (
 )
 
 type app struct {
+	runs                             map[string]*mappingRun
+	temporaryRules                   []profile.Mapping
+	mappingRev                       *ui.Signal[int]
 	fileRoutes                       map[string]remote.Target
 	filePool                         *remote.FilePool
 	queue                            *transfer.Manager
@@ -118,11 +121,20 @@ func run() error {
 				return
 			}
 			n := a.pendingTasks("")
-			if len(a.tabs) == 0 && n == 0 {
+			active := 0
+			for _, run := range a.runs {
+				if run.running() {
+					active++
+				}
+			}
+			if len(a.tabs) == 0 && n == 0 && active == 0 {
 				a.quit()
 				return
 			}
 			msg := a.tr("断开所有会话并退出？", "Disconnect all sessions and quit?")
+			if active > 0 {
+				msg += fmt.Sprintf(a.tr("\n将停止 %d 条端口映射。", "\n%d port mappings will stop."), active)
+			}
 			if n > 0 {
 				msg += fmt.Sprintf(a.tr("\n%d 个未完成的传输将保留，重启后需手动恢复。", "\n%d unfinished transfers will need manual resume after restart."), n)
 			}
@@ -144,6 +156,9 @@ func (a *app) shutdown() {
 		return
 	}
 	a.closing = true
+	for id := range a.runs {
+		a.stopMapping(id)
+	}
 	if a.testing != nil {
 		a.testing()
 	}

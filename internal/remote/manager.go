@@ -28,12 +28,13 @@ type Manager struct {
 // A transport is one generation of a profile and its connection settings.
 // Manager.mu protects the map, client and counts, never SSH I/O.
 type transport struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	dialing chan struct{}
-	client  *link
-	refs    int // includes pending opens
-	pending int // setup workers, including any still blocked after cancellation
+	listeners sync.WaitGroup
+	ctx       context.Context
+	cancel    context.CancelFunc
+	dialing   chan struct{}
+	client    *link
+	refs      int // includes pending opens
+	pending   int // setup workers, including any still blocked after cancellation
 }
 
 func New(dir string) *Manager {
@@ -53,7 +54,13 @@ func (m *Manager) Connected(t Target) bool {
 }
 
 func (m *Manager) Disconnect(id string) {
-	m.disconnect(func(t Target) bool { return t.ID == id })()
+	m.RetireProfile(id)()
+}
+
+// RetireProfile revokes every generation and probe synchronously. The caller
+// runs the returned network cleanup away from the UI thread.
+func (m *Manager) RetireProfile(id string) func() {
+	return m.disconnect(func(t Target) bool { return t.ID == id })
 }
 
 func (m *Manager) Close() {
@@ -70,21 +77,23 @@ func (m *Manager) disconnect(match func(Target) bool) func() {
 			cancel()
 		}
 	}
-	var clients []*link
+	var clients []*transport
 	for t, p := range m.transports {
 		if match == nil || match(t) {
 			delete(m.transports, t)
 			p.cancel()
 			if p.client != nil {
-				clients = append(clients, p.client)
+				clients = append(clients, p)
 			}
 		}
 	}
 	m.mu.Unlock()
 	return func() {
-		for _, c := range clients {
-			c.Close()
+		var wg sync.WaitGroup
+		for _, p := range clients {
+			wg.Go(p.closeAfterListeners)
 		}
+		wg.Wait()
 	}
 }
 
@@ -168,8 +177,8 @@ func (m *Manager) Retire(t Target, g Generation) func() {
 	if p := m.transports[t]; p != nil && p == g.p {
 		delete(m.transports, t)
 		p.cancel()
-		if c := p.client; c != nil {
-			return func() { c.Close() }
+		if p.client != nil {
+			return p.closeAfterListeners
 		}
 	}
 	return func() {}
@@ -201,6 +210,12 @@ func (m *Manager) Reserve(ctx context.Context, t Target, cols, rows int) (Reserv
 }
 
 func (m *Manager) reserve(ctx context.Context, t Target) (Reservation, error) {
+	return m.hold(ctx, t, true)
+}
+
+// Only shell and SFTP setup use pending session slots. A batch of
+// listeners holds references without consuming shell setup capacity.
+func (m *Manager) hold(ctx context.Context, t Target, session bool) (Reservation, error) {
 	if err := Validate(t); err != nil {
 		return Reservation{}, err
 	}
@@ -218,11 +233,13 @@ func (m *Manager) reserve(ctx context.Context, t Target) (Reservation, error) {
 		p = &transport{ctx: lifetime, cancel: cancel, dialing: make(chan struct{}, 1)}
 		m.transports[t] = p
 	}
-	if p.pending >= maxPendingSetups {
+	if session && p.pending >= maxPendingSetups {
 		m.mu.Unlock()
 		return Reservation{}, errSetupBusy
 	}
-	p.pending++
+	if session {
+		p.pending++
+	}
 	p.refs++
 	m.mu.Unlock()
 

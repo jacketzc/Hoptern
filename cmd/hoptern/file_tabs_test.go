@@ -24,6 +24,7 @@ import (
 )
 
 type filePeer struct {
+	forwarding atomic.Pointer[mappingPeer]
 	profile.Profile
 	root             string
 	openSSH          atomic.Bool
@@ -77,8 +78,18 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 					return
 				}
 				defer server.Close()
-				go ssh.DiscardRequests(requests)
+				forwarding := p.forwarding.Load()
+				if forwarding != nil {
+					forwarding.socket.Store(&conn)
+					wg.Go(func() { forwarding.requests(server, requests) })
+				} else {
+					go ssh.DiscardRequests(requests)
+				}
 				for c := range channels {
+					if forwarding != nil && c.ChannelType() == "direct-tcpip" {
+						wg.Go(func() { forwarding.direct(c) })
+						continue
+					}
 					ch, reqs, err := c.Accept()
 					if err != nil {
 						return

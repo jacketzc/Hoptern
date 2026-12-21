@@ -263,6 +263,7 @@ func (a *app) deleteProfiles(ids map[string]bool, group string) {
 	}
 	hasTasks := false
 	msg := fmt.Sprintf(a.tr("删除 %s 及 %d 个档案？%d 个活动会话保持打开。已保存凭据将清除。", "Delete %s and %d profiles? %d active sessions stay open. Saved secrets will be cleared."), group, len(del), active)
+	msg += a.tr("\n所属映射将停止并删除。", "\nAssociated port mappings will stop and be deleted.")
 	for _, p := range a.data.Profiles {
 		if del[p.ID] {
 			msg += "\n" + p.Name
@@ -275,6 +276,7 @@ func (a *app) deleteProfiles(ids map[string]bool, group string) {
 	remove := func() {
 		for _, p := range a.data.Profiles {
 			if del[p.ID] {
+				a.dropMappings(p.ID)
 				a.data = a.data.Drop(p)
 			}
 		}

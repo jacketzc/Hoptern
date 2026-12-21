@@ -24,6 +24,12 @@ The manager reserves a transport generation before the tab starts asynchronous s
 
 Local and remote tabs share a resizable byte stream. Each local tab owns a separate controlling PTY and Linux session. No local process starts during workspace restoration.
 
+## Port mappings
+
+The configuration stores rules by stable profile and rule IDs. The UI owns temporary rules and live instances separately. Saving a running rule keeps its ID and transport reference. Only application startup and successful interactive terminal attachment dispatch automatic starts.
+
+Each mapping reserves the interactive SSH generation before asynchronous authentication. Each accepted TCP stream owns a separate channel. Cancellation closes the listener and both stream ends, including incomplete SOCKS handshakes. Retirement detaches the generation before waiting briefly for remote listener cancellation. A failed transport invalidates its mappings without scheduling retries. File operations continue to use their separate pool.
+
 ## SSH policy and storage
 
 Connection identity is a comparable snapshot of both endpoints including effective algorithm order, authentication choice, agent selection and credential version. The jump client belongs to the target transport. Each hop verifies its own raw host key. A connection probe owns a separate route, authenticates and closes it without opening a channel for a shell.

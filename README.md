@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
 
-Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. The current Linux preview supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation independent terminal tabs and SFTP transfers.
+Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. The current Linux preview supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation, independent terminal tabs, TCP port mappings and SFTP transfers.
 
 ## Run on Linux x86-64
 
@@ -17,7 +17,7 @@ Keep `libghostty-vt.so` beside the executable. The build script verifies the dow
 
 ## First connection
 
-Enter `user@host:port` or `user@[IPv6]:port`, select an authentication method and verify the server fingerprint against a trusted source. Use Ctrl+Shift+T to open another shell for the current connection and Ctrl+Shift+W to close the active tab. Middle-click any tab to close it. A tab disconnects only its own SSH connection and its sibling shells. The tree can disconnect every generation of a saved profile after confirmation.
+Enter `user@host:port` or `user@[IPv6]:port`, select an authentication method and verify the server fingerprint against a trusted source. Use Ctrl+Shift+T to open another shell for the current connection and Ctrl+Shift+W to close the active tab. Middle-click any tab to close it. Disconnecting a terminal connection also stops sibling shells and mappings on that SSH transport. The tree can disconnect every generation of a saved profile after confirmation.
 
 Use File or the tab strip’s + menu for a new connection (Ctrl+Shift+N), quick connect (Ctrl+Shift+Q), or a local Linux terminal (Ctrl+Shift+L). Connect once leaves no saved profile. Save it later from the tab menu. Each local tab runs its own interactive shell in a PTY. Settings accepts absolute paths for the shell and starting directory. Blank fields use the account shell and home directory.
 
@@ -32,6 +32,14 @@ The app stores profiles, preferences and host trust under the user configuration
 - Ctrl+Shift+F searches the active screen and loaded scrollback (10 MiB budget). Enter and Shift+Enter move between matches. Aa uses exact case within rendered rows. Esc returns to the terminal. Drag tabs to reorder. The tab menu includes rename and close actions. Settings includes keyboard shortcuts, Ctrl+K behavior, terminal font, line height, color, selection and right-click preferences.
 
 Opening an M1 configuration preserves IDs and settings. Once saved in version 2, use a separate configuration directory for older binaries.
+
+## Port mappings
+
+Open **Port mappings** from the activity bar or right-click a saved profile for a filtered view. The profile editor lists the same rules. No terminal is required. Local forwarding connects a local listener to a remote target. Remote forwarding connects a remote listener to a local target. The SSH server controls remote binds and may override the requested address. SOCKS5 listens locally and uses SSH for each client-selected destination (TCP CONNECT only, no authentication). Keep the loopback default unless other devices should have access. Non-loopback binds require explicit confirmation.
+
+Choose **Start only**, **Save only** or **Save & start**. Use More → Save to profile to keep a temporary rule without interrupting its streams. Select rows to start or stop together. Click a name for active connections and byte counts for this run. Listening does not guarantee that the target is reachable.
+
+Both automatic starts are off by default. Enable app launch or successful terminal connection per rule. Tests, file browsing and transfer reconnects do not trigger them. Closing tabs leaves mappings running. Stopping one closes its listener and streams. Disconnecting the profile or quitting stops mappings but keeps saved rules. Deleting a profile removes its rules.
 
 ## Files and transfers
 

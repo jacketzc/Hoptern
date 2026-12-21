@@ -67,6 +67,9 @@ func (a *app) mount() {
 		a.save()
 	}
 	a.preferences()
+	a.runs = map[string]*mappingRun{}
+	a.mappingRev = ui.NewSignal(0)
+	a.autoMappings("")
 	if n := a.pendingTasks(""); n > 0 {
 		a.notice.Set(message{text: fmt.Sprintf(a.tr("传输页有 %d 项待处理", "%d pending in Transfers"), n)})
 	}
@@ -84,6 +87,7 @@ func (a *app) mount() {
 				ui.Column().Style(s.Width(44), s.Height(s.Fill), s.Background(bar), s.PaddingY(8), s.Gap(12), s.Align(s.Center)).Children(func() {
 					icon("hoptern", 28).Tooltip("Hoptern")
 					tool("server", a.tr("连接", "Connections"), 20, func() { a.sidebar.Set(!a.sidebar.Peek()) })
+					tool("network", a.mappingTitle(), 20, func() { a.openMappings("") })
 					tool("arrow-up-down", a.tr("传输", "Transfers"), 20, a.openTransfers)
 					ui.Box().Style(s.Grow(1))
 					tool("settings", a.tr("设置", "Settings"), 20, a.settings)
@@ -157,6 +161,7 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 	}).ContextMenu(func(m *ui.Menu) {
 		m.Item(a.tr("新终端", "New terminal")).OnClick(open)
 		m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() { a.openFiles(p) })
+		m.Item(a.mappingTitle()).OnClick(func() { a.openMappings(p.ID) })
 		a.extraNode(m, p)
 		m.Item(a.tr("编辑", "Edit")).OnClick(func() { a.editor(p) })
 		m.Separator()
@@ -284,6 +289,8 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 				symbol := "terminal"
 				if t.files != nil {
 					symbol = "folder-open"
+				} else if t.mappingFilter != nil {
+					symbol = "network"
 				} else if t.globalQueue() {
 					symbol = "arrow-up-down"
 				}
@@ -379,6 +386,10 @@ func (a *app) workspace() {
 				t.view = a.fileView(t)
 				return
 			}
+			if t.mappingFilter != nil {
+				t.view = a.mappingPage(t)
+				return
+			}
 			if t.globalQueue() {
 				t.view = a.transfersView(t)
 				return
@@ -418,9 +429,9 @@ func (a *app) status() {
 		ui.Text(func() string {
 			t := a.current.Get()
 			if t == nil {
-				return "Hoptern   ·   v0.1.0 M3"
+				return "Hoptern   ·   v0.1.0 M4"
 			}
-			if t.local != nil || t.globalQueue() {
+			if t.local != nil || t.mappingFilter != nil || t.globalQueue() {
 				return t.state.Get()
 			}
 			return t.state.Get() + "   " + endpoint(t.p)
@@ -438,7 +449,7 @@ func (a *app) status() {
 		ui.Text(func() string {
 			a.treeRev.Get()
 			t := a.current.Get()
-			if t == nil || t.queueView != nil {
+			if t == nil || t.mappingFilter != nil || t.queueView != nil {
 				return fmt.Sprintf("UI  %d%%", a.data.Settings.Zoom)
 			}
 			return fmt.Sprintf("UTF-8    %s    %d pt", t.size.Get(), t.points)
@@ -448,7 +459,7 @@ func (a *app) status() {
 
 func (a *app) tabMenu(m *ui.Menu, t *tab) {
 	a.moreTabs(m, t)
-	if t.queueView != nil {
+	if t.mappingFilter != nil || t.queueView != nil {
 		if t.files != nil {
 			m.Item(a.tr("断开主机", "Disconnect host")).OnClick(func() { a.disconnect(t.p.ID) })
 		}
