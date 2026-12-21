@@ -7,6 +7,8 @@ import (
 	"os"
 	"path"
 	"time"
+
+	"github.com/pkg/sftp"
 )
 
 var errStage = errors.New("cannot prove ownership of remote staging file, choose a new name to restart")
@@ -29,6 +31,9 @@ func (fs filesystem) privateDir(dir string) error {
 }
 
 func (fs filesystem) newRemotePartial(r *record) (file, error) {
+	if _, ok := fs.client.HasExtension("hardlink@openssh.com"); !ok {
+		return nil, errNoReplace
+	}
 	name := remotePartial(r.Destination, newID())
 	dir := path.Dir(name)
 	if err := fs.client.Mkdir(dir); err != nil {
@@ -70,13 +75,10 @@ func (fs filesystem) newRemotePartial(r *record) (file, error) {
 		f.Close()
 		return nil, err
 	}
-	var witness string
-	if _, ok := fs.client.HasExtension("hardlink@openssh.com"); ok {
-		witness = newID()
-		if err = fs.client.Link(name, path.Join(dir, witness)); err != nil {
-			f.Close()
-			return nil, err
-		}
+	witness := newID()
+	if err = fs.client.Link(name, path.Join(dir, witness)); err != nil {
+		f.Close()
+		return nil, err
 	}
 	r.Temp, r.Owner, r.Nonce, r.Witness = name, owner, nonce, witness
 	return f, nil
@@ -112,8 +114,8 @@ func (r *record) checkTrailer(f file) error {
 // Change only the witness timestamp, then observe the transition through
 // the open payload handle. A substituted payload is never modified.
 func (fs filesystem) checkWitness(r *record, f file) error {
-	if r.Witness == "" {
-		return nil
+	if !validHex(r.Witness, 32) {
+		return errStage
 	}
 	name := path.Join(path.Dir(r.Temp), r.Witness)
 	st, err := fs.stat(name)
@@ -221,6 +223,60 @@ func (fs filesystem) seal(ctx context.Context, r *record) error {
 	return closeErr
 }
 
+// Pin the destination in private staging before hashing. A digest of an
+// old handle alone says nothing about a name replaced during that read.
+// Only after the pinned object matches the approved version, observe a
+// reversible timestamp change through the public name. Restore via the
+// private link, never via a name that might have been replaced.
+func (fs filesystem) guardOverwrite(ctx context.Context, r *record) (string, error) {
+	if r.Existing == nil {
+		return "", errStage
+	}
+	guard := path.Join(path.Dir(r.Temp), newID())
+	if err := fs.client.Link(r.Destination, guard); err != nil {
+		return "", err
+	}
+	old, err := fs.stat(guard)
+	if err != nil {
+		return "", err
+	}
+	mismatch := func() (string, error) {
+		r.Replace, r.Committing = false, false
+		r.Existing = nil
+		return "", errors.Join(errConflict, errors.New("destination changed before replacement, review again"))
+	}
+	if !old.Mode().IsRegular() || old.Size() != r.ExistingSize || !old.ModTime().Equal(r.ExistingModified) {
+		return mismatch()
+	}
+	v, err := fs.version(ctx, guard, old)
+	if err != nil {
+		return "", err
+	}
+	if *v != *r.Existing {
+		return mismatch()
+	}
+	st, ok := old.Sys().(*sftp.FileStat)
+	if !ok {
+		return "", errStage
+	}
+	atime := time.Unix(int64(st.Atime), 0)
+	probe := old.ModTime().Add(-time.Second)
+	if err = fs.client.Chtimes(guard, atime, probe); err != nil {
+		return "", err
+	}
+	observed, readErr := fs.stat(r.Destination)
+	if err = fs.client.Chtimes(guard, atime, old.ModTime()); err != nil {
+		return "", err
+	}
+	if readErr != nil {
+		return "", readErr
+	}
+	if !observed.Mode().IsRegular() || observed.Size() != old.Size() || !observed.ModTime().Equal(probe) {
+		return mismatch()
+	}
+	return guard, nil
+}
+
 func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 	if !r.Sealed || r.Nonce == "" {
 		return errStage
@@ -242,6 +298,31 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	// The final destination scan can take time. Reopen the sealed stage
+	// afterwards and verify both contents and independent hard-link identity.
+	if err := fs.seal(ctx, r); err != nil {
+		return err
+	}
+	var guard string
+	if r.Replace {
+		guard, err = fs.guardOverwrite(ctx, r)
+		if err != nil {
+			return err
+		}
+	}
+	// Rebind the payload name after the potentially long overwrite check.
+	f, err := fs.open(r.Temp, os.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	err = fs.checkWitness(r, f)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
 	if r.Replace {
 		if err := fs.client.PosixRename(r.Temp, r.Destination); err != nil {
 			return err
@@ -253,6 +334,16 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 	}
 	// Publication succeeded. Cleanup is confined to private staging. A
 	// failed check leaves the entry intact and never retries publication.
+	if err = fs.verify(ctx, r.Destination, r, false); err != nil {
+		return err
+	}
+	if guard != "" {
+		if old, e := fs.stat(guard); e == nil && old.Mode().IsRegular() {
+			if v, e := fs.version(ctx, guard, old); e == nil && *v == *r.Existing {
+				fs.client.Remove(guard)
+			}
+		}
+	}
 	fs.cleanStage(ctx, r)
 	return nil
 }

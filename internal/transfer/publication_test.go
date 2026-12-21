@@ -3,7 +3,9 @@ package transfer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"github.com/pkg/sftp"
 	"os"
 	"path"
 	"testing"
@@ -212,4 +214,94 @@ func TestOverwriteChangedAtBarrier(t *testing.T) {
 		}
 		checkFile(t, req.Destination, []byte("new"))
 	})
+}
+
+func TestPosixRenameAloneCannotAuthorizeStage(t *testing.T) {
+	must(t, sftp.SetSFTPExtensions("posix-rename@openssh.com"))
+	defer sftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com")
+	req := request(t, true, []byte("synthetic"))
+	must(t, os.WriteFile(req.Destination, []byte("old"), 0600))
+	l, err := fixture(t.Context(), req.Target)
+	must(t, err)
+	defer l.Release()
+	dst := filesystem{l.Client}
+	r := record{Task: Task{Request: req}}
+	if !errors.Is(dst.conflict(t.Context(), &r), errConflict) {
+		t.Fatal("missing conflict")
+	}
+	r.Replace = true
+	if !errors.Is(dst.conflict(t.Context(), &r), errConflict) {
+		t.Fatal("posix-only overwrite accepted")
+	}
+	if _, err := dst.newRemotePartial(&r); !errors.Is(err, errNoReplace) {
+		t.Fatal(err)
+	}
+	// Even an older checkpoint with a cloned matching trailer is unusable.
+	r.Nonce = newID()
+	r.Temp = remotePartial(req.Destination, newID())
+	must(t, os.Mkdir(path.Dir(r.Temp), 0700))
+	must(t, os.WriteFile(r.Temp, []byte(r.Nonce), 0600))
+	st, err := l.Client.Lstat(r.Temp)
+	must(t, err)
+	r.Owner, err = identity(st)
+	must(t, err)
+	if _, err := dst.remoteHandle(&r); !errors.Is(err, errStage) {
+		t.Fatal("accepted clone without independent witness", err)
+	}
+	checkFile(t, req.Destination, []byte("old"))
+}
+
+type duringRead struct {
+	context.Context
+	n    int
+	swap func()
+}
+
+func (c *duringRead) Err() error {
+	c.n++
+	if c.n == 2 {
+		c.swap()
+	}
+	return c.Context.Err()
+}
+func TestPublishRechecksNames(t *testing.T) {
+	req := request(t, true, []byte("payload"))
+	l, err := fixture(t.Context(), req.Target)
+	must(t, err)
+	defer l.Release()
+	dst := filesystem{l.Client}
+	old := make([]byte, 65536)
+	must(t, os.WriteFile(req.Destination, old, 0600))
+	r := record{Task: Task{Request: req, Size: 7}}
+	if !errors.Is(dst.conflict(t.Context(), &r), errConflict) {
+		t.Fatal("missing conflict")
+	}
+	r.Replace = true
+	f, err := dst.newRemotePartial(&r)
+	must(t, err)
+	_, err = f.WriteAt([]byte("payload"), 0)
+	must(t, err)
+	must(t, f.Close())
+	h := sha256.New()
+	h.Write([]byte("payload"))
+	r.Digest = digest(h)
+	r.Offset = r.Size
+	must(t, dst.seal(t.Context(), &r))
+	ctx := &duringRead{Context: t.Context(), swap: func() {
+		must(t, os.Rename(req.Destination, req.Destination+".previous"))
+		old[0] = 1
+		must(t, os.WriteFile(req.Destination, old, 0600))
+		must(t, os.Chtimes(req.Destination, r.ExistingModified, r.ExistingModified))
+	}}
+	if _, err := dst.guardOverwrite(ctx, &r); !errors.Is(err, errConflict) {
+		t.Fatalf("overwrite approval reused: %v", err)
+	}
+	checkFile(t, req.Destination, old)
+	must(t, os.Rename(r.Temp, r.Temp+".original"))
+	must(t, os.WriteFile(r.Temp, []byte("changed"), 0600))
+	r.Replace = true
+	if err := dst.commit(t.Context(), &r); err == nil {
+		t.Fatal("substitute published")
+	}
+	checkFile(t, req.Destination, old)
 }

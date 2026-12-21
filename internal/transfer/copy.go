@@ -127,7 +127,8 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 	}
 	if r.Replace && current != nil && r.Existing != nil && *current == *r.Existing && old.Size() == r.ExistingSize && old.ModTime().Equal(r.ExistingModified) {
 		if fs.client != nil {
-			if _, ok := fs.client.HasExtension("posix-rename@openssh.com"); !ok {
+			_, link := fs.client.HasExtension("hardlink@openssh.com")
+			if _, ok := fs.client.HasExtension("posix-rename@openssh.com"); !ok || !link {
 				return errors.Join(errConflict, errors.New("atomic replacement unavailable, rename or skip"))
 			}
 		}
