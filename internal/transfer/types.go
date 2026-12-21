@@ -29,6 +29,10 @@ type Task struct {
 	Size, Offset, Speed, ExistingSize int64
 	Modified, ExistingModified        time.Time
 	Directory                         bool
+
+	// Per attempt, -1 until prefix verification or the first acknowledged
+	// payload WriteAt respectively. Verification reads are never counted.
+	VerifiedOffset, FirstWriteOffset int64
 }
 
 const (

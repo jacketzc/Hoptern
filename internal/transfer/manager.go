@@ -5,45 +5,70 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/pkg/sftp"
 )
 
 type record struct {
 	Task
-	Temp, Digest string
-	Replace      bool
+	Temp, Digest        string
+	Route               string
+	Replace, Committing bool
+	Owner               objectID
+	Scanned             bool
+	PausedBy            string
+	Policy              string
 }
 
 type job struct {
 	record
-	cancel context.CancelFunc
+	cancel   context.CancelFunc
+	retry    *time.Timer
+	failures int
+	mismatch bool
 }
 
 // Manager owns all mutable queue state. Workers operate on private copies,
 // publishing checkpoints under mu. No filesystem or lease calls hold mu.
 type Manager struct {
-	mu      sync.Mutex
-	acquire Acquire
-	jobs    []*job
-	blocked map[string]bool
-	closing bool
-	done    chan struct{}
-	limit   int64
-	next    time.Time
+	mu             sync.Mutex
+	acquire        Acquire
+	jobs           []*job
+	blocked        map[string]bool
+	closing        bool
+	done           chan struct{}
+	limit          int64
+	next           time.Time
+	dir            string
+	dirty, drained chan struct{}
+	barrier        chan chan error
+	closeErr       error
 }
 
 func New(dir string, acquire Acquire) (*Manager, error) {
 	if acquire == nil {
 		return nil, errors.New("missing file connection provider")
 	}
-	return &Manager{acquire: acquire, blocked: make(map[string]bool), done: make(chan struct{})}, nil
+	if dir == "" {
+		return nil, errors.New("missing transfer storage directory")
+	}
+	m := &Manager{acquire: acquire, blocked: make(map[string]bool), done: make(chan struct{}),
+		dir: path.Join(dir, "transfers"), dirty: make(chan struct{}, 1), drained: make(chan struct{}), barrier: make(chan chan error)}
+	if err := m.load(); err != nil {
+		return nil, err
+	}
+	go m.writer()
+	return m, nil
 }
 
 func newID() string {
@@ -55,8 +80,16 @@ func newID() string {
 func validPath(p string) bool {
 	return path.IsAbs(p) && path.Clean(p) == p && p != "/" && !strings.ContainsRune(p, 0) && utf8.ValidString(p)
 }
+
 func basename(p string) bool {
 	return p != "" && p != "." && p != ".." && !strings.ContainsAny(p, "/\x00") && utf8.ValidString(p)
+}
+
+func newJob(r Request, batch, parent, route string) *job {
+	return &job{record: record{Route: route, Task: Task{
+		Request: r, ID: newID(), Batch: batch, Parent: parent, State: Queued,
+		VerifiedOffset: -1, FirstWriteOffset: -1,
+	}}}
 }
 
 func (m *Manager) Enqueue(requests []Request) error {
@@ -75,7 +108,7 @@ func (m *Manager) Enqueue(requests []Request) error {
 	}
 	batch := newID()
 	for _, r := range requests {
-		m.jobs = append(m.jobs, &job{record: record{Task: Task{Request: r, ID: newID(), Batch: batch, State: Queued}}})
+		m.jobs = append(m.jobs, newJob(r, batch, "", fingerprint(r.Target)))
 	}
 	m.schedule()
 	return nil
@@ -83,20 +116,36 @@ func (m *Manager) Enqueue(requests []Request) error {
 
 func (m *Manager) Snapshot() []Task {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	out := make([]Task, len(m.jobs))
 	for i, j := range m.jobs {
 		out[i] = j.Task
 	}
+	m.mu.Unlock()
+	aggregate(out)
 	return out
 }
 
 func (m *Manager) Clear() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closing {
+		return
+	}
+	// Keep an entire subtree until its last canceled worker returns.
+	retained := make(map[string]bool)
+	for i := len(m.jobs) - 1; i >= 0; i-- {
+		j := m.jobs[i]
+		if !terminal(j.State) || j.cancel != nil || retained[j.ID] {
+			retained[j.ID] = true
+			if j.Parent != "" {
+				retained[j.Parent] = true
+			}
+		}
+	}
 	keep := m.jobs[:0]
 	for _, j := range m.jobs {
-		if j.State != Completed && j.State != Canceled || j.cancel != nil {
+		if retained[j.ID] || retained[j.Parent] {
+			retained[j.ID] = true
 			keep = append(keep, j)
 		}
 	}
@@ -109,8 +158,14 @@ func (m *Manager) SetLimit(n int64) {
 	defer m.mu.Unlock()
 	m.limit = max(0, n)
 	m.next = time.Time{}
+	m.changed()
 }
-func (m *Manager) Limit() int64 { m.mu.Lock(); defer m.mu.Unlock(); return m.limit }
+
+func (m *Manager) Limit() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.limit
+}
 
 // Reserve a short slice of the shared payload budget. Verification reads
 // do not move the payload clock or contribute to the displayed speed.
@@ -138,14 +193,21 @@ func (m *Manager) budget(ctx context.Context, n int) (int, error) {
 }
 
 func (j *job) stop(state, why string) {
+	if j.retry != nil {
+		j.retry.Stop()
+		j.retry = nil
+	}
 	j.State, j.Reason, j.Speed = state, why, 0
 	if j.cancel != nil {
 		j.cancel()
 	}
 }
+
 func active(state string) bool {
 	return state == Queued || state == Running || state == Verifying || state == Waiting
 }
+
+func terminal(state string) bool { return state == Completed || state == Canceled }
 
 func (m *Manager) Action(id, action, value string, batch bool) error {
 	m.mu.Lock()
@@ -166,19 +228,26 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 	if action == "rename" && !basename(value) {
 		return errors.New("invalid new filename")
 	}
+	applyConflicts := batch && selected.State == Conflict && (action == "skip" || action == "overwrite")
+	group := map[string]bool{id: true}
 	changed := false
 	for _, j := range m.jobs {
-		if j != selected && (!batch || j.Batch != selected.Batch) {
+		if !(group[j.ID] || group[j.Parent] || batch && j.Batch == selected.Batch) {
 			continue
 		}
-		if j.State == Completed || j.State == Canceled {
+		group[j.ID] = true
+		if terminal(j.State) || j.Committing && j.cancel != nil {
 			continue
+		}
+		if applyConflicts && !j.mismatch && !m.blocked[j.Target.ID] {
+			j.Policy = action
 		}
 		switch action {
 		case "pause":
-			if !active(j.State) {
+			if !active(j.State) && !(j.Scanned && j.State == Failed) {
 				continue
 			}
+			j.PausedBy = id
 			j.stop(Paused, "manually paused")
 		case "cancel", "skip":
 			if action == "skip" && j.State != Conflict {
@@ -186,17 +255,37 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			}
 			j.stop(Canceled, action+" (partial file retained if present)")
 		case "resume", "retry":
-			if m.blocked[j.Target.ID] || (j.State != Failed && j.State != Paused && j.State != Disconnected) {
+			if m.blocked[j.Target.ID] || j.mismatch || fingerprint(j.Target) != j.Route || (j.State != Failed && j.State != Paused && j.State != Disconnected) {
 				continue
 			}
-			j.State = Queued
+			if j != selected && !batch && j.State == Paused && j.PausedBy != id {
+				continue
+			}
+			j.State, j.failures, j.PausedBy = Queued, 0, ""
 		case "overwrite", "rename":
-			if j.State != Conflict || m.blocked[j.Target.ID] {
+			if m.blocked[j.Target.ID] || j.mismatch || fingerprint(j.Target) != j.Route {
+				continue
+			}
+			if j.State != Conflict && !(action == "rename" && j.State == Failed && !j.Directory) {
+				continue
+			}
+			// One literal basename must not collapse a batch of distinct files
+			// onto the same destination.
+			if action == "rename" && j != selected {
 				continue
 			}
 			j.Replace = action == "overwrite"
+			j.Policy = ""
 			if !j.Replace {
-				j.Destination = path.Join(path.Dir(j.Destination), value)
+				dest := path.Join(path.Dir(j.Destination), value)
+				if dest == j.Temp || dest == j.Destination {
+					continue
+				}
+				if j.State == Failed {
+					j.Temp, j.Digest, j.Offset, j.Committing = "", "", 0, false
+				}
+				j.Destination = dest
+				j.Policy = ""
 			}
 			j.State = Queued
 		default:
@@ -205,7 +294,7 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		changed = true
 	}
 	if !changed {
-		return errors.New("action unavailable in current transfer state")
+		return errors.New("action unavailable, reconnect the matching profile or check the task state")
 	}
 	m.schedule()
 	return nil
@@ -214,6 +303,10 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 func (m *Manager) Disconnect(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closing {
+		return
+	}
+	defer m.changed()
 	m.blocked[id] = true
 	for _, j := range m.jobs {
 		if j.Target.ID == id && active(j.State) {
@@ -221,6 +314,7 @@ func (m *Manager) Disconnect(id string) {
 		}
 	}
 }
+
 func (m *Manager) Reconnect(t remote.Target) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -228,9 +322,22 @@ func (m *Manager) Reconnect(t remote.Target) {
 		return
 	}
 	delete(m.blocked, t.ID)
+	route := fingerprint(t)
 	for _, j := range m.jobs {
-		if j.Target == t && j.State == Disconnected {
-			j.State = Queued
+		if j.Target.ID != t.ID || terminal(j.State) {
+			continue
+		}
+		j.mismatch = j.Route != route
+		if j.mismatch {
+			if active(j.State) {
+				j.stop(Disconnected, "profile changed")
+			}
+			continue
+		}
+		j.Target = t
+		if j.State == Disconnected || j.State == Waiting && j.retry != nil {
+			j.stop(Queued, j.Reason)
+			j.failures = 0
 		}
 	}
 	m.schedule()
@@ -252,22 +359,34 @@ func (m *Manager) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-m.done:
-		return nil
+		return m.closeErr
 	}
 }
 
 func (m *Manager) schedule() {
+	m.settleDirectories()
+	m.changed()
+	type destination struct{ host, name string }
+	occupied := make(map[destination]bool)
+	key := func(j *job) destination {
+		host := ""
+		if j.Upload {
+			host = j.Target.ID
+		}
+		return destination{host, j.Destination}
+	}
 	var busy int
 	hosts := make(map[string]int)
 	for _, j := range m.jobs {
 		if j.cancel != nil {
 			busy++
+			occupied[key(j)] = true
 			hosts[j.Target.ID]++
 		}
 	}
 	if m.closing {
 		if busy == 0 {
-			close(m.done)
+			close(m.drained)
 		}
 		return
 	}
@@ -275,12 +394,14 @@ func (m *Manager) schedule() {
 		if busy >= 4 {
 			return
 		}
-		if j.State != Queued || j.cancel != nil || hosts[j.Target.ID] >= 2 || m.blocked[j.Target.ID] {
+		if j.State != Queued || j.mismatch || j.Scanned || occupied[key(j)] || j.cancel != nil || hosts[j.Target.ID] >= 2 || m.blocked[j.Target.ID] {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		j.cancel = cancel
 		j.State = Waiting
+		j.VerifiedOffset, j.FirstWriteOffset = -1, -1
+		occupied[key(j)] = true
 		busy++
 		hosts[j.Target.ID]++
 		go m.run(ctx, j, j.record)
@@ -290,25 +411,46 @@ func (m *Manager) schedule() {
 var errConflict = errors.New("destination exists")
 
 func (m *Manager) run(ctx context.Context, j *job, r record) {
+	var last time.Time
 	publish := func() error {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if j.State != r.State || j.Offset == 0 && r.Offset > 0 || time.Since(last) > time.Second {
+			last = time.Now()
+			m.changed()
+		}
+		r.Policy = j.Policy
 		j.record = r
 		return nil
 	}
 	err := m.execute(ctx, &r, publish)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err == nil || ctx.Err() == nil {
+	if ctx.Err() == nil || err == nil && !r.Directory {
+		r.Policy = j.Policy
 		j.record = r
 		switch {
 		case err == nil:
 			j.State, j.Reason = Completed, ""
+			if r.Directory {
+				j.Scanned, j.State = true, Running
+			}
 		case errors.Is(err, errConflict):
 			j.State, j.Reason = Conflict, err.Error()
+			if j.Policy == "skip" {
+				j.stop(Canceled, "skipped conflict, partial file retained")
+			}
+			if j.Policy == "overwrite" && err == errConflict && !j.Replace {
+				j.State, j.Replace, j.Policy = Queued, true, ""
+			}
+		case networkError(err):
+			j.State, j.Reason = Disconnected, "connection lost, reconnect to resume"
+			if j.failures < 3 {
+				m.retryLater(j)
+			}
 		default:
 			j.State, j.Reason = Failed, err.Error()
 		}
@@ -319,13 +461,63 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 	m.schedule()
 }
 
-func (m *Manager) execute(ctx context.Context, r *record, publish func() error) error {
+func (m *Manager) retryLater(j *job) {
+	delay := (500 * time.Millisecond) << j.failures
+	j.failures++
+	j.State, j.Reason = Waiting, "connection lost, retrying"
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if j.retry != timer || m.closing {
+			return
+		}
+		j.retry = nil
+		j.State = Queued
+		m.schedule()
+	})
+	j.retry = timer
+}
+
+func networkError(err error) bool {
+	var status *sftp.StatusError
+	if errors.As(err, &status) {
+		return status.FxCode() == sftp.ErrSSHFxNoConnection || status.FxCode() == sftp.ErrSSHFxConnectionLost
+	}
+	var op *net.OpError
+	return errors.As(err, &op) || errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, sftp.ErrSSHFxConnectionLost) || errors.Is(err, sftp.ErrSSHFxNoConnection)
+}
+
+func (m *Manager) execute(ctx context.Context, r *record, publish func() error) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	l, err := m.acquire(ctx, r.Target)
 	if err != nil {
-		return err
+		if networkError(err) {
+			return err
+		}
+		return errors.New("file connection failed, check authentication and host trust")
+	}
+	// A lease can signal loss before the next SFTP operation, e.g. while
+	// waiting for the bandwidth budget. Never close a shared client directly.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if l.Done != nil {
+		go func() {
+			select {
+			case <-l.Done:
+				cancel(net.ErrClosed)
+			case <-ctx.Done():
+			}
+		}()
+		defer func() {
+			if errors.Is(result, context.Canceled) && errors.Is(context.Cause(ctx), net.ErrClosed) {
+				result = net.ErrClosed
+			}
+		}()
 	}
 	if l.Release != nil {
 		release := sync.OnceFunc(l.Release)
@@ -335,7 +527,8 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if l.Client == nil || l.HostKey == "" || (r.HostKey != "" && (r.HostKey != l.HostKey || r.JumpKey != l.JumpKey)) {
+	if l.Client == nil || l.HostKey == "" || r.Target.Jump.ID != "" && l.JumpKey == "" ||
+		r.HostKey != "" && r.HostKey != l.HostKey || (r.HostKey != "" || r.JumpKey != "") && r.JumpKey != l.JumpKey {
 		return errors.New("file connection identity mismatch")
 	}
 	r.HostKey, r.JumpKey = l.HostKey, l.JumpKey
@@ -347,5 +540,32 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	if !r.Upload {
 		src, dst = dst, src
 	}
-	return m.copyFile(ctx, r, src, dst, publish)
+	if err := src.checkParents(r.Source); err != nil {
+		return err
+	}
+	if err := dst.checkParents(r.Destination); err != nil {
+		return err
+	}
+	if r.Committing {
+		done, err := dst.recoverCommit(ctx, r)
+		if err != nil || done {
+			return err
+		}
+	}
+	info, err := src.stat(r.Source)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() && r.Temp == "" {
+		r.Directory = true
+		r.Modified = info.ModTime()
+		if err := publish(); err != nil {
+			return err
+		}
+		return m.scan(ctx, r, src, dst)
+	}
+	if r.Directory {
+		return errors.New("source directory changed")
+	}
+	return m.copyFile(ctx, r, src, dst, info, publish)
 }
