@@ -33,6 +33,9 @@ func (c authConn) Close() error {
 // Each target transport owns its entire route. Closing the outer socket
 // first also interrupts blocked direct-tcpip writes and pending handshakes.
 type link struct {
+	// SSH serializes reply-bearing global requests. Queue here first so a
+	// waiting bind is cancelable and keepalive measures only its own reply.
+	global chan struct{}
 	*ssh.Client
 	jump        *link
 	details     string
@@ -59,11 +62,18 @@ func (l *link) keepalive(interval time.Duration) {
 		case <-l.done:
 			return
 		case <-ticker.C:
+			select {
+			case l.global <- struct{}{}:
+			default:
+				continue
+			}
 			// A negative reply also proves liveness. Bound the wait for
 			// a missing reply without overlapping outstanding requests.
 			timer := time.AfterFunc(interval, l.Close)
 			_, _, err := l.SendRequest("keepalive@openssh.com", true, nil)
-			if !timer.Stop() || err != nil {
+			stopped := timer.Stop()
+			<-l.global
+			if !stopped || err != nil {
 				l.Close()
 				return
 			}
@@ -154,7 +164,7 @@ func (m *Manager) dialHop(parent context.Context, e Endpoint, p Prompts, isJump 
 		c.Close()
 		return nil, errAuth
 	}
-	l := &link{Client: ssh.NewClient(c, channels, requests), jump: jump, done: make(chan struct{})}
+	l := &link{global: make(chan struct{}, 1), Client: ssh.NewClient(c, channels, requests), jump: jump, done: make(chan struct{})}
 	l.fingerprint = fingerprint
 	l.details = auth.details(c, fingerprint)
 	// x/crypto retains a copy of ClientConfig for rekeying. Drop the

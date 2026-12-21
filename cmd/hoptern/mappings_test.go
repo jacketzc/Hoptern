@@ -22,11 +22,11 @@ import (
 const loopIP = "127.0.0.1"
 
 type mappingPeer struct {
-	delay           string
-	waiting, resume chan struct{}
-	target          int
-	socket          atomic.Pointer[net.Conn]
-	canceled        atomic.Int32
+	delay                   string
+	waiting, resume         chan struct{}
+	target                  int
+	socket                  atomic.Pointer[net.Conn]
+	canceled, binds, probes atomic.Int32
 }
 type tcpRequest struct {
 	Host string
@@ -73,6 +73,14 @@ func (p *mappingPeer) requests(server *ssh.ServerConn, requests <-chan *ssh.Requ
 		}
 	}()
 	for req := range requests {
+		if req.Type == "keepalive@openssh.com" {
+			p.probes.Add(1)
+			req.Reply(false, nil)
+			continue
+		}
+		if req.Type == "tcpip-forward" {
+			p.binds.Add(1)
+		}
 		var msg tcpRequest
 		if ssh.Unmarshal(req.Payload, &msg) != nil || msg.Host != loopIP || msg.Port < 1024 || msg.Port > 65535 {
 			req.Reply(false, nil)
@@ -426,12 +434,29 @@ func TestMappingDelayedReplyWithSibling(t *testing.T) {
 			peer := &mappingPeer{delay: delay, waiting: make(chan struct{}, 1), resume: make(chan struct{})}
 			unblock := sync.OnceFunc(func() { close(peer.resume) })
 			defer unblock()
+			p.Keepalive = 1
+			service := loopListener(t)
+			peer.target = service.Addr().(*net.TCPAddr).Port
+			go func() {
+				c, err := service.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				io.Copy(c, c)
+			}()
 			p.forwarding.Store(peer)
 			a.data = a.data.With(p.Profile, false)
-			sibling := profile.Mapping{ID: "sibling", ProfileID: p.ID, Name: "Keep", Kind: profile.SOCKS, ListenIP: loopIP, Port: freePort(t)}
+			sibling := profile.Mapping{ID: "sibling", ProfileID: p.ID, Name: "Keep", Kind: profile.Local, ListenIP: loopIP, Port: freePort(t), Host: loopIP, TargetPort: peer.target}
 			a.storeMapping(sibling, true)
 			a.startMapping(sibling)
 			mappingWait(t, w, a.runs[sibling.ID].live.Listening.Load)
+			c, err := net.DialTimeout("tcp", sibling.Listen(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			roundTripMapping(t, c)
 			r := profile.Mapping{ID: "remote", ProfileID: p.ID, Name: "Delayed", Kind: profile.Remote, ListenIP: loopIP, Port: freePort(t), Host: loopIP, TargetPort: 1}
 			a.storeMapping(r, true)
 			a.startMapping(r)
@@ -451,19 +476,33 @@ func TestMappingDelayedReplyWithSibling(t *testing.T) {
 			if !errors.Is(a.runs[r.ID].err, remote.ErrRemoteListen) {
 				t.Fatal("outstanding address reused")
 			}
-			c, err := net.DialTimeout("tcp", sibling.Listen(), time.Second)
-			if err != nil {
-				t.Fatal(err)
+			// An already dispatched request can finish late. A canceled request
+			// still waiting for that same SSH request slot must never be sent.
+			queued := r
+			queued.ID = "queued"
+			for queued.Port == r.Port {
+				queued.Port = freePort(t)
 			}
-			defer c.Close()
-			c.SetDeadline(time.Now().Add(time.Second))
-			c.Write([]byte{5, 1, 0})
-			var b [2]byte
-			if _, err = io.ReadFull(c, b[:]); err != nil || b != [2]byte{5, 0} {
-				t.Fatal("sibling lost", err)
+			a.storeMapping(queued, true)
+			a.startMapping(queued)
+			time.Sleep(50 * time.Millisecond)
+			a.stopMapping(queued.ID)
+			mappingWait(t, w, func() bool { return !a.runs[queued.ID].running() })
+			if a.runs[queued.ID].err != nil {
+				t.Fatal("canceled queued request reached SSH", a.runs[queued.ID].err)
+			}
+			// Keep exchanging data past two keepalive ticks while no global
+			// request can be sent. Only a dispatched keepalive may time out.
+			for end := time.Now().Add(1300 * time.Millisecond); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+				w.Frame()
+				roundTripMapping(t, c)
 			}
 			unblock()
-			mappingWait(t, w, func() bool { return peer.canceled.Load() == 1 })
+			mappingWait(t, w, func() bool { return peer.canceled.Load() == 1 && peer.probes.Load() > 0 })
+			if peer.binds.Load() != 1 {
+				t.Fatal("late bind after stop")
+			}
+			roundTripMapping(t, c)
 			l, err := net.Listen("tcp4", r.Listen())
 			if err != nil {
 				t.Fatal(err)

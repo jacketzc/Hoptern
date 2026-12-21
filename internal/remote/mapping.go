@@ -137,10 +137,17 @@ func (f *Mapping) listen(ctx context.Context, c *link, r profile.Mapping, timeou
 	if r.Kind == profile.Remote {
 		// Wait for the response even when stopped so a late remote bind
 		// is canceled before reuse. Disconnect bounds this wait.
+		select {
+		case c.global <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		if ctx.Err() != nil {
+			<-c.global
 			return ctx.Err()
 		}
 		l, err = c.ListenTCP(&net.TCPAddr{IP: net.ParseIP(r.ListenIP), Port: r.Port})
+		<-c.global
 		if err != nil {
 			return ErrRemoteListen
 		}
@@ -152,7 +159,15 @@ func (f *Mapping) listen(ctx context.Context, c *link, r profile.Mapping, timeou
 	}
 	close(ready)
 	closed := make(chan error, 1)
-	context.AfterFunc(ctx, func() { closed <- l.Close() })
+	context.AfterFunc(ctx, func() {
+		if r.Kind == profile.Remote {
+			// Cancellation still needs its turn, even after the UI stops
+			// waiting. Closing the transport unblocks any earlier request.
+			c.global <- struct{}{}
+			defer func() { <-c.global }()
+		}
+		closed <- l.Close()
+	})
 	if ctx.Err() == nil {
 		f.Listening.Store(true)
 		changed()
