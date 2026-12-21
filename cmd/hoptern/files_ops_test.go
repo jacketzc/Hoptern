@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path"
@@ -223,6 +224,7 @@ func TestFilesRemoteMoveRaces(t *testing.T) {
 		{"rename-existing", "rename", "target", "/target", false},
 		{"move-existing", "move", "/folder", "/folder/source", false},
 		{"changed-source", "rename", "target", "/target", true},
+		{"same-metadata", "move", "/folder", "/folder/source", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handlers := sftp.InMemHandler()
@@ -239,7 +241,11 @@ func TestFilesRemoteMoveRaces(t *testing.T) {
 			if err := c.Mkdir("/folder"); err != nil {
 				t.Fatal(err)
 			}
-			for name, data := range map[string]string{"/source": "one", "/other": "other"} {
+			other := "other"
+			if tc.name == "same-metadata" {
+				other = "two"
+			}
+			for name, data := range map[string]string{"/source": "one", "/other": other} {
 				f, err := c.Create(name)
 				if err != nil {
 					t.Fatal(err)
@@ -257,10 +263,21 @@ func TestFilesRemoteMoveRaces(t *testing.T) {
 			}
 			err = runFileOp(t.Context(), c, tc.op, "/", tc.value, []fileEntry{{info, "/source"}})
 			want := os.ErrExist
-			sourceSize, destSize := int64(3), int64(5)
+			sourceSize, destSize := int64(3), int64(len(other))
 			if tc.replaceSource {
 				want = unix.ESTALE
 				sourceSize, destSize = destSize, sourceSize
+			}
+			if tc.name == "same-metadata" {
+				f, e := c.Open("/source")
+				if e != nil {
+					t.Fatal(e)
+				}
+				got, e := io.ReadAll(f)
+				f.Close()
+				if e != nil || string(got) != "two" {
+					t.Fatal("replacement not preserved")
+				}
 			}
 			if !errors.Is(err, want) {
 				t.Fatalf("expected %v, got %v", want, err)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -187,6 +188,43 @@ func runFileOp(ctx context.Context, c *sftp.Client, op, dir, value string, entri
 
 var errRemoteMove = fmt.Errorf("safe remote moves require regular files and SFTP hard-link support: %w", errors.ErrUnsupported)
 
+// SFTP v3 timestamps only resolve seconds. A newly linked destination
+// pins the selected content even if a competing writer replaces the source.
+// Compare fresh handles before unlinking, and keep both names on any doubt.
+func verifyMove(ctx context.Context, c *sftp.Client, e fileEntry, to string) error {
+	dst, err := c.Open(to)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	src, err := c.Open(e.path)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	var a, b [32768]byte
+	for off := int64(0); off < e.Size(); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n := min(int64(len(a)), e.Size()-off)
+		if _, err := io.ReadFull(dst, a[:n]); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(src, b[:n]); err != nil {
+			return err
+		}
+		if !bytes.Equal(a[:n], b[:n]) {
+			return unix.ESTALE
+		}
+		off += n
+	}
+	if err := checkFileEntry(c, fileEntry{FileInfo: e.FileInfo, path: to}); err != nil {
+		return err
+	}
+	return checkFileEntry(c, e)
+}
+
 func moveFile(ctx context.Context, c *sftp.Client, e fileEntry, to string) error {
 	if c == nil {
 		return unix.Renameat2(unix.AT_FDCWD, e.path, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
@@ -203,7 +241,7 @@ func moveFile(ctx context.Context, c *sftp.Client, e fileEntry, to string) error
 	// Recheck both names against the selection before unlinking the source.
 	err := checkFileEntry(c, fileEntry{FileInfo: e.FileInfo, path: to})
 	if err == nil {
-		err = checkFileEntry(c, e)
+		err = verifyMove(ctx, c, e, to)
 	}
 	if err == nil {
 		err = ctx.Err()
