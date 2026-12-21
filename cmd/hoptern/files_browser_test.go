@@ -7,6 +7,7 @@ import (
 	"path"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/pkg/sftp"
 )
 
@@ -40,6 +41,7 @@ func TestFilesListing(t *testing.T) {
 	}
 	for _, c := range []*sftp.Client{nil, browserSFTP(t, dir)} {
 		got, rows, err := listFiles(t.Context(), c, dir)
+		rows, _ = fileRows(rows, ui.SortOrder{}, "", true)
 		if err != nil || got != dir || len(rows) != 3 || rows[0].Name() != "folder" || rows[1].Size() != 5 || rows[2].Mode()&os.ModeSymlink == 0 {
 			t.Fatalf("unexpected listing %v %v", rows, err)
 		}

@@ -1,0 +1,98 @@
+package main
+
+import (
+	"path"
+	"slices"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+type fileDrag struct {
+	source               *filePane
+	sourceRev, targetRev int
+	paths                []string
+}
+
+func fileDragStart(t *tab, p *filePane, indices []int) any {
+	f := t.files
+	if !f.online || !p.ready() || !f.other(p).ready() || len(indices) == 0 {
+		return nil
+	}
+	d := fileDrag{source: p, sourceRev: p.rev, targetRev: f.other(p).rev}
+	rows := p.rows.Peek()
+	for _, i := range indices {
+		if i < 0 || i >= len(rows) || rows[i].link() {
+			return nil
+		}
+		d.paths = append(d.paths, rows[i].path)
+	}
+	return d
+}
+
+func (d fileDrag) valid(f *filePage, target *filePane) bool {
+	return f.online && d.source == f.other(target) && d.source.ready() && target.ready() && d.source.rev == d.sourceRev && target.rev == d.targetRev
+}
+
+func (p *filePane) dropDir(folder string) string {
+	if folder == "" {
+		return p.dir
+	}
+	if e, ok := p.visible[folder]; ok && e.IsDir() && path.Dir(folder) == p.dir {
+		return folder
+	}
+	return ""
+}
+
+func (a *app) fileDropTarget(el ui.Element, t *tab, p *filePane, folder string) {
+	f := t.files
+	over := ui.NewSignal(false)
+	el.Style(s.BorderWidth(1), s.BorderColor(func() s.Color {
+		if over.Get() {
+			return accent
+		}
+		return s.Transparent
+	}))
+	el.OnDragOver(func(d fileDrag, on bool) { over.Set(on && d.valid(f, p)) }).OnDrop(func(d fileDrag, _ ui.Point) {
+		if d.valid(f, p) {
+			a.sendFiles(t, d.source, d.paths, p.dropDir(folder))
+		}
+	})
+	if !p.remote {
+		return
+	}
+	// MyGo sends leave before drop, and when crossing rows. Keep the
+	// directory revision through that event, resetting only after a true exit.
+	el.OnFileDragOver(func(on bool) {
+		p.hoverSeq++
+		seq := p.hoverSeq
+		if on {
+			if !p.hovering {
+				p.hoverRev = p.rev
+				p.hovering = true
+			}
+		} else {
+			a.post(func() {
+				if p.hoverSeq == seq {
+					p.hovering = false
+				}
+			})
+		}
+		over.Set(on && p.ready() && f.online && p.hoverRev == p.rev)
+	}).OnFileDrop(func(paths []string) {
+		stale := p.hovering && p.hoverRev != p.rev
+		p.hovering = false
+		if stale || !el.Valid() {
+			return
+		}
+		sources := slices.Clone(paths)
+		for i, name := range sources {
+			if !path.IsAbs(name) || strings.ContainsRune(name, 0) || path.Clean(name) == "/" {
+				return
+			}
+			sources[i] = path.Clean(name)
+		}
+		a.sendFiles(t, f.local, sources, p.dropDir(folder))
+	})
+}

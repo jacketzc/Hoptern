@@ -2,10 +2,9 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path"
-	"slices"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -14,25 +13,41 @@ import (
 )
 
 type filePage struct {
+	completed     map[string]bool
 	lease         transfer.Lease
 	online        bool
 	ctx           context.Context
 	cancel        context.CancelFunc
 	local, remote *filePane
 	split         *ui.Signal[float32]
+	maximized     *ui.Signal[*filePane]
 }
 
 type filePane struct {
-	remote   bool
-	dir      string
-	address  *ui.Signal[string]
-	rows     *ui.Signal[[]fileEntry]
-	selected *ui.Set[string]
-	table    ui.Element
-	cancel   context.CancelFunc
-	rev      int
-	loading  bool
-	status   *ui.Signal[string]
+	remote             bool
+	dir                string
+	history, favorites []string
+	index              int
+	storage            string
+	loaded             bool
+
+	// rev invalidates navigation, operations and drags. viewRev is also
+	// advanced by filter and sort changes within the same directory.
+	rev, viewRev                     int
+	cancel                           context.CancelFunc
+	loading, busy, stale, projecting bool
+	hoverSeq, hoverRev               int
+	hovering                         bool
+
+	all                          []fileEntry
+	visible                      map[string]fileEntry
+	rows                         *ui.Signal[[]fileEntry]
+	selected                     *ui.Set[string]
+	hidden                       bool
+	address, filter, status      *ui.Signal[string]
+	sort                         *ui.Signal[ui.SortOrder]
+	columns                      *ui.Signal[fileColumns]
+	table, addressBox, filterBox ui.Element
 }
 
 type fileEntry struct {
@@ -42,9 +57,23 @@ type fileEntry struct {
 
 func (a *app) newFilePage(t *tab) *filePage {
 	pane := func(remote bool) *filePane {
-		return &filePane{remote: remote, address: ui.NewSignal(""), rows: ui.NewSignalFunc[[]fileEntry](nil, func(a, b []fileEntry) bool { return false }), selected: ui.NewSet[string](), status: ui.NewSignal("")}
+		return &filePane{
+			remote:   remote,
+			address:  ui.NewSignal(""),
+			filter:   ui.NewSignal(""),
+			status:   ui.NewSignal(""),
+			sort:     ui.NewSignal(ui.SortOrder{Column: "name"}),
+			columns:  ui.NewSignal(fileColumns{}),
+			rows:     ui.NewSignalFunc[[]fileEntry](nil, nil),
+			selected: ui.NewSet[string](),
+		}
 	}
-	return &filePage{local: pane(false), remote: pane(true), split: ui.NewSignal(float32(50))}
+	return &filePage{
+		completed: make(map[string]bool),
+		maximized: ui.NewSignal[*filePane](nil),
+		local:     pane(false), remote: pane(true),
+		split: ui.NewSignal(float32(50)),
+	}
 }
 
 func (a *app) stopBrowser(t *tab) {
@@ -59,7 +88,9 @@ func (a *app) stopBrowser(t *tab) {
 	f.lease = transfer.Lease{}
 	for _, p := range []*filePane{f.local, f.remote} {
 		p.rev++
-		p.loading = false
+		p.loading, p.busy, p.stale, p.projecting = false, false, true, false
+		p.selected.Clear()
+		p.status.Set(a.tr("目录已过期", "Stale listing"))
 	}
 	t.failed.Set(true)
 	t.state.Set(a.tr("已断开 · 目录已过期", "Disconnected · stale listing"))
@@ -74,7 +105,7 @@ func (a *app) startBrowser(t *tab) {
 	f.ctx, f.cancel = ctx, cancel
 	t.failed.Set(false)
 	t.state.Set(a.tr("正在连接…", "Connecting…"))
-	a.readFiles(t, f.local, f.local.dir)
+	a.loadPlaces(t, f.local)
 	target := t.actual
 	// The worker owns the lease even if the app exits before processing Post.
 	a.jobs.Go(func() {
@@ -89,13 +120,16 @@ func (a *app) startBrowser(t *tab) {
 			return
 		}
 		defer lease.Release()
+		if ctx.Err() != nil {
+			return
+		}
 		a.post(func() {
 			if ctx.Err() != nil {
 				return
 			}
 			f.lease, f.online = lease, true
 			t.state.Set(a.tr("已连接", "Connected"))
-			a.readFiles(t, f.remote, f.remote.dir)
+			a.loadPlaces(t, f.remote)
 		})
 		select {
 		case <-ctx.Done():
@@ -114,6 +148,9 @@ func fileNameOK(name string) bool {
 }
 
 func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []fileEntry, error) {
+	if ctx.Err() != nil {
+		return "", nil, ctx.Err()
+	}
 	var err error
 	if dir == "" {
 		if client != nil {
@@ -129,10 +166,28 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 		return "", nil, os.ErrInvalid
 	}
 	dir = path.Clean(dir)
+	if client != nil {
+		dir, err = client.RealPath(dir)
+	} else {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if !path.IsAbs(dir) || dir != path.Clean(dir) {
+		return "", nil, os.ErrInvalid
+	}
 	var infos []os.FileInfo
 	if client != nil {
 		infos, err = client.ReadDirContext(ctx, dir)
 	} else {
+		info, statErr := os.Stat(dir)
+		if statErr != nil {
+			return "", nil, statErr
+		}
+		if !info.IsDir() {
+			return "", nil, os.ErrInvalid
+		}
 		var d *os.File
 		d, err = os.Open(dir)
 		if err == nil {
@@ -146,6 +201,9 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 	entries := make([]fileEntry, 0, len(infos))
 	seen := map[string]bool{}
 	for _, info := range infos {
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
 		name := info.Name()
 		if !fileNameOK(name) || seen[name] {
 			return "", nil, os.ErrInvalid
@@ -153,21 +211,16 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 		seen[name] = true
 		entries = append(entries, fileEntry{info, path.Join(dir, name)})
 	}
-	slices.SortFunc(entries, func(a, b fileEntry) int {
-		if a.IsDir() != b.IsDir() {
-			if a.IsDir() {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.Name(), b.Name())
-	})
 	return dir, entries, ctx.Err()
 }
 
 func (a *app) readFiles(t *tab, p *filePane, dir string) {
+	a.navigateFiles(t, p, dir, 0)
+}
+
+func (a *app) navigateFiles(t *tab, p *filePane, dir string, step int) {
 	f := t.files
-	if f.ctx == nil || f.ctx.Err() != nil || p.remote && !f.online {
+	if p.busy || f.ctx == nil || f.ctx.Err() != nil || p.remote && !f.online {
 		return
 	}
 	if p.cancel != nil {
@@ -185,25 +238,78 @@ func (a *app) readFiles(t *tab, p *filePane, dir string) {
 	if dir != "" && !path.IsAbs(dir) {
 		dir = path.Join(p.dir, dir)
 	}
+	fallback := p.dir == "" || dir == p.dir
 	a.jobs.Go(func() {
 		resolved, entries, err := listFiles(ctx, client, dir)
+		var warning string
+		if err != nil && fallback && ctx.Err() == nil {
+			warning = err.Error()
+			for _, next := range []string{"", "/"} {
+				if next == dir {
+					continue
+				}
+				resolved, entries, err = listFiles(ctx, client, next)
+				if err == nil {
+					break
+				}
+			}
+		}
 		a.post(func() {
 			if ctx.Err() != nil {
 				return
 			}
 			p.loading = false
 			if err != nil {
+				p.stale = p.stale || fallback
 				p.status.Set(err.Error())
 				p.address.Set(p.dir)
 				return
 			}
-			p.dir = resolved
+			if p.dir != resolved {
+				p.selected.Clear()
+				p.filter.Set("")
+				p.remember(resolved, step)
+				a.savePlaces(p)
+			}
+			p.stale = false
 			p.address.Set(resolved)
-			p.selected.Clear()
-			p.rows.Set(entries)
-			p.status.Set(fmt.Sprint(len(entries)) + a.tr(" 项", " items"))
+			p.all = entries
+			p.status.Set(warning)
+			a.projectFiles(t, p)
 		})
 	})
+}
+
+func (p *filePane) ready() bool {
+	return !p.projecting && !p.loading && !p.stale && !p.busy && p.dir != ""
+}
+
+func (p *filePane) selectedEntries() []fileEntry {
+	var out []fileEntry
+	for _, name := range p.selected.PeekKeys() {
+		if e, ok := p.visible[name]; ok {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (a *app) transferSelection(t *tab, p *filePane) {
+	a.transferEntries(t, p, p.selectedEntries())
+}
+
+func (a *app) transferEntries(t *tab, p *filePane, entries []fileEntry) {
+	paths := make([]string, len(entries))
+	for i, e := range entries {
+		if !e.IsDir() && !e.Mode().IsRegular() {
+			a.notice.Set(failure(a.tr("请选择普通文件或文件夹，链接需显式打开", "Select regular files or folders. Open links explicitly.")))
+			return
+		}
+		paths[i] = e.path
+	}
+	if p.ready() {
+		a.sendFiles(t, p, paths, t.files.other(p).dir)
+	}
 }
 
 func (f *filePage) other(p *filePane) *filePane {
@@ -215,17 +321,49 @@ func (f *filePage) other(p *filePane) *filePane {
 
 func (a *app) sendFiles(t *tab, p *filePane, sources []string, dest string) {
 	f := t.files
-	if !f.online || p.loading || f.other(p).loading || dest == "" || len(sources) == 0 {
+	if a.current.Peek() != t || !f.online || !f.other(p).ready() || dest == "" || len(sources) == 0 {
 		a.notice.Set(failure(a.tr("请连接后选择文件及目标目录", "Connect and select files and a destination")))
 		return
 	}
 	a.enqueueFiles(t, !p.remote, sources, dest)
 }
 
-func (a *app) activateFile(t *tab, p *filePane, e fileEntry) {
-	if e.IsDir() {
-		a.readFiles(t, p, e.path)
+// A completed file may appear while the file tab is hidden. Refresh its
+// directory on the next visible queue tick, coalescing files from one batch.
+// Never interrupt navigation, path editing, a dialog or a native drop.
+func (a *app) refreshCompleted(t *tab) {
+	f := t.files
+	if a.current.Peek() != t || !f.online || a.modal.Peek() || a.openMenus > 0 {
 		return
 	}
-	a.sendFiles(t, p, []string{e.path}, t.files.other(p).dir)
+	var local, remote bool
+	for _, task := range a.queue.Snapshot() {
+		if task.State != transfer.Completed || task.Target != t.actual || f.completed[task.ID] {
+			continue
+		}
+		p := f.local
+		if task.Upload {
+			p = f.remote
+		}
+		if p.loading {
+			continue
+		}
+		if path.Dir(task.Destination) == p.dir {
+			if !p.ready() || p.hovering || p.addressBox.FocusWithin() || p.address.Peek() != p.dir {
+				continue
+			}
+			if task.Upload {
+				remote = true
+			} else {
+				local = true
+			}
+		}
+		f.completed[task.ID] = true
+	}
+	if local {
+		a.readFiles(t, f.local, f.local.dir)
+	}
+	if remote {
+		a.readFiles(t, f.remote, f.remote.dir)
+	}
 }
