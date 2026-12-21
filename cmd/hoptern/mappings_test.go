@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -21,9 +22,11 @@ import (
 const loopIP = "127.0.0.1"
 
 type mappingPeer struct {
-	target   int
-	socket   atomic.Pointer[net.Conn]
-	canceled atomic.Int32
+	delay           string
+	waiting, resume chan struct{}
+	target          int
+	socket          atomic.Pointer[net.Conn]
+	canceled        atomic.Int32
 }
 type tcpRequest struct {
 	Host string
@@ -76,6 +79,13 @@ func (p *mappingPeer) requests(server *ssh.ServerConn, requests <-chan *ssh.Requ
 			continue
 		}
 		addr := net.JoinHostPort(loopIP, strconv.Itoa(int(msg.Port)))
+		if req.Type == p.delay {
+			select {
+			case p.waiting <- struct{}{}:
+			default:
+			}
+			<-p.resume
+		}
 		switch {
 		case req.Type == "tcpip-forward" && listener == nil:
 			l, err := net.Listen("tcp4", addr)
@@ -405,4 +415,91 @@ func TestMappingIsolationAndQuit(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Close()
+}
+
+func TestMappingDelayedReplyWithSibling(t *testing.T) {
+	for _, delay := range []string{"tcpip-forward", "cancel-tcpip-forward"} {
+		t.Run(delay, func(t *testing.T) {
+			a, w := fixtureWindow(t)
+			p := loopbackFiles(t, a.dir)
+			t.Cleanup(a.ssh.Close)
+			peer := &mappingPeer{delay: delay, waiting: make(chan struct{}, 1), resume: make(chan struct{})}
+			unblock := sync.OnceFunc(func() { close(peer.resume) })
+			defer unblock()
+			p.forwarding.Store(peer)
+			a.data = a.data.With(p.Profile, false)
+			sibling := profile.Mapping{ID: "sibling", ProfileID: p.ID, Name: "Keep", Kind: profile.SOCKS, ListenIP: loopIP, Port: freePort(t)}
+			a.storeMapping(sibling, true)
+			a.startMapping(sibling)
+			mappingWait(t, w, a.runs[sibling.ID].live.Listening.Load)
+			r := profile.Mapping{ID: "remote", ProfileID: p.ID, Name: "Delayed", Kind: profile.Remote, ListenIP: loopIP, Port: freePort(t), Host: loopIP, TargetPort: 1}
+			a.storeMapping(r, true)
+			a.startMapping(r)
+			run := a.runs[r.ID]
+			if delay == "cancel-tcpip-forward" {
+				mappingWait(t, w, run.live.Listening.Load)
+				a.stopMapping(r.ID)
+			}
+			mappingWait(t, w, func() bool { return len(peer.waiting) > 0 })
+			a.stopMapping(r.ID)
+			mappingWait(t, w, func() bool { return !run.running() })
+			if !errors.Is(run.err, remote.ErrRemoteCancel) || run.live.Listening.Load() {
+				t.Fatal("unconfirmed cancellation not reported", run.err)
+			}
+			a.startMapping(r)
+			mappingWait(t, w, func() bool { return !a.runs[r.ID].running() })
+			if !errors.Is(a.runs[r.ID].err, remote.ErrRemoteListen) {
+				t.Fatal("outstanding address reused")
+			}
+			c, err := net.DialTimeout("tcp", sibling.Listen(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(time.Second))
+			c.Write([]byte{5, 1, 0})
+			var b [2]byte
+			if _, err = io.ReadFull(c, b[:]); err != nil || b != [2]byte{5, 0} {
+				t.Fatal("sibling lost", err)
+			}
+			unblock()
+			mappingWait(t, w, func() bool { return peer.canceled.Load() == 1 })
+			l, err := net.Listen("tcp4", r.Listen())
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.Close()
+		})
+	}
+}
+
+func TestMappingExpiredDisconnectSource(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := loopbackFiles(t, a.dir)
+	t.Cleanup(a.ssh.Close)
+	a.data = a.data.With(p.Profile, false)
+	r := profile.Mapping{ID: "mapped", ProfileID: p.ID, Name: "Keep", Kind: profile.SOCKS, ListenIP: loopIP, Port: freePort(t)}
+	a.storeMapping(r, true)
+	a.startMapping(r)
+	run := a.runs[r.ID]
+	mappingWait(t, w, run.live.Listening.Load)
+	add := func() *tab {
+		session, _ := a.newTab(p.Profile, nil)
+		session.actual = run.target
+		session.generation = run.live.Generation
+		return session
+	}
+	source, other := add(), add()
+	a.confirmDisconnect(p.ID, source)
+	w.Frame()
+	source.failed.Set(true)
+	source.cancel()
+	if e := w.Click("Disconnect"); e != nil {
+		t.Fatal(e)
+	}
+	w.Frame()
+	w.Frame()
+	if a.modal.Peek() || other.failed.Peek() || run.stopping || !a.ssh.Connected(run.target) {
+		t.Fatal("expired source authorized disconnect")
+	}
 }

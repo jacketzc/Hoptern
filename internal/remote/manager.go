@@ -28,13 +28,14 @@ type Manager struct {
 // A transport is one generation of a profile and its connection settings.
 // Manager.mu protects the map, client and counts, never SSH I/O.
 type transport struct {
-	listeners sync.WaitGroup
-	ctx       context.Context
-	cancel    context.CancelFunc
-	dialing   chan struct{}
-	client    *link
-	refs      int // includes pending opens
-	pending   int // setup workers, including any still blocked after cancellation
+	listeners   sync.WaitGroup
+	remoteBinds map[string]bool // includes late SSH replies after local cancellation
+	ctx         context.Context
+	cancel      context.CancelFunc
+	dialing     chan struct{}
+	client      *link
+	refs        int // includes pending opens
+	pending     int // setup workers, including any still blocked after cancellation
 }
 
 func New(dir string) *Manager {

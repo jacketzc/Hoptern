@@ -58,40 +58,88 @@ func (f *Mapping) run(res Reservation, r profile.Mapping, prompts Prompts, chang
 	stop := context.AfterFunc(p.ctx, cancel)
 	defer stop()
 	defer cancel()
-	// SSH listeners and channel closes may block awaiting a peer. Drop
-	// the reference after a grace period even then, so the last owner
-	// can interrupt transport I/O. Never force-close sibling sessions.
-	release := sync.OnceFunc(func() { m.release(t, p, false) })
-	defer release()
-	drained := make(chan struct{})
-	defer close(drained)
-	watch := context.AfterFunc(ctx, func() {
-		select {
-		case <-drained:
-		case <-time.After(time.Second):
-			release()
-		}
-	})
-	defer watch()
+	defer m.release(t, p, false)
 	c, err := m.connect(ctx, t, p, prompts)
 	prompts = Prompts{}
 	m.mu.Lock()
 	if err == nil && (ctx.Err() != nil || m.transports[t] != p) {
 		err = context.Canceled
 	}
+	var address string
 	if err == nil && r.Kind == profile.Remote {
-		p.listeners.Add(1)
-		defer p.listeners.Done()
+		address = (&net.TCPAddr{IP: net.ParseIP(r.ListenIP), Port: r.Port}).String()
+		if p.remoteBinds == nil {
+			p.remoteBinds = make(map[string]bool)
+		}
+		if p.remoteBinds[address] {
+			err = ErrRemoteListen
+		} else {
+			p.remoteBinds[address] = true
+			p.listeners.Add(1)
+		}
 	}
 	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
 
+	// x/crypto/ssh global requests cannot be canceled individually. Leave
+	// the worker responsible for late replies, including closing a late bind.
+	// Keep its address reserved until cleanup, but bound the caller's wait.
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	timeout := t.endpoint().timeout()
+	go func() {
+		err := f.listen(ctx, c, r, timeout, ready, cancel, changed)
+		if r.Kind == profile.Remote {
+			m.mu.Lock()
+			delete(p.remoteBinds, address)
+			m.mu.Unlock()
+			p.listeners.Done()
+		}
+		done <- err
+	}()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+	case <-time.After(timeout):
+		cancel()
+	}
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		select {
+		case err = <-done:
+		case <-time.After(time.Second):
+			f.Listening.Store(false)
+			if r.Kind == profile.Remote {
+				return ErrRemoteCancel
+			}
+			return ctx.Err()
+		}
+	}
+	if err == ErrRemoteCancel {
+		return err
+	}
+	if p.ctx.Err() != nil {
+		return ErrMappingLost
+	}
+	if res.ctx.Err() != nil {
+		return context.Canceled
+	}
+	return err
+}
+
+func (f *Mapping) listen(ctx context.Context, c *link, r profile.Mapping, timeout time.Duration, ready chan<- struct{}, cancel context.CancelFunc, changed func()) error {
+	defer cancel()
+	var err error
 	var l net.Listener
 	if r.Kind == profile.Remote {
 		// Wait for the response even when stopped so a late remote bind
 		// is canceled before reuse. Disconnect bounds this wait.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		l, err = c.ListenTCP(&net.TCPAddr{IP: net.ParseIP(r.ListenIP), Port: r.Port})
 		if err != nil {
 			return ErrRemoteListen
@@ -102,6 +150,7 @@ func (f *Mapping) run(res Reservation, r profile.Mapping, prompts Prompts, chang
 			return err
 		}
 	}
+	close(ready)
 	closed := make(chan error, 1)
 	context.AfterFunc(ctx, func() { closed <- l.Close() })
 	if ctx.Err() == nil {
@@ -121,7 +170,7 @@ func (f *Mapping) run(res Reservation, r profile.Mapping, prompts Prompts, chang
 			in.Close()
 			continue
 		}
-		wg.Go(func() { f.serve(ctx, c, in, r, t.endpoint().timeout(), changed) })
+		wg.Go(func() { f.serve(ctx, c, in, r, timeout, changed) })
 	}
 	f.Listening.Store(false)
 	cancel()
@@ -129,12 +178,6 @@ func (f *Mapping) run(res Reservation, r profile.Mapping, prompts Prompts, chang
 	wg.Wait()
 	if closeErr != nil && r.Kind == profile.Remote {
 		return ErrRemoteCancel
-	}
-	if p.ctx.Err() != nil {
-		return ErrMappingLost
-	}
-	if res.ctx.Err() != nil {
-		return context.Canceled
 	}
 	return err
 }

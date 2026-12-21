@@ -447,7 +447,9 @@ func (a *app) confirmDisconnect(id string, source *tab) {
 		}
 	}
 	maps := a.matchingMappings(id, source)
-	if len(maps) == 0 && len(set) == 0 && (source != nil || n+pages == 0) {
+	// A terminal-scoped action expires with its source. A surviving
+	// mapping alone cannot authorize retirement of unlisted siblings.
+	if len(set) == 0 && (source != nil || len(maps)+n+pages == 0) {
 		return
 	}
 	counts := map[remote.Generation]int{}
