@@ -223,7 +223,7 @@ func TestNoAtomicOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	must(t, os.WriteFile(staged.Destination, []byte("competitor"), 0600))
-	if !errors.Is(fs.commit(t.Context(), &staged), errNoReplace) {
+	if !errors.Is(fs.commit(t.Context(), &staged, func() error { return nil }), errNoReplace) {
 		t.Fatal("publication must fail closed")
 	}
 	checkFile(t, staged.Destination, []byte("competitor"))

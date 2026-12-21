@@ -51,6 +51,9 @@ func (r record) valid() bool {
 	default:
 		return false
 	}
+	if r.Published && (!r.Committing || !r.Sealed || r.Temp == "") {
+		return false
+	}
 	if r.Sealed && (!r.Upload || r.Nonce == "" || r.Offset != r.Size) {
 		return false
 	}

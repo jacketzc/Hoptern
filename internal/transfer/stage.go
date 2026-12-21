@@ -284,7 +284,7 @@ func (fs filesystem) checkSealedName(r *record) error {
 	return nil
 }
 
-func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
+func (fs filesystem) publishRemote(ctx context.Context, r *record, persist func() error) error {
 	if !r.Sealed || r.Nonce == "" {
 		return errStage
 	}
@@ -344,12 +344,22 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 		}
 		return err
 	}
-	// Publication succeeded. Cleanup is confined to private staging. A
-	// failed check leaves the entry intact and never retries publication.
+	// Persist the acknowledged Link before another network round trip.
+	r.Published = true
+	if err := persist(); err != nil {
+		return err
+	}
 	if err = fs.verify(ctx, r.Destination, r, false); err != nil {
 		return err
 	}
-	if err = fs.recoverGuard(ctx, r); err != nil {
+	return fs.cleanStage(ctx, r)
+}
+
+// Commit the cleanup-only phase before the first removal. Even if the
+// process exits mid-cleanup a retry can never publish this payload again.
+func (fs filesystem) markPublished(ctx context.Context, r *record, persist func() error) error {
+	r.Published, r.Sealed = true, true
+	if err := persist(); err != nil {
 		return err
 	}
 	return fs.cleanStage(ctx, r)

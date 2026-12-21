@@ -146,14 +146,23 @@ var errRemoteReplace = errors.Join(errConflict, errors.New("safe remote replacem
 
 var errNoReplace = errors.New("atomic no-replace publication unavailable on this server")
 
-func (fs filesystem) commit(ctx context.Context, r *record) error {
+func (m *Manager) publicationBarrier(ctx context.Context, publish func() error) func() error {
+	return func() error {
+		if err := publish(); err != nil {
+			return err
+		}
+		return m.flush(ctx)
+	}
+}
+
+func (fs filesystem) commit(ctx context.Context, r *record, persist func() error) error {
 	if fs.client != nil {
 		if !r.Replace {
 			if _, ok := fs.client.HasExtension("hardlink@openssh.com"); !ok {
 				return errNoReplace
 			}
 		}
-		return fs.publishRemote(ctx, r)
+		return fs.publishRemote(ctx, r, persist)
 	}
 	// Recheck the local payload after the potentially long destination scan.
 	before, err := fs.stat(r.Temp)
@@ -313,7 +322,22 @@ func (fs filesystem) verify(ctx context.Context, name string, r *record, source 
 	return err
 }
 
-func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error) {
+func (fs filesystem) recoverCommit(ctx context.Context, r *record, persist func() error) (bool, error) {
+	if r.Published {
+		// The user may have moved the file. Only the private links remain
+		// our responsibility, even if the destination no longer exists.
+		if err := persist(); err != nil {
+			return false, err
+		}
+		if err := fs.cleanStage(ctx, r); err != nil {
+			return false, err
+		}
+		if err := fs.verify(ctx, r.Destination, r, false); err != nil {
+			return false, fmt.Errorf("published destination changed, will not republish: %w", err)
+		}
+		return true, nil
+	}
+
 	st, err := fs.stat(r.Temp)
 	if err == nil {
 		if fs.client != nil {
@@ -340,7 +364,7 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error)
 				}
 				if !r.Replace {
 					if err = fs.verify(ctx, r.Destination, r, false); err == nil {
-						if err := fs.cleanStage(ctx, r); err != nil {
+						if err := fs.markPublished(ctx, r, persist); err != nil {
 							return false, err
 						}
 						return true, nil
@@ -367,7 +391,7 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error)
 		if err := fs.recoverGuard(ctx, r); err != nil {
 			return false, err
 		}
-		if err := fs.cleanStage(ctx, r); err != nil {
+		if err := fs.markPublished(ctx, r, persist); err != nil {
 			return false, err
 		}
 	}
@@ -580,5 +604,5 @@ func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, pu
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return dst.commit(ctx, r)
+	return dst.commit(ctx, r, m.publicationBarrier(ctx, publish))
 }

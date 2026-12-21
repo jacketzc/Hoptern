@@ -28,6 +28,7 @@ type record struct {
 	Existing            *destinationVersion `json:",omitempty"`
 	Route               string
 	Replace, Committing bool
+	Published           bool `json:",omitempty"`
 	Owner               objectID
 	Scanned             bool
 	PausedBy            string
@@ -239,6 +240,9 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		return errors.New("invalid new filename")
 	}
 	if action == "rename" {
+		if selected.Published {
+			return errors.New("already published, retry cleanup or cancel")
+		}
 		dest := path.Join(path.Dir(selected.Destination), value)
 		if dest == selected.Temp || dest == selected.Destination || selected.Upload && selected.Temp != "" && dest == path.Dir(selected.Temp) {
 			return errors.New("choose a different destination outside the staging directory")
@@ -458,6 +462,11 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 	err := m.execute(ctx, &r, publish)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if r.Published {
+		// A concurrent host disconnect may have canceled publish(). Keep
+		// the stopped state but never forget the acknowledged publication.
+		j.Published, j.Committing, j.Sealed = true, true, true
+	}
 	if ctx.Err() == nil || err == nil && !r.Directory {
 		r.Policy = j.Policy
 		j.record = r
@@ -569,17 +578,18 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	if !r.Upload {
 		src, dst = dst, src
 	}
-	if err := src.checkParents(r.Source); err != nil {
-		return err
-	}
+
 	if err := dst.checkParents(r.Destination); err != nil {
 		return err
 	}
 	if r.Committing {
-		done, err := dst.recoverCommit(ctx, r)
+		done, err := dst.recoverCommit(ctx, r, m.publicationBarrier(ctx, publish))
 		if err != nil || done {
 			return err
 		}
+	}
+	if err := src.checkParents(r.Source); err != nil {
+		return err
 	}
 	info, err := src.stat(r.Source)
 	if err != nil {

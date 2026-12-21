@@ -157,6 +157,12 @@ func TestCanceledTreeCommitBarrier(t *testing.T) {
 			stage := saved.Records[1]
 			if boundary == "after publication" {
 				ack <- nil
+				select {
+				case cleanup := <-m.barrier:
+					cleanup <- nil
+				case <-time.After(3 * time.Second):
+					t.Fatal("missing cleanup barrier")
+				}
 			} else {
 				cancel()
 			}
@@ -308,12 +314,12 @@ func TestPublishRechecksNames(t *testing.T) {
 		must(t, os.Rename(req.Destination, req.Destination+".old"))
 		must(t, os.WriteFile(req.Destination, []byte("substitute"), 0600))
 	}}
-	if err := dst.commit(ctx, &r); !errors.Is(err, errConflict) || ctx.n != 2 {
+	if err := dst.commit(ctx, &r, func() error { return nil }); !errors.Is(err, errConflict) || ctx.n != 2 {
 		t.Fatal("remote overwrite not refused", err, ctx.n)
 	}
 	checkFile(t, req.Destination, []byte("substitute"))
 	r.Replace = false
-	if err := dst.commit(t.Context(), &r); !errors.Is(err, errConflict) {
+	if err := dst.commit(t.Context(), &r, func() error { return nil }); !errors.Is(err, errConflict) {
 		t.Fatal("link displaced existing name", err)
 	}
 	checkFile(t, req.Destination, []byte("substitute"))
@@ -338,7 +344,7 @@ func TestLocalMutationDuringDestinationScan(t *testing.T) {
 	r.Digest = digest(h)
 	ctx := &duringRead{Context: t.Context(), swap: func() { must(t, os.WriteFile(r.Temp, []byte("changed"), 0600)) }}
 	must(t, dst.conflict(ctx, &r))
-	if dst.commit(t.Context(), &r) == nil {
+	if dst.commit(t.Context(), &r, func() error { return nil }) == nil {
 		t.Fatal("modified payload published")
 	}
 	checkFile(t, req.Destination, make([]byte, 65536))
@@ -391,7 +397,7 @@ func TestRepeatedDisconnectAfterLink(t *testing.T) {
 		l, err := fixture(t.Context(), req.Target)
 		must(t, err)
 		ctx := &duringRead{Context: t.Context(), n: at, swap: func() { l.Client.Close() }}
-		done, err := (filesystem{l.Client}).recoverCommit(ctx, &r)
+		done, err := (filesystem{l.Client}).recoverCommit(ctx, &r, func() error { return nil })
 		l.Release()
 		if done || !networkError(err) || !r.Committing {
 			t.Fatal("lost intent during verification", at, err)
@@ -403,7 +409,7 @@ func TestRepeatedDisconnectAfterLink(t *testing.T) {
 	lost, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	duringFinal := &duringRead{Context: lost, swap: func() { cancel(net.ErrClosed) }}
-	done, err := (filesystem{lease.Client}).recoverCommit(duringFinal, &r)
+	done, err := (filesystem{lease.Client}).recoverCommit(duringFinal, &r, func() error { return nil })
 	lease.Release()
 	if done || !errors.Is(err, context.Canceled) || !r.Committing {
 		t.Fatal("lease loss discarded intent", err)
@@ -412,7 +418,7 @@ func TestRepeatedDisconnectAfterLink(t *testing.T) {
 	interrupted, err := fixture(t.Context(), req.Target)
 	must(t, err)
 	cleanup := &duringRead{Context: t.Context(), n: -2, swap: func() { interrupted.Client.Close() }}
-	done, err = (filesystem{interrupted.Client}).recoverCommit(cleanup, &r)
+	done, err = (filesystem{interrupted.Client}).recoverCommit(cleanup, &r, func() error { return nil })
 	interrupted.Release()
 	if done || !networkError(err) || !r.Committing {
 		t.Fatal("lost cleanup obligation", err)
@@ -426,7 +432,7 @@ func TestRepeatedDisconnectAfterLink(t *testing.T) {
 	last, err := fixture(t.Context(), req.Target)
 	must(t, err)
 	defer last.Release()
-	if done, err := (filesystem{last.Client}).recoverCommit(t.Context(), &r); !done || err != nil {
+	if done, err := (filesystem{last.Client}).recoverCommit(t.Context(), &r, func() error { return nil }); !done || err != nil {
 		t.Fatal("unrecognized publication", err)
 	}
 	if _, err := os.Stat(path.Dir(r.Temp)); !errors.Is(err, os.ErrNotExist) {
@@ -461,8 +467,58 @@ func TestLocalMutationDuringFinalDigest(t *testing.T) {
 		must(t, err)
 		must(t, os.Chtimes(r.Temp, st.ModTime(), st.ModTime()))
 	}}
-	if err := dst.commit(ctx, &r); err == nil || ctx.n != 2 {
+	if err := dst.commit(ctx, &r, func() error { return nil }); err == nil || ctx.n != 2 {
 		t.Fatal("accepted modified first chunk", err)
 	}
 	checkFile(t, req.Destination, []byte("original"))
+}
+
+func TestPublishedCleanupAfterMove(t *testing.T) {
+	req := request(t, true, []byte("payload"))
+	dir := t.TempDir()
+	store := path.Join(dir, "transfers")
+	must(t, os.Mkdir(store, 0700))
+	j := newJob(req, newID(), "", fingerprint(req.Target))
+	m := &Manager{dir: store, acquire: fixture, jobs: []*job{j}, barrier: make(chan chan error)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	j.cancel = cancel
+	done := make(chan struct{})
+	go func() { defer close(done); m.run(ctx, j, j.record) }()
+	for phase := range 2 {
+		select {
+		case ack := <-m.barrier:
+			must(t, m.save())
+			if phase == 0 {
+				ack <- nil
+			} else {
+				ack <- net.ErrClosed
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing publication barrier", phase)
+		}
+	}
+	<-done
+	shutdownTimer := j.retry
+	if shutdownTimer != nil {
+		shutdownTimer.Stop()
+	}
+	saved, err := readManifest(path.Join(store, "tasks.json"))
+	must(t, err)
+	if len(saved.Records) != 1 || !saved.Records[0].Published {
+		t.Fatal("cleanup phase missing")
+	}
+	temp := saved.Records[0].Temp
+	checkFile(t, temp, []byte("payload"))
+	must(t, os.Rename(req.Destination, req.Destination+".moved"))
+	restored := queue(t, dir, fixture)
+	restored.Reconnect(req.Target)
+	await(t, restored, 0, state(Failed))
+	checkFile(t, req.Destination+".moved", []byte("payload"))
+	if _, err := os.Stat(req.Destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("republished moved file")
+	}
+	if _, err := os.Stat(path.Dir(temp)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("private links retained")
+	}
 }
