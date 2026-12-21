@@ -423,11 +423,13 @@ func (a *app) requestDisconnect(p profile.Profile) { a.confirmDisconnect(p.ID, n
 
 func (a *app) confirmDisconnect(id string, source *tab) {
 	set := a.affected(id, source)
-	n := a.pendingTasks(id)
-	pages := 0
-	for _, t := range a.tabs {
-		if t.files != nil && t.p.ID == id {
-			pages++
+	n, pages := 0, 0
+	if source == nil {
+		n = a.pendingTasks(id)
+		for _, t := range a.tabs {
+			if t.files != nil && t.p.ID == id {
+				pages++
+			}
 		}
 	}
 	if len(set) == 0 && (source != nil || n+pages == 0) {
@@ -452,7 +454,9 @@ func (a *app) confirmDisconnect(id string, source *tab) {
 			a.confirmDisconnect(id, source)
 			return
 		}
-		a.stopFiles(id)
+		if source == nil {
+			a.stopFiles(id)
+		}
 		for _, t := range set {
 			t.cancel()
 			t.failed.Set(true)

@@ -89,9 +89,9 @@ func queueCan(task transfer.Task, action string) bool {
 	switch action {
 	case "pause":
 		return task.State == transfer.Queued || task.State == transfer.Running ||
-			task.State == transfer.Verifying || task.State == transfer.Waiting || task.State == transfer.Disconnected
+			task.State == transfer.Verifying || task.State == transfer.Waiting
 	case "resume":
-		return task.State == transfer.Paused || task.State == transfer.Disconnected || task.State == transfer.Waiting
+		return task.State == transfer.Paused || task.State == transfer.Disconnected
 	case "retry":
 		return task.State == transfer.Failed
 	case "cancel":
@@ -179,8 +179,7 @@ func (a *app) queueToolbar(v *queueView, tasks func() []transfer.Task, scope *re
 			if host != "" {
 				m.Separator()
 				m.Item(a.tr("断开主机…", "Disconnect host…")).OnClick(func() {
-					a.ask(a.tr("断开此档案的主机连接？终端会话将结束，传输将暂停。", "Disconnect this profile? Terminal sessions will end and transfers will pause."),
-						a.tr("断开", "Disconnect"), func() { a.disconnect(host) }, nil)
+					a.disconnect(host)
 				})
 			}
 		}, a.menuOptions())
@@ -213,6 +212,7 @@ func (a *app) queuePerform(ids []string, action string, batch bool) {
 	if batch {
 		message = a.tr("取消此批次的所有未完成传输？", "Cancel all unfinished transfers in this batch?")
 	}
+	message += a.tr("\n已创建的临时文件将保留。", "\nExisting temporary files will be retained.")
 	a.ask(message, a.queueActionLabel(action), apply, nil)
 }
 
@@ -255,6 +255,7 @@ func (a *app) queueDetails(id string) {
 		return
 	}
 	conflict := task.State == transfer.Conflict
+	restart := task.State == transfer.Failed && !task.Directory
 	title := a.tr("传输详情", "Transfer details")
 	if conflict {
 		title = a.tr("处理传输冲突", "Resolve transfer conflict")
@@ -265,7 +266,7 @@ func (a *app) queueDetails(id string) {
 	a.show(&dialog{build: func() {
 		resolve := func(action string) {
 			current, ok := a.queueFind(task.ID)
-			if !ok || current.State != transfer.Conflict || current.Request != task.Request ||
+			if !ok || current.State != task.State || current.Request != task.Request ||
 				current.Reason != task.Reason || current.ExistingSize != task.ExistingSize ||
 				!current.ExistingModified.Equal(task.ExistingModified) {
 				problem.Set(a.tr("任务已更新。请关闭后重新打开详情。", "The transfer changed. Close and reopen its details."))
@@ -310,15 +311,21 @@ func (a *app) queueDetails(id string) {
 				ui.Text(task.Reason).Style(s.TextColor(danger))
 			}
 		})
-		if conflict {
+		if restart {
+			ui.Text(a.tr("另存将从头传输并保留原临时文件。", "Save as restarts the transfer and keeps the original partial file."))
+		}
+		if conflict || restart {
 			field(a.tr("新文件名", "New file name"), name)
-			if task.Batch != "" {
+			if conflict && task.Batch != "" {
 				ui.Checkbox(applyBatch, a.tr("仅应用于本批次（重命名仅改单项）", "Apply within this batch (rename affects this item)"))
 			}
 			ui.Text(problem).Style(s.TextColor(danger))
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 			ui.Button(a.tr("关闭", "Close")).OnClick(func() { a.finish() })
+			if restart {
+				ui.Button(a.tr("另存并重新开始", "Restart as")).OnClick(func() { resolve("rename") })
+			}
 			if conflict {
 				ui.Button(a.tr("取消传输", "Cancel transfer")).OnClick(func() { resolve("cancel") })
 				ui.Button(a.tr("跳过", "Skip")).OnClick(func() { resolve("skip") })

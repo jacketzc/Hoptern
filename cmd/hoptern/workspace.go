@@ -454,7 +454,13 @@ func (a *app) tabMenu(m *ui.Menu, t *tab) {
 	}
 	if t.local == nil {
 		if _, ok := a.saved(t.p.ID); ok {
-			m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() { a.openFiles(t.p) })
+			m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() {
+				if !a.currentRoute(t.actual) {
+					a.notice.Set(failure(a.tr("连接设置已变更，请从连接树打开", "Connection settings changed. Open from Connections.")))
+					return
+				}
+				a.openFiles(t.p)
+			})
 		} else if t.temporary {
 			m.Item(a.tr("文件管理 · 请先保存档案", "Files · save profile first")).OnClick(func() { a.saveTemporary(t) })
 		}
@@ -474,7 +480,10 @@ func (a *app) tabMenu(m *ui.Menu, t *tab) {
 			m.Item(a.tr("另存为档案", "Save as profile")).OnClick(func() { a.saveTemporary(t) })
 		}
 		if !t.failed.Peek() {
-			m.Item(a.tr("断开主机", "Disconnect host") + " · " + endpoint(t.p)).OnClick(func() { a.confirmDisconnect(t.p.ID, t) })
+			m.Item(a.tr("断开此终端连接", "Disconnect this terminal connection") + " · " + endpoint(t.p)).OnClick(func() { a.confirmDisconnect(t.p.ID, t) })
+			if _, ok := a.saved(t.p.ID); ok {
+				m.Item(a.tr("断开档案全部连接", "Disconnect all profile sessions")).OnClick(func() { a.disconnect(t.p.ID) })
+			}
 		}
 	}
 	m.Item(a.tr("关闭标签", "Close tab")).OnClick(func() { a.closeTab(t) })

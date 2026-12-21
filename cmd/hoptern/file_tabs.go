@@ -187,8 +187,9 @@ func (a *app) stopFiles(id string) {
 	if a.queue == nil {
 		return
 	}
-	cleanup := a.filePool.Block(id)
+	// Revoke dispatch and mark interruptions before a channel can return an I/O error.
 	a.queue.Disconnect(id)
+	cleanup := a.filePool.Block(id)
 	for _, t := range a.tabs {
 		if t.files != nil && t.actual.ID == id {
 			a.stopBrowser(t)
