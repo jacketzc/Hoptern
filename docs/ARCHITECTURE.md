@@ -6,7 +6,8 @@ Hoptern runs as one Go desktop process. The product uses the root Go module. Kee
 | --- | --- |
 | `cmd/hoptern` | Process startup, library loading, desktop shell, menus, dialogs, terminal tabs and UI state |
 | `internal/profile` | Connection data, address parsing, preferences, exclusive access and atomic saves |
-| `internal/remote` | SSH authentication, host trust, shared connections, PTY channels and cleanup |
+| `internal/remote` | SSH authentication, host trust, shared connections, PTY channels, independent file pool and cleanup |
+| `internal/transfer` | Background file scheduler, directory scans, checkpoint verification and publication |
 | `internal/credential` | Linux Secret Service sessions, bound references and scoped deletion |
 | `internal/localpty` | Linux account shell resolution, PTY, session leadership and child cleanup |
 | `assets` | Embedded brand and icon SVGs, mappings and licenses |
@@ -29,8 +30,12 @@ Connection identity is a comparable snapshot of both endpoints including effecti
 
 Configuration version 2 preserves M1 IDs and slash paths. Explicit groups hold empty folders and fold state. Recent connections reference the original IDs. A single writer publishes immutable snapshots by atomic rename. A remembered secret is bound to the profile and route identity. Replacement first creates a fresh item, then commits the new reference and retirement queue before removing the old item. Unconfirmed creates keep a cleanup-only reference. Locked services leave cleanup pending. Interactive replies never enter profile storage.
 
-## Future boundaries
+## File connections and tasks
 
-File transfers will use a separate file transport and persistent task records so closing a terminal cannot interrupt a transfer. Forwarding rules and running listeners have distinct lifetimes. These responsibilities are planned and do not require empty packages.
+A FilePool uses its own SSH manager and shares the existing dial, authentication and known-host checks. A browser and each running task lease separate subsystem channels on the same effective route. Browser cancellation releases only that lease. The last reference closes the route. Profile disconnect stops queue dispatch before retiring file transports. A terminal generation can retire independently. The optional OpenSSH copy-data operation runs on a dedicated channel of the authenticated browser connection, with exclusive staging and no shell commands.
 
-When UI changes start spanning packages, extract one coherent component at a time into `internal`. Keep build and behavior changes separate from moves.
+The application owns one transfer manager. Jobs keep stable batch, parent and task IDs. Each worker advances a sequential SHA-256 checkpoint after acknowledged writes. The scheduler admits four concurrent files, at most two per profile, and keeps retry timers outside active slots. Both queue views consume immutable snapshots at up to four updates per second. Scanned directories retain child records until the tree has settled. Re-enumeration skips known children and never follows links recursively.
+
+The profile lock covers a versioned transfer manifest and its recovery copy. One writer serializes atomic updates and flushes commit intent before publication. The route digest covers the original credential versions. Saved records omit credential references and startup only rebinds matching profiles. Recovery validates host fingerprints, source state, both content prefixes and staging ownership before payload writes. Uncertain results stay visible for intervention. Completion and cancellation normally last only for the current process.
+
+Forwarding rules and running listeners remain outside the file and terminal lifetimes.

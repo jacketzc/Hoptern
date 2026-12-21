@@ -21,6 +21,16 @@ For the VT integration cases, build first and set `MYGO_GHOSTTY_VT="$PWD/dist/li
 
 On Linux the default is `~/.config/hoptern/` or `$XDG_CONFIG_HOME/hoptern/`. The current app stores profile data and preferences in `profiles.json`, host trust in `known_hosts` and uses a configuration lock. Passwords and private-key passphrases default to session input. Explicitly saved credentials use Linux Secret Service via github.com/godbus/dbus/v5 v5.2.2 (BSD-2-Clause). The profile may store a key path. Never include configuration files, terminal output, real hostnames, network addresses or credentials in public examples or screenshots.
 
+## File tests and storage
+
+The profile lock also protects `transfers/tasks.json`, its recovery copy and per-profile `places-*.json` files. These contain private paths and connection metadata. Keep them out of version control and reports. Transfer payloads stay on the source and destination filesystems. The Linux implementation uses openat2 and renameat2. SFTP uses github.com/pkg/sftp v1.13.9 (BSD-2-Clause) and github.com/kr/fs v0.1.0 (BSD-3-Clause). Include their license notices with packaged binaries.
+
+Run the loopback interruption and restart checks with the normal build tag. The file tab test needs the verified terminal library. The server-side copy tests use a local OpenSSH sftp-server executable when installed.
+
+```sh
+MYGO_GHOSTTY_VT="$PWD/dist/libghostty-vt.so" go test -race -count=1 -tags mygo_noinspector -v -run 'Test(FileResume|FileTabLifetime|DisconnectFileTasks|ServerSideCopy)' ./cmd/hoptern
+```
+
 ## Repository hygiene
 
 Keep only maintained source, tests, reusable build tools, licensed assets and current documentation under version control. Unit tests live beside their Go packages. Put generated outputs in `dist/` and transient run evidence or milestone notes in `.build/`. Keep receipts and review transcripts in the local development session. Add new packages, packaging files or workflows only with their first working use.
