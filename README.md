@@ -41,7 +41,11 @@ Use Upload, Download, Ctrl+Enter or drag between panes. You can drop files and f
 
 The activity bar’s **Transfers** page and the file tab’s bottom panel share one queue. Closing a tab leaves transfers running. Use the task menu for progress, pause, resume, retry and conflict decisions. The queue menu sets a global speed limit in bytes per second (zero means unlimited). Disconnecting the whole profile pauses its transfers. Manual pauses survive reconnects. After restart, open Transfers and explicitly resume pending work.
 
-Uploads and downloads use private staging files. Resume rechecks both host keys where applicable, the connection settings, source and staged content. A changed prefix stops the transfer. Use a new name to restart safely. Canceling retains partial files. New uploads require atomic no-replace support via `hardlink@openssh.com`. SFTP cannot atomically limit replacement to the approved file. For upload conflicts, rename the incoming file, skip it or cancel.
+Uploads and downloads use private staging files. Resume rechecks both host keys where applicable, the connection settings, source and staged content. A changed prefix stops the transfer. Use a new name to restart safely. The queue distinguishes source checks, staging checks, published data verification and cleanup. Reaching 100% of payload bytes does not mean these checks have finished.
+
+Cancel keeps partial files by default. For a single file still transferring, you can request removal of verified temporary files in the cancel dialog. Check the resulting status. If ownership is uncertain or the connection drops, cleanup stops. Offline, paused, batch and committing tasks do not offer removal.
+
+New file and folder uploads require `hardlink@openssh.com` version 1 for exclusive publication. Without it, Hoptern blocks the upload before creating remote directories or sending file data. Downloads remain available. Remote directories and links cannot be moved or renamed safely with the available SFTP operations. SFTP cannot atomically limit replacement to the approved file. For upload conflicts, rename the incoming file, skip it or cancel.
 
 ## Scope
 

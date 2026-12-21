@@ -301,7 +301,7 @@ func (a *app) queueRow(v *queueView, row queueRow, live func() transfer.Task, si
 		}
 		ui.Text(func() string {
 			task := live()
-			status := a.queueState(task.State)
+			status := a.queueStatus(task)
 			if task.State == transfer.Completed {
 				return status + " · 100%"
 			}

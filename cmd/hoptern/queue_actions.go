@@ -15,6 +15,45 @@ import (
 	"github.com/jacketzc/Hoptern/internal/transfer"
 )
 
+func (a *app) uploadUnavailable() string {
+	return a.tr("服务器缺少安全上传所需的硬链接扩展（hardlink@openssh.com v1）。可下载或改用支持该扩展的服务器。", "Uploads require hardlink@openssh.com v1. Downloads remain available. Choose another server for uploads.")
+}
+
+func (a *app) queueStatus(t transfer.Task) string {
+	if t.State == transfer.Verifying {
+		switch t.Phase {
+		case transfer.CheckSource:
+			return a.tr("复核源文件", "Checking source")
+		case transfer.CheckStage:
+			return a.tr("校验临时文件", "Checking staging")
+		case transfer.CheckPublished:
+			return a.tr("校验已上传文件", "Checking upload")
+		case transfer.CheckCleanup:
+			return a.tr("核对并清理", "Verifying cleanup")
+		case transfer.CheckRecovery:
+			return a.tr("核对上次提交", "Checking publication")
+		case transfer.CheckPrefix:
+			return a.tr("核对断点", "Checking checkpoint")
+		}
+	}
+	if t.State == transfer.Canceled {
+		switch t.Reason {
+		case transfer.CancelChecking:
+			return a.tr("取消中 · 核实临时文件", "Canceling · checking files")
+		case transfer.CancelRemoved:
+			return a.tr("已取消 · 已清理", "Canceled · removed")
+		case transfer.CancelIncomplete:
+			return a.tr("已取消 · 清理未完成", "Canceled · cleanup incomplete")
+		default:
+			return a.tr("已取消 · 保留临时文件", "Canceled · files kept")
+		}
+	}
+	if t.State == transfer.Failed && t.UploadUnavailable {
+		return a.tr("不支持上传", "Upload unavailable")
+	}
+	return a.queueState(t.State)
+}
+
 func (a *app) queueState(state string) string {
 	switch state {
 	case transfer.Queued:
@@ -212,8 +251,30 @@ func (a *app) queuePerform(ids []string, action string, batch bool) {
 	if batch {
 		message = a.tr("取消此批次的所有未完成传输？", "Cancel all unfinished transfers in this batch?")
 	}
-	message += a.tr("\n已创建的临时文件将保留。", "\nExisting temporary files will be retained.")
-	a.ask(message, a.queueActionLabel(action), apply, nil)
+	canClean := false
+	if !batch && len(ids) == 1 {
+		task, ok := a.queueFind(ids[0])
+		canClean = ok && task.CanClean
+	}
+	clean := ui.NewSignal(false)
+	a.show(&dialog{build: func() {
+		ui.Text(message)
+		if canClean {
+			ui.Checkbox(clean, a.tr("核实归属后删除此任务的临时文件", "Remove this transfer’s temporary files after verification"))
+			ui.Text(a.tr("默认保留。断线或无法确认归属时停止清理。", "Kept by default. Cleanup stops on disconnect or uncertain ownership."))
+		} else {
+			ui.Text(a.tr("保留临时文件。仅单个正在传输的文件可申请清理，提交中的任务不会被中止。", "Keep temporary files. Cleanup requires a single active file. Publication in progress cannot be interrupted."))
+		}
+		a.actions(func() {
+			ui.PrimaryButton(a.queueActionLabel(action)).OnClick(func() {
+				a.finish()
+				if clean.Peek() {
+					action = "cancel-clean"
+				}
+				apply()
+			})
+		})
+	}})
 }
 
 func (a *app) queueLimit() {
@@ -255,7 +316,7 @@ func (a *app) queueDetails(id string) {
 		return
 	}
 	conflict := task.State == transfer.Conflict
-	restart := task.State == transfer.Failed && !task.Directory
+	restart := task.State == transfer.Failed && !task.Directory && !task.UploadUnavailable && !task.InCommit
 	title := a.tr("传输详情", "Transfer details")
 	if conflict {
 		title = a.tr("处理传输冲突", "Resolve transfer conflict")
@@ -302,7 +363,7 @@ func (a *app) queueDetails(id string) {
 			if task.Upload {
 				direction = a.tr("上传", "Upload")
 			}
-			ui.Text(direction + " · " + a.queueState(task.State))
+			ui.Text(direction + " · " + a.queueStatus(task))
 			ui.Text(a.tr("来源", "Source") + " · " + fileText(task.Source))
 			ui.Text(queueBytes(task.Size) + " · " + queueTimestamp(task.Modified)).Style(s.TextColor(muted))
 			ui.Text(a.tr("目标", "Destination") + " · " + fileText(task.Destination))
@@ -313,7 +374,9 @@ func (a *app) queueDetails(id string) {
 				}
 				ui.Text(destinationInfo).Style(s.TextColor(muted))
 			}
-			if task.Reason != "" {
+			if task.UploadUnavailable && task.State == transfer.Failed {
+				ui.Text(a.uploadUnavailable()).Style(s.TextColor(danger))
+			} else if task.Reason != "" {
 				ui.Text(fileText(task.Reason)).Style(s.TextColor(danger))
 			}
 		})

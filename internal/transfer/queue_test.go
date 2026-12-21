@@ -195,22 +195,31 @@ func TestNoAtomicOverwrite(t *testing.T) {
 	r := request(t, true, []byte("new"))
 	must(t, os.WriteFile(r.Destination, []byte("old"), 0600))
 	must(t, m.Enqueue([]Request{r}))
-	j := await(t, m, 0, state(Conflict))
-	if m.Action(j.ID, "overwrite", "", false) == nil {
-		t.Fatal("unsafe overwrite allowed")
-	}
-	await(t, m, 0, func(j Task) bool { return j.State == Conflict && strings.Contains(j.Reason, "unavailable") })
-	checkFile(t, r.Destination, []byte("old"))
-	must(t, m.Action(j.ID, "rename", "safe", false))
-	j = await(t, m, 0, state(Failed))
-	if !strings.Contains(j.Reason, "no-replace") {
-		t.Fatal(j.Reason)
-	}
-	if _, err := os.Stat(j.Destination); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("unsafe rename fallback")
+	j := await(t, m, 0, state(Failed))
+	if !j.UploadUnavailable || !strings.Contains(j.Reason, "no-replace") || m.Action(j.ID, "overwrite", "", false) == nil || m.Action(j.ID, "rename", "safe", false) == nil {
+		t.Fatal("unsafe upload choice", j.Reason)
 	}
 	checkFile(t, r.Destination, []byte("old"))
-
+	for i, folder := range []bool{false, true} {
+		next := request(t, true, []byte("source"))
+		if folder {
+			next.Source = t.TempDir()
+			next.SourceDir = true
+			must(t, os.Mkdir(path.Join(next.Source, "nested"), 0700))
+		}
+		must(t, m.Enqueue([]Request{next}))
+		failed := await(t, m, i+1, state(Failed))
+		if !failed.UploadUnavailable || failed.FirstWriteOffset != -1 || failed.Offset != 0 {
+			t.Fatal("sent data before capability check")
+		}
+		if _, err := os.Lstat(next.Destination); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("created unsupported destination", err)
+		}
+	}
+	download := request(t, false, []byte("still available"))
+	must(t, m.Enqueue([]Request{download}))
+	await(t, m, 3, state(Completed))
+	checkFile(t, download.Destination, []byte("still available"))
 	// Inject a competing creation after the last absence check. The v3
 	// server implements ordinary rename with a replacing os.Rename.
 	l, err := fixture(t.Context(), r.Target)
@@ -218,12 +227,12 @@ func TestNoAtomicOverwrite(t *testing.T) {
 	defer l.Release()
 	fs := filesystem{l.Client}
 	staged := record{Task: Task{Request: r}, Temp: r.Source, Sealed: true}
-	staged.Destination = j.Destination
+	staged.Destination = path.Join(path.Dir(j.Destination), "safe")
 	if _, err = fs.stat(staged.Destination); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 	must(t, os.WriteFile(staged.Destination, []byte("competitor"), 0600))
-	if !errors.Is(fs.commit(t.Context(), &staged, func() error { return nil }), errNoReplace) {
+	if !errors.Is(fs.commit(t.Context(), &staged, func() error { return nil }, func() error { return nil }), errNoReplace) {
 		t.Fatal("publication must fail closed")
 	}
 	checkFile(t, staged.Destination, []byte("competitor"))

@@ -40,4 +40,8 @@ The profile lock covers a versioned transfer manifest and its recovery copy. One
 
 Queue admission records whether the selected source is a directory. A type change requires a fresh selection. A parent with discovered children cannot change destination independently. SFTP v3 and OpenSSH POSIX rename cannot compare and replace a specific approved object atomically. Uploads therefore publish only by exclusive hard link. Existing targets require rename, skip or cancellation.
 
+For uploads the unsealed payload is hashed on the same verified handle that trims the private marker after the durable commit barrier. The sealed payload, published file and two private names are independently checked. SFTP v3 exposes no stable inode or content generation for sharing proof across truncation, publication and removal. Download verification reopens the source to detect edits that preserve length and timestamp. Bounded parallel SFTP reads apply to verification blocks. Payload writes and checkpoint advancement remain sequential.
+
+Cancellation keeps partials by default. Explicit removal runs only on a live writer before commit. It never opens a replacement connection. Local cleanup checks the original inode and claims it without replacement. Remote cleanup challenges both private names with a fresh marker written through the original handle outside the payload. Cleanup permission does not survive a restart.
+
 Forwarding rules and running listeners remain outside the file and terminal lifetimes.

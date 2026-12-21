@@ -167,6 +167,10 @@ func (a *app) enqueueTyped(t *tab, upload bool, sources []string, destDir string
 		return
 	}
 	lease := t.files.lease
+	if upload && !remote.SupportsHardlink(lease.Client) {
+		a.notice.Set(failure(a.uploadUnavailable()))
+		return
+	}
 	batch := make([]transfer.Request, 0, len(sources))
 	for _, source := range sources {
 		batch = append(batch, transfer.Request{Target: t.actual, Source: source, SourceDir: dirs[source], Destination: path.Join(destDir, path.Base(source)), Upload: upload, HostKey: lease.HostKey, JumpKey: lease.JumpKey})

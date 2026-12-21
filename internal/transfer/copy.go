@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/pkg/sftp"
 	"golang.org/x/sys/unix"
 )
@@ -111,7 +112,7 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 	if errors.Is(err, os.ErrNotExist) {
 		r.Replace, r.Existing = false, nil
 		if fs.client != nil {
-			if _, ok := fs.client.HasExtension("hardlink@openssh.com"); !ok {
+			if !remote.SupportsHardlink(fs.client) {
 				return errNoReplace
 			}
 		}
@@ -144,7 +145,7 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 
 var errRemoteReplace = errors.Join(errConflict, errors.New("safe remote replacement unavailable, rename or skip"))
 
-var errNoReplace = errors.New("atomic no-replace publication unavailable on this server")
+var errNoReplace = errors.New("upload unavailable: server lacks hardlink@openssh.com v1 for no-replace publication; use another server or download instead")
 
 func (m *Manager) publicationBarrier(ctx context.Context, publish func() error) func() error {
 	return func() error {
@@ -155,14 +156,14 @@ func (m *Manager) publicationBarrier(ctx context.Context, publish func() error) 
 	}
 }
 
-func (fs filesystem) commit(ctx context.Context, r *record, persist func() error) error {
+func (fs filesystem) commit(ctx context.Context, r *record, persist func() error, progress func() error) error {
 	if fs.client != nil {
 		if !r.Replace {
-			if _, ok := fs.client.HasExtension("hardlink@openssh.com"); !ok {
+			if !remote.SupportsHardlink(fs.client) {
 				return errNoReplace
 			}
 		}
-		return fs.publishRemote(ctx, r, persist)
+		return fs.publishRemote(ctx, r, persist, progress)
 	}
 	// Recheck the local payload after the potentially long destination scan.
 	before, err := fs.stat(r.Temp)
@@ -220,7 +221,13 @@ func digest(h hash.Hash) string { return hex.EncodeToString(h.Sum(nil)) }
 
 func prefix(ctx context.Context, f file, size int64, want string) (hash.Hash, error) {
 	h := sha256.New()
-	buf := make([]byte, 32768)
+	// Let pkg/sftp overlap four bounded READ requests during verification.
+	// Payload writes and checkpoint advancement remain strictly sequential.
+	block := 32768
+	if _, remoteFile := f.(*sftp.File); remoteFile && size >= 4*32768 {
+		block *= 4
+	}
+	buf := make([]byte, block)
 	for off := int64(0); off < size; {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -486,9 +493,19 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 			return err
 		}
 	}
+	checkpoint := func() error {
+		e := publish()
+		if !errors.Is(e, errDiscard) {
+			return e
+		}
+		if err := dst.discard(ctx, r, out); err != nil {
+			return err
+		}
+		return errDiscarded
+	}
 	r.VerifiedOffset = r.Offset
 	r.State = Running
-	if err = publish(); err != nil {
+	if err = checkpoint(); err != nil {
 		return err
 	}
 	start, base := time.Now(), r.Offset
@@ -521,12 +538,12 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 			r.Speed = int64(float64(r.Offset-base) / elapsed.Seconds())
 			start, base = time.Now(), r.Offset
 		}
-		if err = publish(); err != nil {
+		if err = checkpoint(); err != nil {
 			return err
 		}
 	}
-	r.State, r.Speed = Verifying, 0
-	if err = publish(); err != nil {
+	r.State, r.Speed, r.Phase = Verifying, 0, CheckSource
+	if err = checkpoint(); err != nil {
 		return err
 	}
 	if f, ok := out.(*os.File); ok {
@@ -561,7 +578,17 @@ func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, pu
 	if err != nil {
 		return err
 	}
-	if err = dst.verify(ctx, r.Temp, r, false); err != nil {
+	r.Phase = CheckStage
+	if err = publish(); err != nil {
+		return err
+	}
+	// For uploads seal hashes the exact open handle after durable intent,
+	// before trimming. An earlier full read cannot authorize that operation.
+	if dst.client == nil {
+		if err = dst.verify(ctx, r.Temp, r, false); err != nil {
+			return err
+		}
+	} else if err = r.owns(before); err != nil {
 		return err
 	}
 	if err = dst.conflict(ctx, r); err != nil {
@@ -594,7 +621,7 @@ func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, pu
 	if st.Size() != before.Size() || !st.ModTime().Equal(before.ModTime()) {
 		return errors.New("partial file changed before commit")
 	}
-	if dst.client != nil {
+	if dst.client != nil && !r.Sealed {
 		if err = dst.seal(ctx, r); err != nil {
 			return err
 		}
@@ -606,5 +633,8 @@ func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, pu
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return dst.commit(ctx, r, m.publicationBarrier(ctx, publish))
+	return dst.commit(ctx, r, func() error {
+		r.Phase = CheckPublished
+		return m.publicationBarrier(ctx, publish)()
+	}, publish)
 }

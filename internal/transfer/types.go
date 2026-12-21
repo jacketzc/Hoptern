@@ -24,7 +24,25 @@ type Request struct {
 	Source, Destination string // absolute paths including final name
 	HostKey, JumpKey    string
 }
+
+// Phase is transient. A recovered worker always starts fresh verification.
+type Phase string
+
+const (
+	CheckPrefix    Phase = "prefix"
+	CheckSource    Phase = "source"
+	CheckStage     Phase = "staging"
+	CheckPublished Phase = "published"
+	CheckCleanup   Phase = "cleanup"
+	CheckRecovery  Phase = "recovery"
+)
+
 type Task struct {
+	Phase             Phase `json:"-"`
+	InCommit          bool  `json:"-"`
+	CanClean          bool  `json:"-"`
+	UploadUnavailable bool  `json:",omitempty"`
+
 	Request
 	ID, Batch, Parent, State, Reason  string
 	Size, Offset, Speed, ExistingSize int64

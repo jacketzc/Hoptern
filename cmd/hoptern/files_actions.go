@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 	"github.com/pkg/sftp"
 )
@@ -37,16 +38,28 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 	})
 	other := t.files.other(p)
 	otherRev := other.rev
-	m.Item(a.transferVerb(p) + "    Ctrl+Enter").Disabled(none || !t.files.online || !p.ready() || !other.ready()).OnClick(func() {
-		if active() && other.rev == otherRev {
-			a.transferEntries(t, p, entries)
-		}
-	})
+	if !p.remote && t.files.online && !remote.SupportsHardlink(t.files.lease.Client) {
+		m.Item(a.tr("上传不可用 · 缺少硬链接扩展", "Uploads unavailable · no hard-link support")).Disabled(true)
+	} else {
+		m.Item(a.transferVerb(p) + "    Ctrl+Enter").Disabled(none || !t.files.online || !p.ready() || !other.ready()).OnClick(func() {
+			if active() && other.rev == otherRev {
+				a.transferEntries(t, p, entries)
+			}
+		})
+	}
 	m.Separator()
 	item(a.tr("新建文件", "New file"), "touch", false)
 	item(a.tr("新建文件夹", "New folder")+"    F7", "mkdir", false)
-	item(a.tr("重命名", "Rename")+"    F2", "rename", !one)
-	item(a.tr("移动到…", "Move to…")+"    F6", "move", none)
+	var moveErr error
+	if p.remote && !none {
+		moveErr = remoteMoveSupport(t.files.lease.Client, entries)
+	}
+	if moveErr != nil {
+		m.Item(a.moveUnavailable(moveErr)).Disabled(true)
+	} else {
+		item(a.tr("重命名", "Rename")+"    F2", "rename", !one)
+		item(a.tr("移动到…", "Move to…")+"    F6", "move", none)
+	}
 	if p.remote {
 		if t.files.lease.CopyData == nil {
 			m.Item(a.tr("服务器不支持安全复制", "Safe server-side copy unavailable")).Disabled(true)
@@ -107,6 +120,13 @@ func (a *app) fileAction(t *tab, p *filePane, op string) {
 	}
 }
 
+func (a *app) moveUnavailable(err error) string {
+	if errors.Is(err, errRemoteEntry) {
+		return a.tr("目录和链接缺少安全的远程改名或移动方式", "No safe remote rename or move for folders and links")
+	}
+	return a.tr("移动和改名需要服务器硬链接支持", "Move and rename require server hard links")
+}
+
 func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 	if len(entries) == 0 && op != "touch" && op != "mkdir" {
 		return
@@ -116,6 +136,12 @@ func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 	var c *sftp.Client
 	if p.remote {
 		c = t.files.lease.Client
+		if op == "move" || op == "rename" {
+			if err := remoteMoveSupport(c, entries); err != nil {
+				a.notice.Set(failure(a.moveUnavailable(err)))
+				return
+			}
+		}
 	}
 	run := func(value string) {
 		if !p.ready() || p.rev != rev || ctx.Err() != nil || a.current.Peek() != t {
@@ -137,8 +163,8 @@ func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 				p.busy = false
 				if err != nil && a.current.Peek() == t {
 					reason := fileText(err.Error())
-					if err == errRemoteMove {
-						reason = a.tr("远程移动和重命名仅支持普通文件，且服务器须支持硬链接", "Remote move and rename require regular files and server hard-link support")
+					if err == errRemoteMove || err == errRemoteEntry {
+						reason = a.moveUnavailable(err)
 					}
 					a.notice.Set(failure(reason))
 				}
@@ -260,7 +286,7 @@ func (a *app) activateFile(t *tab, p *filePane, e fileEntry) {
 // hard link only after copy-data closes both handles and the size agrees.
 func copyRemoteFiles(ctx context.Context, l transfer.Lease, dir, dest string, entries []fileEntry) error {
 	c := l.Client
-	if c == nil || l.CopyData == nil {
+	if !remote.SupportsHardlink(c) || l.CopyData == nil {
 		return errors.ErrUnsupported
 	}
 	for _, e := range entries {

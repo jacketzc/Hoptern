@@ -39,6 +39,16 @@ func (f *FilePool) Block(id string) func() {
 
 func (f *FilePool) Close() { f.manager.Close() }
 
+// SupportsHardlink is the negotiated v1 no-replace primitive. Ordinary
+// SFTP v3 Rename can replace entries, and POSIX rename explicitly does.
+func SupportsHardlink(c *sftp.Client) bool {
+	if c == nil {
+		return false
+	}
+	v, ok := c.HasExtension("hardlink@openssh.com")
+	return ok && v == "1"
+}
+
 type FileSession struct {
 	Client           *sftp.Client
 	HostKey, JumpKey string
@@ -126,7 +136,7 @@ func openSubsystem(ctx context.Context, l *link, release func()) (FileSession, e
 		ch.Close()
 		return FileSession{}, errors.New("SFTP subsystem unavailable")
 	}
-	client, err := sftp.NewClientPipe(ch, ch, sftp.UseConcurrentReads(false))
+	client, err := sftp.NewClientPipe(ch, ch, sftp.MaxConcurrentRequestsPerFile(4))
 	if err != nil {
 		stop()
 		ch.Close()
@@ -140,7 +150,7 @@ func openSubsystem(ctx context.Context, l *link, release func()) (FileSession, e
 	}()
 	s := FileSession{Client: client, HostKey: l.fingerprint, Done: done, Release: release}
 	if _, ok := client.HasExtension("copy-data"); ok {
-		if _, safe := client.HasExtension("hardlink@openssh.com"); safe {
+		if SupportsHardlink(client) {
 			slot := make(chan struct{}, 1)
 			s.CopyData = func(source, partial string, length int64) error {
 				if err := ctx.Err(); err != nil {

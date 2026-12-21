@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/pkg/sftp"
 	"golang.org/x/sys/unix"
 )
@@ -135,14 +136,8 @@ func runFileOp(ctx context.Context, c *sftp.Client, op, dir, value string, entri
 		return os.ErrInvalid
 	}
 	if c != nil && (op == "move" || op == "rename") {
-		if version, ok := c.HasExtension("hardlink@openssh.com"); !ok || version != "1" {
-			return errRemoteMove
-		}
-		// Reject mixed selections before moving the first item.
-		for _, e := range entries {
-			if e.FileInfo == nil || !e.Mode().IsRegular() {
-				return errRemoteMove
-			}
+		if err := remoteMoveSupport(c, entries); err != nil {
+			return err
 		}
 	}
 	for _, e := range entries {
@@ -187,7 +182,24 @@ func runFileOp(ctx context.Context, c *sftp.Client, op, dir, value string, entri
 	return nil
 }
 
-var errRemoteMove = fmt.Errorf("safe remote moves require regular files and SFTP hard-link support: %w", errors.ErrUnsupported)
+var (
+	errRemoteMove  = fmt.Errorf("remote move requires hardlink@openssh.com v1: %w", errors.ErrUnsupported)
+	errRemoteEntry = fmt.Errorf("no atomic no-replace rename for remote directories or links: %w", errors.ErrUnsupported)
+)
+
+// Reject mixed selections before the first mutation. Neither ordinary v3
+// rename nor posix-rename promises exclusive creation for these types.
+func remoteMoveSupport(c *sftp.Client, entries []fileEntry) error {
+	for _, e := range entries {
+		if e.FileInfo == nil || !e.Mode().IsRegular() {
+			return errRemoteEntry
+		}
+	}
+	if !remote.SupportsHardlink(c) {
+		return errRemoteMove
+	}
+	return nil
+}
 
 // SFTP v3 timestamps only resolve seconds. A newly linked destination
 // pins the selected content even if a competing writer replaces the source.

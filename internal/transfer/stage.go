@@ -8,6 +8,7 @@ import (
 	"path"
 	"time"
 
+	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/pkg/sftp"
 )
 
@@ -31,7 +32,7 @@ func (fs filesystem) privateDir(dir string) error {
 }
 
 func (fs filesystem) newRemotePartial(r *record) (file, error) {
-	if _, ok := fs.client.HasExtension("hardlink@openssh.com"); !ok {
+	if !remote.SupportsHardlink(fs.client) {
 		return nil, errNoReplace
 	}
 	name := remotePartial(r.Destination, newID())
@@ -284,7 +285,7 @@ func (fs filesystem) checkSealedName(r *record) error {
 	return nil
 }
 
-func (fs filesystem) publishRemote(ctx context.Context, r *record, persist func() error) error {
+func (fs filesystem) publishRemote(ctx context.Context, r *record, persist, progress func() error) error {
 	if !r.Sealed || r.Nonce == "" {
 		return errStage
 	}
@@ -350,6 +351,10 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record, persist func(
 		return err
 	}
 	if err = fs.verify(ctx, r.Destination, r, false); err != nil {
+		return err
+	}
+	r.Phase = CheckCleanup
+	if err := progress(); err != nil {
 		return err
 	}
 	return fs.cleanStage(ctx, r)

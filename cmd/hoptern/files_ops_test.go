@@ -425,3 +425,69 @@ func TestFilesMoveSwapDuringRead(t *testing.T) {
 		t.Fatal("replacement removed")
 	}
 }
+
+func TestMoveCapabilityMatrix(t *testing.T) {
+	for _, links := range []bool{false, true} {
+		ext := []string{"posix-rename@openssh.com"}
+		if links {
+			ext = append(ext, "hardlink@openssh.com")
+		}
+		if err := sftp.SetSFTPExtensions(ext...); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		c := browserSFTP(t, dir)
+		if err := sftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com"); err != nil {
+			t.Fatal(err)
+		}
+		to := path.Join(dir, "to")
+		if err := os.Mkdir(to, 0700); err != nil {
+			t.Fatal(err)
+		}
+		regular := path.Join(dir, "file")
+		if err := os.WriteFile(regular, []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("file", path.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path.Join(dir, "nested"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		entry := func(name string) fileEntry {
+			p := path.Join(dir, name)
+			info, err := c.Lstat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fileEntry{info, p}
+		}
+		for _, name := range []string{"nested", "link"} {
+			if err := runFileOp(t.Context(), c, "move", dir, to, []fileEntry{entry("file"), entry(name)}); !errors.Is(err, errRemoteEntry) {
+				t.Fatal("mixed selection", err)
+			}
+			if err := runFileOp(t.Context(), c, "rename", dir, "other", []fileEntry{entry(name)}); !errors.Is(err, errRemoteEntry) {
+				t.Fatal("unsafe rename", err)
+			}
+			if _, err := c.Lstat(path.Join(dir, "other")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("created destination")
+			}
+		}
+		if target, err := c.ReadLink(path.Join(dir, "link")); err != nil || target != "file" {
+			t.Fatal("link changed")
+		}
+		if b, err := os.ReadFile(regular); err != nil || string(b) != "keep" {
+			t.Fatal("source changed")
+		}
+		err := runFileOp(t.Context(), c, "move", dir, to, []fileEntry{entry("file")})
+		if links && err != nil || !links && !errors.Is(err, errRemoteMove) {
+			t.Fatal("incorrect capability decision", err)
+		}
+		if links {
+			regular = path.Join(to, "file")
+		}
+		if b, err := os.ReadFile(regular); err != nil || string(b) != "keep" {
+			t.Fatal("content changed")
+		}
+	}
+}

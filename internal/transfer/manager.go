@@ -41,6 +41,7 @@ type job struct {
 	retry    *time.Timer
 	failures int
 	mismatch bool
+	discard  bool
 }
 
 // Manager owns all mutable queue state. Workers operate on private copies,
@@ -124,6 +125,8 @@ func (m *Manager) Snapshot() []Task {
 	out := make([]Task, len(m.jobs))
 	for i, j := range m.jobs {
 		out[i] = j.Task
+		out[i].InCommit = j.Committing || j.Published
+		out[i].CanClean = j.canClean() && !m.blocked[j.Target.ID] && !m.closing
 	}
 	m.mu.Unlock()
 	aggregate(out)
@@ -236,10 +239,22 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 	if selected == nil {
 		return os.ErrNotExist
 	}
+	if action == "cancel-clean" {
+		if batch || !selected.canClean() || m.blocked[selected.Target.ID] {
+			return errors.New("cleanup unavailable, keep temporary files instead")
+		}
+		selected.discard = true
+		selected.State, selected.Reason, selected.Speed = Canceled, CancelChecking, 0
+		m.changed()
+		return nil
+	}
 	if action == "rename" && !basename(value) {
 		return errors.New("invalid new filename")
 	}
 	if action == "rename" {
+		if selected.UploadUnavailable {
+			return errNoReplace
+		}
 		if selected.Published {
 			return errors.New("already published, retry cleanup or cancel")
 		}
@@ -342,6 +357,9 @@ func (m *Manager) Disconnect(id string) {
 	defer m.changed()
 	m.blocked[id] = true
 	for _, j := range m.jobs {
+		if j.Target.ID == id && j.discard {
+			j.cancel()
+		}
 		if j.Target.ID == id && active(j.State) {
 			j.stop(Disconnected, "host disconnected")
 		}
@@ -357,11 +375,14 @@ func (m *Manager) Reconnect(t remote.Target) {
 	delete(m.blocked, t.ID)
 	route := fingerprint(t)
 	for _, j := range m.jobs {
-		if j.Target.ID != t.ID || terminal(j.State) {
+		if j.Target.ID != t.ID || terminal(j.State) && !j.discard {
 			continue
 		}
 		j.mismatch = j.Route != route
 		if j.mismatch {
+			if j.discard {
+				j.cancel()
+			}
 			if active(j.State) {
 				j.stop(Disconnected, "profile changed")
 			}
@@ -381,6 +402,9 @@ func (m *Manager) Close(ctx context.Context) error {
 	if !m.closing {
 		m.closing = true
 		for _, j := range m.jobs {
+			if j.discard {
+				j.cancel()
+			}
 			if active(j.State) {
 				j.stop(Disconnected, "application closed")
 			}
@@ -432,7 +456,7 @@ func (m *Manager) schedule() {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		j.cancel = cancel
-		j.State = Waiting
+		j.State, j.Reason = Waiting, ""
 		j.VerifiedOffset, j.FirstWriteOffset = -1, -1
 		occupied[key(j)] = true
 		busy++
@@ -451,6 +475,9 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if j.discard {
+			return errDiscard
+		}
 		if j.State != r.State || j.Offset == 0 && r.Offset > 0 || time.Since(last) > time.Second {
 			last = time.Now()
 			m.changed()
@@ -467,7 +494,13 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 		// the stopped state but never forget the acknowledged publication.
 		j.Published, j.Committing, j.Sealed = true, true, true
 	}
-	if ctx.Err() == nil || err == nil && !r.Directory {
+	if j.discard {
+		j.discard = false
+		j.Reason = CancelIncomplete
+		if errors.Is(err, errDiscarded) {
+			j.Reason = errDiscarded.Error()
+		}
+	} else if ctx.Err() == nil || err == nil && !r.Directory {
 		r.Policy = j.Policy
 		j.record = r
 		switch {
@@ -494,6 +527,7 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 		}
 	}
 	j.Speed = 0
+	j.Phase = ""
 	j.cancel()
 	j.cancel = nil
 	m.schedule()
@@ -570,7 +604,10 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 		return errors.New("file connection identity mismatch")
 	}
 	r.HostKey, r.JumpKey = l.HostKey, l.JumpKey
-	r.State = Verifying
+	r.State, r.Phase, r.UploadUnavailable = Verifying, CheckPrefix, false
+	if r.Committing {
+		r.Phase = CheckRecovery
+	}
 	if err := publish(); err != nil {
 		return err
 	}
@@ -587,6 +624,12 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 		if err != nil || done {
 			return err
 		}
+	}
+	// Never create even an empty directory before upload admission.
+	// Reconciliation of previous publications above requires no new link.
+	if r.Upload && !remote.SupportsHardlink(l.Client) {
+		r.UploadUnavailable = true
+		return errNoReplace
 	}
 	if err := src.checkParents(r.Source); err != nil {
 		return err

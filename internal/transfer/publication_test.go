@@ -314,12 +314,12 @@ func TestPublishRechecksNames(t *testing.T) {
 		must(t, os.Rename(req.Destination, req.Destination+".old"))
 		must(t, os.WriteFile(req.Destination, []byte("substitute"), 0600))
 	}}
-	if err := dst.commit(ctx, &r, func() error { return nil }); !errors.Is(err, errConflict) || ctx.n != 2 {
+	if err := dst.commit(ctx, &r, func() error { return nil }, func() error { return nil }); !errors.Is(err, errConflict) || ctx.n != 2 {
 		t.Fatal("remote overwrite not refused", err, ctx.n)
 	}
 	checkFile(t, req.Destination, []byte("substitute"))
 	r.Replace = false
-	if err := dst.commit(t.Context(), &r, func() error { return nil }); !errors.Is(err, errConflict) {
+	if err := dst.commit(t.Context(), &r, func() error { return nil }, func() error { return nil }); !errors.Is(err, errConflict) {
 		t.Fatal("link displaced existing name", err)
 	}
 	checkFile(t, req.Destination, []byte("substitute"))
@@ -344,7 +344,7 @@ func TestLocalMutationDuringDestinationScan(t *testing.T) {
 	r.Digest = digest(h)
 	ctx := &duringRead{Context: t.Context(), swap: func() { must(t, os.WriteFile(r.Temp, []byte("changed"), 0600)) }}
 	must(t, dst.conflict(ctx, &r))
-	if dst.commit(t.Context(), &r, func() error { return nil }) == nil {
+	if dst.commit(t.Context(), &r, func() error { return nil }, func() error { return nil }) == nil {
 		t.Fatal("modified payload published")
 	}
 	checkFile(t, req.Destination, make([]byte, 65536))
@@ -467,7 +467,7 @@ func TestLocalMutationDuringFinalDigest(t *testing.T) {
 		must(t, err)
 		must(t, os.Chtimes(r.Temp, st.ModTime(), st.ModTime()))
 	}}
-	if err := dst.commit(ctx, &r, func() error { return nil }); err == nil || ctx.n != 2 {
+	if err := dst.commit(ctx, &r, func() error { return nil }, func() error { return nil }); err == nil || ctx.n != 2 {
 		t.Fatal("accepted modified first chunk", err)
 	}
 	checkFile(t, req.Destination, []byte("original"))

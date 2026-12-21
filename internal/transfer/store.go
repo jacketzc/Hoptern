@@ -145,6 +145,9 @@ func (m *Manager) load() error {
 	}
 	m.limit = data.Limit
 	for _, r := range data.Records {
+		if r.State == Canceled && r.Reason == CancelChecking {
+			r.Reason = CancelIncomplete
+		}
 		if active(r.State) {
 			r.State, r.Reason = Disconnected, "reconnect to verify saved transfer"
 		}

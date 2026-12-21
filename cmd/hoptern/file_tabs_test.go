@@ -27,6 +27,7 @@ type filePeer struct {
 	profile.Profile
 	root             string
 	openSSH          atomic.Bool
+	meter            atomic.Pointer[fileMeter]
 	sessions, shells atomic.Int32
 	socket           atomic.Pointer[net.Conn]
 }
@@ -99,6 +100,9 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 									r.Reply(true, nil)
 									cmd.Run()
 									return
+								}
+								if meter := p.meter.Load(); meter != nil {
+									ch = &meterChannel{Channel: ch, meter: meter}
 								}
 								srv, err := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(p.root))
 								if err != nil {
@@ -330,4 +334,66 @@ func TestDisconnectFileTasks(t *testing.T) {
 	wait(func() bool { return a.queue.Snapshot()[0].State == transfer.Completed })
 	a.closeTab(page)
 	w.Frame()
+}
+
+func TestQueueCleanupDialog(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		t.Run(map[bool]string{false: "keep", true: "remove"}[remove], func(t *testing.T) {
+			a, w := fixtureWindow(t)
+			peer := loopbackFiles(t, a.dir)
+			a.data = a.data.With(peer.Profile, false)
+			if err := a.initFiles(); err != nil {
+				t.Fatal(err)
+			}
+			a.watchQueue()
+			a.queue.SetLimit(64 * 1024)
+			source := filepath.Join(t.TempDir(), "item")
+			if err := os.WriteFile(source, make([]byte, 256<<10), 0600); err != nil {
+				t.Fatal(err)
+			}
+			req := transfer.Request{Target: destination(a.data, peer.Profile), Source: source, Destination: filepath.Join(peer.root, "item"), Upload: true}
+			if err := a.queue.Enqueue([]transfer.Request{req}); err != nil {
+				t.Fatal(err)
+			}
+			wait := func(cond func(transfer.Task) bool) transfer.Task {
+				for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+					w.Frame()
+					task := a.queue.Snapshot()[0]
+					if cond(task) {
+						return task
+					}
+				}
+				t.Fatal("cleanup timed out", a.queue.Snapshot()[0].Reason)
+				return transfer.Task{}
+			}
+			j := wait(func(task transfer.Task) bool { return task.CanClean })
+			a.queuePerform([]string{j.ID}, "cancel", false)
+			w.Frame()
+			w.Frame()
+			if remove {
+				if err := w.Click("Remove this transfer’s temporary files after verification"); err != nil {
+					t.Fatal(err)
+				}
+				w.Frame()
+			}
+			if err := w.Click("Cancel transfer"); err != nil {
+				t.Fatal(err)
+			}
+			j = wait(func(task transfer.Task) bool {
+				return task.State == transfer.Canceled && task.Reason != transfer.CancelChecking
+			})
+			items, err := os.ReadDir(peer.root)
+			if err != nil || remove != (len(items) == 0) || remove != (j.Reason == transfer.CancelRemoved) {
+				t.Fatal(j.Reason, len(items), err)
+			}
+			if _, err = os.Stat(req.Destination); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("published after cancel")
+			}
+			for _, phase := range []transfer.Phase{transfer.CheckSource, transfer.CheckStage, transfer.CheckPublished, transfer.CheckCleanup} {
+				if a.queueStatus(transfer.Task{State: transfer.Verifying, Phase: phase}) == "Verifying" {
+					t.Fatal("missing phase", phase)
+				}
+			}
+		})
+	}
 }
