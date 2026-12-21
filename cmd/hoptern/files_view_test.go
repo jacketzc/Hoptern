@@ -329,3 +329,39 @@ func TestFilesDialogs(t *testing.T) {
 	}
 	w.Key(0, ui.KeyEscape)
 }
+
+func TestFilesNestedLinkNavigation(t *testing.T) {
+	dir := t.TempDir()
+	expected := path.Join(dir, "actual")
+	if err := os.MkdirAll(path.Join(expected, "inner"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("actual/inner", path.Join(dir, "step")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("step/..", path.Join(dir, "follow")); err != nil {
+		t.Fatal(err)
+	}
+	c := browserSFTP(t, dir)
+	a, v, w := browserWindow(t)
+	v.files.lease.Client = c
+	for _, p := range []*filePane{v.files.local, v.files.remote} {
+		a.readFiles(v, p, dir)
+		awaitFiles(t, w, p)
+		e, ok := p.visible[path.Join(dir, "follow")]
+		if !ok {
+			t.Fatal("missing link")
+		}
+		a.activateFile(v, p, e)
+		a.jobs.Wait()
+		w.Frame()
+		w.Frame()
+		if err := w.Click("Follow directory link"); err != nil {
+			t.Fatal(err)
+		}
+		awaitFiles(t, w, p)
+		if p.dir != expected {
+			t.Fatalf("link resolved to wrong directory (remote=%t): %s", p.remote, p.dir)
+		}
+	}
+}

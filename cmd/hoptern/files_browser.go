@@ -148,6 +148,55 @@ func fileNameOK(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }
 
+// Some servers implement REALPATH as lexical cleanup. Resolve links before
+// processing ".." on those paths, retaining one round trip for normal paths.
+func remoteDirectory(ctx context.Context, c *sftp.Client, dir string) (string, error) {
+	if !strings.Contains(dir+"/", "/../") {
+		return c.RealPath(dir)
+	}
+	current := "/"
+	links := 0
+	for dir != "" {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		var part string
+		part, dir, _ = strings.Cut(dir, "/")
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			current = path.Dir(current)
+			continue
+		}
+		next := path.Join(current, part)
+		info, err := c.Lstat(next)
+		if err != nil {
+			return "", err
+		}
+		if info.IsDir() {
+			current = next
+			continue
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return "", unix.ENOTDIR
+		}
+		links++
+		if links > 40 {
+			return "", unix.ELOOP
+		}
+		target, err := c.ReadLink(next)
+		if err != nil {
+			return "", err
+		}
+		if path.IsAbs(target) {
+			current = "/"
+		}
+		dir = target + "/" + dir
+	}
+	return c.RealPath(current)
+}
+
 func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []fileEntry, error) {
 	if ctx.Err() != nil {
 		return "", nil, ctx.Err()
@@ -166,9 +215,8 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 	if !path.IsAbs(dir) {
 		return "", nil, os.ErrInvalid
 	}
-	dir = path.Clean(dir)
 	if client != nil {
-		dir, err = client.RealPath(dir)
+		dir, err = remoteDirectory(ctx, client, dir)
 	} else {
 		dir, err = filepath.EvalSymlinks(dir)
 	}
@@ -231,8 +279,9 @@ func (a *app) navigateFiles(t *tab, p *filePane, dir string, step int) {
 	if p.remote {
 		client = f.lease.Client
 	}
-	if dir != "" && !path.IsAbs(dir) {
-		dir = path.Join(p.dir, dir)
+	if dir != "" && !path.IsAbs(dir) && p.dir != "" {
+		// Joining lexically here would collapse "link/.." too early.
+		dir = strings.TrimSuffix(p.dir, "/") + "/" + dir
 	}
 	fallback := p.dir == "" || dir == p.dir
 	a.jobs.Go(func() {

@@ -117,7 +117,11 @@ func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 				}
 				p.busy = false
 				if err != nil && a.current.Peek() == t {
-					a.notice.Set(failure(fileText(err.Error())))
+					reason := fileText(err.Error())
+					if err == errRemoteMove {
+						reason = a.tr("远程移动和重命名仅支持普通文件，且服务器须支持硬链接", "Remote move and rename require regular files and server hard-link support")
+					}
+					a.notice.Set(failure(reason))
 				}
 				a.readFiles(t, p, dir)
 			})
@@ -177,9 +181,6 @@ func (a *app) fileProperties(t *tab, p *filePane, e fileEntry) {
 				ui.Button(a.tr("进入链接目录", "Follow directory link")).OnClick(func() {
 					a.finish()
 					if p.rev == rev && ctx.Err() == nil {
-						if !path.IsAbs(target) {
-							target = path.Join(p.dir, target)
-						}
 						a.readFiles(t, p, target)
 					}
 				})

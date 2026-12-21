@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path"
 	"testing"
@@ -153,7 +154,7 @@ func TestFilesOpCopyRejectsFIFOSwap(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := path.Join(t.TempDir(), "source")
-			dest := path.Join(t.TempDir(), "copy")
+			dest := t.TempDir()
 			if err := tc.makeSource(source); err != nil {
 				t.Fatal(err)
 			}
@@ -169,7 +170,7 @@ func TestFilesOpCopyRejectsFIFOSwap(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := make(chan error, 1)
-			go func() { result <- copyLocalTree(t.Context(), fileEntry{info, source}, dest) }()
+			go func() { result <- copyLocalEntry(t.Context(), fileEntry{info, source}, dest) }()
 			select {
 			case err := <-result:
 				if !errors.Is(err, tc.want) {
@@ -178,8 +179,184 @@ func TestFilesOpCopyRejectsFIFOSwap(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("copy blocked opening a FIFO")
 			}
-			if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Lstat(path.Join(dest, info.Name())); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("copy created a destination: %v", err)
+			}
+		})
+	}
+}
+
+// Interpose on the actual SFTP mutation after the browser's preflight.
+type competingMove struct {
+	sftp.FileCmder
+	replaceSource bool
+}
+
+func (m competingMove) Filecmd(r *sftp.Request) error {
+	if r.Method != "Link" && r.Method != "Rename" {
+		return m.FileCmder.Filecmd(r)
+	}
+	if m.replaceSource {
+		if err := m.FileCmder.Filecmd(r); err != nil {
+			return err
+		}
+		if err := m.FileCmder.Filecmd(&sftp.Request{Method: "Remove", Filepath: r.Filepath}); err != nil {
+			return err
+		}
+		return m.FileCmder.Filecmd(&sftp.Request{Method: "Rename", Filepath: "/other", Target: r.Filepath})
+	}
+	if err := m.FileCmder.Filecmd(&sftp.Request{Method: "Rename", Filepath: "/other", Target: r.Target}); err != nil {
+		return err
+	}
+	if r.Method == "Rename" {
+		// Model the replacing Rename used by sftp.NewServer on Linux.
+		return m.FileCmder.(sftp.PosixRenameFileCmder).PosixRename(r)
+	}
+	return m.FileCmder.Filecmd(r)
+}
+
+func TestFilesRemoteMoveRaces(t *testing.T) {
+	for _, tc := range []struct {
+		name, op, value, dest string
+		replaceSource         bool
+	}{
+		{"rename-existing", "rename", "target", "/target", false},
+		{"move-existing", "move", "/folder", "/folder/source", false},
+		{"changed-source", "rename", "target", "/target", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handlers := sftp.InMemHandler()
+			handlers.FileCmd = competingMove{handlers.FileCmd, tc.replaceSource}
+			left, right := net.Pipe()
+			server := sftp.NewRequestServer(left, handlers)
+			go server.Serve()
+			t.Cleanup(func() { right.Close(); server.Close() })
+			c, err := sftp.NewClientPipe(right, right)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if err := c.Mkdir("/folder"); err != nil {
+				t.Fatal(err)
+			}
+			for name, data := range map[string]string{"/source": "one", "/other": "other"} {
+				f, err := c.Create(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.Write([]byte(data)); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			info, err := c.Lstat("/source")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = runFileOp(t.Context(), c, tc.op, "/", tc.value, []fileEntry{{info, "/source"}})
+			want := os.ErrExist
+			sourceSize, destSize := int64(3), int64(5)
+			if tc.replaceSource {
+				want = unix.ESTALE
+				sourceSize, destSize = destSize, sourceSize
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("expected %v, got %v", want, err)
+			}
+			for name, size := range map[string]int64{"/source": sourceSize, tc.dest: destSize} {
+				info, err := c.Lstat(name)
+				if err != nil || info.Size() != size {
+					t.Fatalf("lost or replaced %s: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestFilesRemoteMoveUnsupported(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(path.Join(dir, "folder"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("folder", path.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	c := browserSFTP(t, dir)
+	_, entries, err := listFiles(t.Context(), c, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if err := runFileOp(t.Context(), c, "rename", dir, "new", []fileEntry{e}); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("unsafe rename: %v", err)
+		}
+		if err := checkFileEntry(c, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFilesCopyStageReplacement(t *testing.T) {
+	for _, replace := range []string{"directory", "item"} {
+		t.Run(replace, func(t *testing.T) {
+			dest := t.TempDir()
+			temp, err := os.MkdirTemp(dest, ".hoptern-copy-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(temp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			dir, err := root.Open(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dir.Close()
+			identity, err := dir.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage := copyStage{root: root, identity: identity}
+			src := path.Join(t.TempDir(), "item")
+			if err := os.WriteFile(src, []byte("source"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stage.copyLocalTree(t.Context(), fileEntry{info, src}, "item"); err != nil {
+				t.Fatal(err)
+			}
+			item := path.Join(temp, "item")
+			if replace == "directory" {
+				if err := os.Rename(temp, temp+".moved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(temp, 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(item, item+".moved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(item, []byte("unrelated"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			final := path.Join(dest, "item")
+			err = stage.publish(t.Context(), dir, "item", final)
+			stage.cleanup()
+			if !errors.Is(err, unix.ESTALE) {
+				t.Fatalf("accepted replacement: %v", err)
+			}
+			if _, err := os.Lstat(final); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("published replacement")
+			}
+			if data, err := os.ReadFile(item); err != nil || string(data) != "unrelated" {
+				t.Fatal("removed replacement")
 			}
 		})
 	}
