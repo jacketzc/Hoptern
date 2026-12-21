@@ -41,7 +41,7 @@ Use Upload, Download, Ctrl+Enter or drag between panes. You can drop files and f
 
 The activity bar’s **Transfers** page and the file tab’s bottom panel share one queue. Closing a tab leaves transfers running. Use the task menu for progress, pause, resume, retry and conflict decisions. The queue menu sets a global speed limit in bytes per second (zero means unlimited). Disconnecting the whole profile pauses its transfers. Manual pauses survive reconnects. After restart, open Transfers and explicitly resume pending work.
 
-Uploads and downloads use private staging files. Resume rechecks both host keys where applicable, the connection settings, source and staged content. A changed prefix stops the transfer. Use a new name to restart safely. Canceling retains partial files. New uploads require atomic no-replace support via `hardlink@openssh.com`. Replacing an existing remote file additionally requires approval and `posix-rename@openssh.com`. Use a different destination if those operations are unavailable.
+Uploads and downloads use private staging files. Resume rechecks both host keys where applicable, the connection settings, source and staged content. A changed prefix stops the transfer. Use a new name to restart safely. Canceling retains partial files. New uploads require atomic no-replace support via `hardlink@openssh.com`. SFTP cannot atomically limit replacement to the approved file. For upload conflicts, rename the incoming file, skip it or cancel.
 
 ## Scope
 

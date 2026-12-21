@@ -38,4 +38,6 @@ The application owns one transfer manager. Jobs keep stable batch, parent and ta
 
 The profile lock covers a versioned transfer manifest and its recovery copy. One writer serializes atomic updates and flushes commit intent before publication. The route digest covers the original credential versions. Saved records omit credential references and startup only rebinds matching profiles. Recovery validates host fingerprints, source state, both content prefixes and staging ownership before payload writes. Uncertain results stay visible for intervention. Completion and cancellation normally last only for the current process.
 
+Queue admission records whether the selected source is a directory. A type change requires a fresh selection. A parent with discovered children cannot change destination independently. SFTP v3 and OpenSSH POSIX rename cannot compare and replace a specific approved object atomically. Uploads therefore publish only by exclusive hard link. Existing targets require rename, skip or cancellation.
+
 Forwarding rules and running listeners remain outside the file and terminal lifetimes.

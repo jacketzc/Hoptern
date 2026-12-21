@@ -179,14 +179,22 @@ func TestTamper(t *testing.T) {
 				m := queue(t, dir, fixture)
 				data := bytes.Repeat([]byte("untouched"), 50000)
 				r := request(t, up, data)
-				must(t, os.WriteFile(r.Destination, []byte("old"), 0600))
+				if !up {
+					must(t, os.WriteFile(r.Destination, []byte("old"), 0600))
+				}
 				m.SetLimit(100000)
 				must(t, m.Enqueue([]Request{r}))
-				j := await(t, m, 0, state(Conflict))
-				must(t, m.Action(j.ID, "overwrite", "", false))
+				var j Task
+				if !up {
+					j = await(t, m, 0, state(Conflict))
+					must(t, m.Action(j.ID, "overwrite", "", false))
+				}
 				await(t, m, 0, mid)
 				shutdown(t, m)
 				name := m.jobs[0].Temp
+				if up {
+					must(t, os.WriteFile(r.Destination, []byte("old"), 0600))
+				}
 				switch what {
 				case "source", "partial":
 					if what == "source" {
@@ -216,6 +224,11 @@ func TestTamper(t *testing.T) {
 				m = queue(t, dir, fixture)
 				m.SetLimit(0)
 				m.Reconnect(r.Target)
+				if up {
+					j = await(t, m, 0, state(Conflict))
+					checkFile(t, r.Destination, []byte("old"))
+					must(t, m.Action(j.ID, "rename", "alternate", false))
+				}
 				j = await(t, m, 0, state(Failed))
 				if j.FirstWriteOffset != -1 || j.Reason == "" {
 					t.Fatal("unsafe resume")

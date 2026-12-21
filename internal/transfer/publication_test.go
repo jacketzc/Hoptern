@@ -81,6 +81,13 @@ func TestOverwriteConsent(t *testing.T) {
 				must(t, os.WriteFile(r.Destination, old, 0600))
 				must(t, m.Enqueue([]Request{r}))
 				j := await(t, m, 0, state(Conflict))
+				if up {
+					if m.Action(j.ID, "overwrite", "", false) == nil {
+						t.Fatal("unconditional remote overwrite")
+					}
+					checkFile(t, r.Destination, old)
+					return
+				}
 				if when != "before approval" {
 					must(t, m.Action(j.ID, "overwrite", "", false))
 					await(t, m, 0, mid)
@@ -194,6 +201,12 @@ func TestOverwriteChangedAtBarrier(t *testing.T) {
 		if err := dst.conflict(t.Context(), &j.record); !errors.Is(err, errConflict) {
 			t.Fatal(err)
 		}
+		if up {
+			if !errors.Is(dst.conflict(t.Context(), &j.record), errRemoteReplace) {
+				t.Fatal("unsafe overwrite")
+			}
+			return
+		}
 		j.Replace = true
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -290,132 +303,70 @@ func TestPublishRechecksNames(t *testing.T) {
 	r.Digest = digest(h)
 	r.Offset = r.Size
 	must(t, dst.seal(t.Context(), &r))
-	ctx := &duringRead{Context: t.Context(), swap: func() {
-		must(t, os.Rename(req.Destination, req.Destination+".previous"))
-		old[0] = 1
-		must(t, os.WriteFile(req.Destination, old, 0600))
-		must(t, os.Chtimes(req.Destination, r.ExistingModified, r.ExistingModified.Add(-time.Second)))
+	// Substitute the destination immediately after the last witness check.
+	ctx := &duringRead{Context: t.Context(), n: -1, swap: func() {
+		must(t, os.Rename(req.Destination, req.Destination+".old"))
+		must(t, os.WriteFile(req.Destination, []byte("substitute"), 0600))
 	}}
-	if err := dst.guardOverwrite(ctx, &r); !errors.Is(err, errConflict) {
-		t.Fatalf("overwrite approval reused: %v", err)
+	if err := dst.commit(ctx, &r); !errors.Is(err, errConflict) || ctx.n != 2 {
+		t.Fatal("remote overwrite not refused", err, ctx.n)
 	}
-	checkFile(t, req.Destination, old)
-	if _, err := os.Stat(r.guardName()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("guard retained on conflict")
+	checkFile(t, req.Destination, []byte("substitute"))
+	r.Replace = false
+	if err := dst.commit(t.Context(), &r); !errors.Is(err, errConflict) {
+		t.Fatal("link displaced existing name", err)
 	}
+	checkFile(t, req.Destination, []byte("substitute"))
+}
+
+func TestLocalMutationDuringDestinationScan(t *testing.T) {
+	req := request(t, false, []byte("payload"))
+	dst := filesystem{}
+	must(t, os.WriteFile(req.Destination, make([]byte, 65536), 0600))
+	r := record{Task: Task{Request: req, Size: 7}}
 	if !errors.Is(dst.conflict(t.Context(), &r), errConflict) {
-		t.Fatal("missing replacement conflict")
-	}
-	r.Replace, r.Committing = true, true
-	// Simulate loss of transport just after the probe. Only the durable
-	// pre-probe commit record and the on-disk link survive.
-	must(t, l.Client.Link(r.Destination, r.guardName()))
-	must(t, l.Client.Chtimes(r.guardName(), r.ExistingModified, r.ExistingModified.Add(-time.Second)))
-	l.Release()
-	r.State = Disconnected
-	store := t.TempDir()
-	m := &Manager{dir: store, jobs: []*job{{record: r}}}
-	if m.Action(r.ID, "cancel", "", false) == nil {
-		t.Fatal("discarded guard")
-	}
-	m.Clear()
-	must(t, m.save())
-	restarted := &Manager{dir: store}
-	must(t, restarted.load())
-	if len(restarted.jobs) != 1 {
-		t.Fatal("lost journal")
-	}
-	r = restarted.jobs[0].record
-	next, err := fixture(t.Context(), req.Target)
-	must(t, err)
-	defer next.Release()
-	dst = filesystem{next.Client}
-	if done, err := dst.recoverCommit(t.Context(), &r); err != nil || done {
-		t.Fatalf("guard recovery: %v", err)
-	}
-	st, err := dst.stat(r.Destination)
-	must(t, err)
-	if !st.ModTime().Equal(r.ExistingModified) {
-		t.Fatal("guard timestamp left behind")
-	}
-	if _, err := os.Stat(r.guardName()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("guard leaked")
-	}
-	old[1]++
-	must(t, os.WriteFile(req.Destination, old, 0600))
-	if err := dst.guardOverwrite(t.Context(), &r); !errors.Is(err, errConflict) || r.Replace {
-		t.Fatal("stale approval", err)
-	}
-	if _, err := os.Stat(r.guardName()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("stale guard")
+		t.Fatal("missing conflict")
 	}
 	r.Replace = true
-	edit := &swapDuringGuard{Context: t.Context(), guard: r.guardName(), swap: func() {
-		old[2]++
-		must(t, os.WriteFile(r.Destination, old, 0600))
-		must(t, os.Chtimes(r.Destination, r.ExistingModified, r.ExistingModified))
-	}}
-	if err := dst.commit(edit, &r); !errors.Is(err, errConflict) || edit.swap != nil || r.Replace {
-		t.Fatal("missed same timestamp edit during rehash", err)
+	f, err := dst.openPartial(&r)
+	must(t, err)
+	_, err = f.WriteAt([]byte("payload"), 0)
+	must(t, err)
+	must(t, f.Close())
+	h := sha256.New()
+	h.Write([]byte("payload"))
+	r.Digest = digest(h)
+	ctx := &duringRead{Context: t.Context(), swap: func() { must(t, os.WriteFile(r.Temp, []byte("changed"), 0600)) }}
+	must(t, dst.conflict(ctx, &r))
+	if dst.commit(t.Context(), &r) == nil {
+		t.Fatal("modified payload published")
 	}
-	checkFile(t, r.Destination, old)
-	r.Replace, r.Committing = true, true
-	mutate := &swapDuringGuard{Context: t.Context(), guard: r.guardName(), swap: func() {
-		must(t, os.WriteFile(r.Temp, []byte("changed"), 0600))
-	}}
-	if err := dst.commit(mutate, &r); err == nil || mutate.swap != nil {
-		t.Fatal("published changed payload", err)
-	}
-	checkFile(t, req.Destination, old)
-	checkFile(t, r.guardName(), old)
-	if done, err := dst.recoverCommit(t.Context(), &r); err == nil || done || r.Committing {
-		t.Fatal("damaged stage still locked", err)
-	}
-	r.State = Failed
-	failed := &Manager{jobs: []*job{{record: r}}}
-	must(t, failed.Action(r.ID, "cancel", "", false))
-	if failed.jobs[0].State != Canceled {
-		t.Fatal("cannot cancel reconciled failure")
-	}
-	must(t, os.WriteFile(r.Temp, []byte("payload"), 0600))
-	// Replace the sealed name with a link to the real witness. Following
-	// it would pass handle checks but publish the link instead of its data.
-	swapCtx := &swapDuringGuard{Context: t.Context(), guard: r.guardName(), swap: func() {
-		must(t, os.Rename(r.Temp, r.Temp+".saved"))
-		must(t, os.Symlink(path.Join(path.Dir(r.Temp), r.Witness), r.Temp))
-	}}
-	if err := dst.commit(swapCtx, &r); err == nil || swapCtx.swap != nil {
-		t.Fatal("did not reject mid-guard symlink", err)
-	}
-	checkFile(t, req.Destination, old)
-	if info, err := os.Lstat(req.Destination); err != nil || !info.Mode().IsRegular() {
-		t.Fatal("published a symlink")
-	}
-	must(t, os.Remove(r.Temp))
-	must(t, os.Rename(r.Temp+".saved", r.Temp))
-	must(t, os.Rename(r.Temp, r.Temp+".original"))
-	must(t, os.WriteFile(r.Temp, []byte("changed"), 0600))
-	r.Replace = true
-	if err := dst.commit(t.Context(), &r); err == nil {
-		t.Fatal("substitute published")
-	}
-	checkFile(t, req.Destination, old)
+	checkFile(t, req.Destination, make([]byte, 65536))
 }
 
-type swapDuringGuard struct {
-	context.Context
-	guard string
-	swap  func()
-}
-
-func (c *swapDuringGuard) Err() error {
-	if c.swap != nil {
-		if _, err := os.Lstat(c.guard); err == nil {
-			c.swap()
-			c.swap = nil
+func TestConflictDoesNotAuthorizeDirectory(t *testing.T) {
+	both(t, func(t *testing.T, up bool) {
+		dir := t.TempDir()
+		m := queue(t, dir, fixture)
+		req := request(t, up, []byte("selected"))
+		must(t, os.WriteFile(req.Destination, []byte("old"), 0600))
+		must(t, m.Enqueue([]Request{req}))
+		j := await(t, m, 0, state(Conflict))
+		shutdown(t, m)
+		must(t, os.Rename(req.Source, req.Source+".old"))
+		must(t, os.Mkdir(req.Source, 0700))
+		must(t, os.WriteFile(path.Join(req.Source, "unexpected"), []byte("other"), 0600))
+		m = queue(t, dir, fixture)
+		m.Reconnect(req.Target)
+		must(t, m.Action(j.ID, "rename", "other", false))
+		failed := await(t, m, 0, state(Failed))
+		if failed.Directory || len(m.Snapshot()) != 1 {
+			t.Fatal("unexpected recursive transfer")
 		}
-	}
-	return c.Context.Err()
+		if _, err := os.Stat(failed.Destination); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("destination created")
+		}
+	})
 }
 
 func TestRepeatedDisconnectAfterLink(t *testing.T) {
@@ -462,6 +413,9 @@ func TestRepeatedDisconnectAfterLink(t *testing.T) {
 	defer last.Release()
 	if done, err := (filesystem{last.Client}).recoverCommit(t.Context(), &r); !done || err != nil {
 		t.Fatal("unrecognized publication", err)
+	}
+	if _, err := os.Stat(path.Dir(r.Temp)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("recovered staging leaked", err)
 	}
 	checkFile(t, req.Destination, []byte("payload"))
 }

@@ -370,7 +370,16 @@ func (a *app) sendFiles(t *tab, p *filePane, sources []string, dest string) {
 		a.notice.Set(failure(a.tr("请连接后选择文件及目标目录", "Connect and select files and a destination")))
 		return
 	}
-	a.enqueueFiles(t, !p.remote, sources, dest)
+	dirs := make(map[string]bool, len(sources))
+	for _, source := range sources {
+		e, ok := p.visible[source]
+		if !ok {
+			a.notice.Set(failure(a.tr("请刷新并重新选择", "Refresh and select again")))
+			return
+		}
+		dirs[source] = e.IsDir()
+	}
+	a.enqueueTyped(t, !p.remote, sources, dest, dirs)
 }
 
 // A completed file may appear while the file tab is hidden. Refresh its

@@ -32,7 +32,7 @@ func TestDirectories(t *testing.T) {
 		must(t, os.WriteFile(path.Join(src, "inner", "name"), []byte("new"), 0600))
 		must(t, os.WriteFile(existing, []byte("old"), 0600))
 		must(t, os.Symlink(src, bad))
-		r := Request{Target: remote.Target{ID: "test"}, Upload: up, Source: src, Destination: dst, HostKey: "test"}
+		r := Request{Target: remote.Target{ID: "test"}, Upload: up, SourceDir: true, Source: src, Destination: dst, HostKey: "test"}
 		must(t, m.Enqueue([]Request{r}))
 		deadline := time.Now().Add(5 * time.Second)
 		var conflict, failed string
@@ -74,7 +74,13 @@ func TestDirectories(t *testing.T) {
 		must(t, os.WriteFile(bad, []byte("fixed"), 0600))
 		m = queue(t, dir, fixture)
 		m.Reconnect(r.Target)
-		must(t, m.Action(conflict, "overwrite", "", false))
+		if up {
+			must(t, m.Action(conflict, "rename", "incoming", false))
+			checkFile(t, existing, []byte("old"))
+			existing = path.Join(dst, "inner", "incoming")
+		} else {
+			must(t, m.Action(conflict, "overwrite", "", false))
+		}
 		must(t, m.Action(failed, "retry", "", false))
 		parent := await(t, m, 0, state(Completed))
 		if parent.Size != 13 || parent.Offset != 13 {
@@ -190,7 +196,9 @@ func TestNoAtomicOverwrite(t *testing.T) {
 	must(t, os.WriteFile(r.Destination, []byte("old"), 0600))
 	must(t, m.Enqueue([]Request{r}))
 	j := await(t, m, 0, state(Conflict))
-	must(t, m.Action(j.ID, "overwrite", "", false))
+	if m.Action(j.ID, "overwrite", "", false) == nil {
+		t.Fatal("unsafe overwrite allowed")
+	}
 	await(t, m, 0, func(j Task) bool { return j.State == Conflict && strings.Contains(j.Reason, "unavailable") })
 	checkFile(t, r.Destination, []byte("old"))
 	must(t, m.Action(j.ID, "rename", "safe", false))
@@ -266,7 +274,7 @@ func TestDecisionBeforeLaterConflict(t *testing.T) {
 				}
 				return fixture(ctx, t)
 			})
-			a, b := request(t, true, []byte("first")), request(t, true, []byte("second"))
+			a, b := request(t, false, []byte("first")), request(t, false, []byte("second"))
 			b.Target.ID = "later"
 			for _, r := range []Request{a, b} {
 				must(t, os.WriteFile(r.Destination, []byte("old"), 0600))
@@ -375,7 +383,7 @@ func TestInterruptedScan(t *testing.T) {
 		src, dst := path.Join(root, "src"), path.Join(root, "dst")
 		must(t, os.Mkdir(src, 0700))
 		must(t, os.Mkdir(dst, 0700))
-		r := Request{Target: remote.Target{ID: "test"}, Upload: up, Source: src, Destination: dst, HostKey: "test"}
+		r := Request{Target: remote.Target{ID: "test"}, Upload: up, SourceDir: true, Source: src, Destination: dst, HostKey: "test"}
 		// Inject a persisted scan after its first group of names. Terminal
 		// children must survive until the entire directory is finished.
 		dir := t.TempDir()
@@ -387,6 +395,7 @@ func TestInterruptedScan(t *testing.T) {
 		for i := range 65 {
 			name := fmt.Sprint(i)
 			c := r
+			c.SourceDir = false
 			c.Source, c.Destination = path.Join(src, name), path.Join(dst, name)
 			must(t, os.WriteFile(c.Source, []byte("data"), 0600))
 			if i < 64 {
@@ -396,6 +405,15 @@ func TestInterruptedScan(t *testing.T) {
 				q.jobs = append(q.jobs, child)
 			}
 		}
+		parent.State = Conflict
+		test := &Manager{jobs: q.jobs}
+		if test.Action(parent.ID, "rename", "other", false) == nil {
+			t.Fatal("renamed interrupted parent")
+		}
+		must(t, q.save())
+		_, err := readManifest(path.Join(q.dir, "tasks.json"))
+		must(t, err)
+		parent.State = Verifying
 		must(t, q.save())
 		q = queue(t, dir, fixture)
 		q.Reconnect(r.Target)

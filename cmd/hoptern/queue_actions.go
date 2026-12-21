@@ -336,7 +336,9 @@ func (a *app) queueDetails(id string) {
 				ui.Button(a.tr("取消传输", "Cancel transfer")).OnClick(func() { resolve("cancel") })
 				ui.Button(a.tr("跳过", "Skip")).OnClick(func() { resolve("skip") })
 				ui.Button(a.tr("重命名", "Rename")).OnClick(func() { resolve("rename") })
-				ui.Button(a.tr("覆盖", "Overwrite")).OnClick(func() { resolve("overwrite") })
+				if !task.Upload && !task.Directory {
+					ui.Button(a.tr("覆盖", "Overwrite")).OnClick(func() { resolve("overwrite") })
+				}
 			}
 		})
 	}})

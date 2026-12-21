@@ -98,6 +98,7 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 			}
 			seen[name] = true
 			child := r.Request
+			child.SourceDir = e.IsDir()
 			child.Source = path.Join(r.Source, name)
 			child.Destination = path.Join(r.Destination, name)
 			children = append(children, newJob(child, r.Batch, r.ID, r.Route))

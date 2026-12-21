@@ -68,6 +68,7 @@ func (fs filesystem) open(name string, flags int) (file, error) {
 type destinationVersion struct {
 	Digest        string
 	Device, Inode uint64
+	ChangeNS      int64 `json:",omitempty"`
 }
 
 func (fs filesystem) version(ctx context.Context, name string, before os.FileInfo) (*destinationVersion, error) {
@@ -100,6 +101,7 @@ func (fs filesystem) version(ctx context.Context, name string, before os.FileInf
 	v := &destinationVersion{Digest: digest(h)}
 	if st, ok := opened.Sys().(*syscall.Stat_t); ok {
 		v.Device, v.Inode = uint64(st.Dev), st.Ino
+		v.ChangeNS = st.Ctim.Nano()
 	}
 	return v, nil
 }
@@ -118,6 +120,10 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 	if err != nil {
 		return err
 	}
+	if fs.client != nil {
+		r.ExistingSize, r.ExistingModified, r.Replace, r.Existing = old.Size(), old.ModTime(), false, nil
+		return errRemoteReplace
+	}
 	var current *destinationVersion
 	if old.Mode().IsRegular() {
 		current, err = fs.version(ctx, r.Destination, old)
@@ -126,12 +132,6 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 		}
 	}
 	if r.Replace && current != nil && r.Existing != nil && *current == *r.Existing && old.Size() == r.ExistingSize && old.ModTime().Equal(r.ExistingModified) {
-		if fs.client != nil {
-			_, link := fs.client.HasExtension("hardlink@openssh.com")
-			if _, ok := fs.client.HasExtension("posix-rename@openssh.com"); !ok || !link {
-				return errors.Join(errConflict, errors.New("atomic replacement unavailable, rename or skip"))
-			}
-		}
 		return nil
 	}
 	changed := r.Replace
@@ -141,6 +141,8 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 	}
 	return errConflict
 }
+
+var errRemoteReplace = errors.Join(errConflict, errors.New("safe remote replacement unavailable, rename or skip"))
 
 var errNoReplace = errors.New("atomic no-replace publication unavailable on this server")
 
@@ -152,6 +154,21 @@ func (fs filesystem) commit(ctx context.Context, r *record) error {
 			}
 		}
 		return fs.publishRemote(ctx, r)
+	}
+	// Recheck the local payload after the potentially long destination scan.
+	if err := fs.verify(ctx, r.Temp, r, false); err != nil {
+		return err
+	}
+	if r.Replace {
+		current, e := fs.stat(r.Destination)
+		if e != nil {
+			return e
+		}
+		id, ok := current.Sys().(*syscall.Stat_t)
+		if !ok || r.Existing == nil || uint64(id.Dev) != r.Existing.Device || id.Ino != r.Existing.Inode || id.Ctim.Nano() != r.Existing.ChangeNS || current.Size() != r.ExistingSize || !current.ModTime().Equal(r.ExistingModified) {
+			r.Replace, r.Committing = false, false
+			return errors.Join(errConflict, errors.New("destination changed during publication"))
+		}
 	}
 	st, err := fs.stat(r.Temp)
 	if err != nil {
@@ -312,6 +329,7 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error)
 				}
 				if !r.Replace {
 					if err = fs.verify(ctx, r.Destination, r, false); err == nil {
+						fs.cleanStage(ctx, r)
 						return true, nil
 					} else if ctx.Err() != nil {
 						return false, ctx.Err()
@@ -336,6 +354,7 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error)
 		if err := fs.recoverGuard(ctx, r); err != nil {
 			return false, err
 		}
+		fs.cleanStage(ctx, r)
 	}
 	return true, nil
 }

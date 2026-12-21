@@ -267,84 +267,6 @@ func (fs filesystem) recoverGuard(ctx context.Context, r *record) error {
 	return fs.client.Remove(name)
 }
 
-// Revalidate through a second name after the potentially long digest read.
-// Observe both transitions: a coincident timestamp alone cannot prove identity.
-// Keep the durable marker if the connection drops at any point.
-func (fs filesystem) guardOverwrite(ctx context.Context, r *record) (err error) {
-	if r.Existing == nil {
-		return errStage
-	}
-	guard := r.guardName()
-	if err = fs.client.Link(r.Destination, guard); err != nil {
-		return err
-	}
-	renew := func() error {
-		// Link succeeded exclusively in our private stage. No probe is pending.
-		if err := fs.client.Remove(guard); err != nil {
-			return err
-		}
-		r.Replace, r.Committing, r.Existing = false, false, nil
-		if err := fs.conflict(ctx, r); err != nil && !errors.Is(err, errConflict) {
-			return err
-		}
-		return errors.Join(errConflict, errors.New("destination changed before replacement, review again"))
-	}
-	// Rehash the payload after pinning, then verify the latest pinned
-	// version immediately before probing. Keep the pin through publication.
-	if err = fs.checkSealedName(r); err != nil {
-		return err
-	}
-	if err = fs.seal(ctx, r); err != nil {
-		return err
-	}
-	old, err := fs.stat(guard)
-	if err != nil {
-		return err
-	}
-	if !old.Mode().IsRegular() || old.Size() != r.ExistingSize || !old.ModTime().Equal(r.ExistingModified) {
-		return renew()
-	}
-	v, err := fs.version(ctx, guard, old)
-	if err != nil {
-		if ctx.Err() == nil && !networkError(err) {
-			return renew()
-		}
-		return err
-	}
-	if *v != *r.Existing {
-		return renew()
-	}
-	st, ok := old.Sys().(*sftp.FileStat)
-	if !ok {
-		return errStage
-	}
-	atime := time.Unix(int64(st.Atime), 0)
-	original := old.ModTime()
-	probe := original.Add(-time.Second)
-	if err = fs.client.Chtimes(guard, atime, probe); err != nil {
-		return err
-	}
-	observed, readErr := fs.stat(r.Destination)
-	if err = fs.client.Chtimes(guard, atime, original); err != nil {
-		return err
-	}
-	restored, restoreErr := fs.stat(r.Destination)
-	if readErr != nil {
-		return readErr
-	}
-	if restoreErr != nil {
-		return restoreErr
-	}
-	matches := func(info os.FileInfo, stamp time.Time) bool {
-		return info.Mode().IsRegular() && info.Size() == old.Size() && info.ModTime().Equal(stamp)
-	}
-	if !matches(observed, probe) || !matches(restored, original) {
-		return renew()
-	}
-	// Keep the approved original until the published payload verifies.
-	return nil
-}
-
 func (fs filesystem) checkSealedName(r *record) error {
 	if err := fs.privateDir(path.Dir(r.Temp)); err != nil {
 		return err
@@ -388,13 +310,7 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 	if err := fs.seal(ctx, r); err != nil {
 		return err
 	}
-	if r.Replace {
-		err = fs.guardOverwrite(ctx, r)
-		if err != nil {
-			return err
-		}
-	}
-	// Rebind the payload name after the potentially long overwrite check.
+	// Rebind the payload name after the potentially long digest check.
 	if err = fs.checkSealedName(r); err != nil {
 		return err
 	}
@@ -413,14 +329,20 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 	if err = fs.checkSealedName(r); err != nil {
 		return err
 	}
+	// POSIX rename cannot condition replacement on the approved identity.
+	// Even a stale overwrite request must never displace a competing name.
 	if r.Replace {
-		if err := fs.client.PosixRename(r.Temp, r.Destination); err != nil {
+		return errRemoteReplace
+	}
+	if err := fs.client.Link(r.Temp, r.Destination); err != nil {
+		if networkError(err) || ctx.Err() != nil {
 			return err
 		}
-	} else {
-		if err := fs.client.Link(r.Temp, r.Destination); err != nil {
-			return err
+		if _, e := fs.stat(r.Destination); e == nil {
+			r.Committing = false
+			return errRemoteReplace
 		}
+		return err
 	}
 	// Publication succeeded. Cleanup is confined to private staging. A
 	// failed check leaves the entry intact and never retries publication.
@@ -447,7 +369,9 @@ func (fs filesystem) cleanStage(ctx context.Context, r *record) {
 		names = append(names, path.Join(dir, r.Witness))
 	}
 	for _, name := range names {
-		if fs.verify(ctx, name, r, false) != nil {
+		if err := fs.verify(ctx, name, r, false); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
 			return
 		}
 		if fs.client.Remove(name) != nil {

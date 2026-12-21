@@ -20,6 +20,7 @@ type Acquire func(context.Context, remote.Target) (Lease, error)
 type Request struct {
 	Target              remote.Target
 	Upload              bool
+	SourceDir           bool   `json:",omitempty"`
 	Source, Destination string // absolute paths including final name
 	HostKey, JumpKey    string
 }

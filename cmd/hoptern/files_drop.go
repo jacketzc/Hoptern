@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -93,6 +94,28 @@ func (a *app) fileDropTarget(el ui.Element, t *tab, p *filePane, folder string) 
 			}
 			sources[i] = path.Clean(name)
 		}
-		a.sendFiles(t, f.local, sources, p.dropDir(folder))
+		dest, rev := p.dropDir(folder), p.rev
+		if !p.ready() || !f.online || dest == "" || len(sources) == 0 {
+			return
+		}
+		// Native drops only supply paths. Snapshot their types before queue admission.
+		a.jobs.Go(func() {
+			dirs := make(map[string]bool, len(sources))
+			for _, source := range sources {
+				info, err := os.Lstat(source)
+				if err != nil || (!info.IsDir() && !info.Mode().IsRegular()) {
+					a.post(func() {
+						a.notice.Set(failure(a.tr("无法读取拖入的文件或目录", "Cannot read dropped file or directory")))
+					})
+					return
+				}
+				dirs[source] = info.IsDir()
+			}
+			a.post(func() {
+				if a.current.Peek() == t && t.files == f && p.rev == rev && p.ready() && f.online {
+					a.enqueueTyped(t, true, sources, dest, dirs)
+				}
+			})
+		})
 	})
 }

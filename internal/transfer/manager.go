@@ -238,6 +238,13 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 	if action == "rename" && !basename(value) {
 		return errors.New("invalid new filename")
 	}
+	if action == "rename" {
+		for _, child := range m.jobs {
+			if child.Parent == id {
+				return errors.New("cannot rename a directory with queued children, cancel and select a new destination")
+			}
+		}
+	}
 	applyConflicts := batch && selected.State == Conflict && (action == "skip" || action == "overwrite")
 	group := map[string]bool{id: true}
 	changed := false
@@ -252,6 +259,9 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		// A lost overwrite acknowledgement may leave the old target pinned
 		// with a temporary timestamp. Retry must reconcile it before disposal.
 		if j.Upload && j.Committing && j.Replace && action != "resume" && action != "retry" && action != "pause" {
+			continue
+		}
+		if action == "overwrite" && (j.Upload || j.Directory) {
 			continue
 		}
 		if applyConflicts && !j.mismatch && !m.blocked[j.Target.ID] {
@@ -572,6 +582,9 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	info, err := src.stat(r.Source)
 	if err != nil {
 		return err
+	}
+	if info.IsDir() != r.SourceDir {
+		return errors.New("source type changed, select it again")
 	}
 	if info.IsDir() && r.Temp == "" {
 		r.Directory = true

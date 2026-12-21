@@ -159,6 +159,9 @@ func (a *app) openTransfers() {
 func (t *tab) globalQueue() bool { return t.queueView != nil && t.files == nil }
 
 func (a *app) enqueueFiles(t *tab, upload bool, sources []string, destDir string) {
+	a.enqueueTyped(t, upload, sources, destDir, nil)
+}
+func (a *app) enqueueTyped(t *tab, upload bool, sources []string, destDir string, dirs map[string]bool) {
 	if !slices.Contains(a.tabs, t) || !t.files.online || !a.currentRoute(t.actual) || !path.IsAbs(destDir) {
 		a.notice.Set(failure(a.tr("请检查连接和目标目录", "Check the connection and destination folder")))
 		return
@@ -166,7 +169,7 @@ func (a *app) enqueueFiles(t *tab, upload bool, sources []string, destDir string
 	lease := t.files.lease
 	batch := make([]transfer.Request, 0, len(sources))
 	for _, source := range sources {
-		batch = append(batch, transfer.Request{Target: t.actual, Source: source, Destination: path.Join(destDir, path.Base(source)), Upload: upload, HostKey: lease.HostKey, JumpKey: lease.JumpKey})
+		batch = append(batch, transfer.Request{Target: t.actual, Source: source, SourceDir: dirs[source], Destination: path.Join(destDir, path.Base(source)), Upload: upload, HostKey: lease.HostKey, JumpKey: lease.JumpKey})
 	}
 	if err := a.queue.Enqueue(batch); err != nil {
 		a.notice.Set(failure(err.Error()))
