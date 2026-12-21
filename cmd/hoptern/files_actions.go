@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"os"
 	"path"
 	"strings"
 	"unicode/utf8"
@@ -9,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/transfer"
 	"github.com/pkg/sftp"
 )
 
@@ -43,7 +48,15 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 	item(a.tr("重命名", "Rename")+"    F2", "rename", !one)
 	item(a.tr("移动到…", "Move to…")+"    F6", "move", none)
 	if p.remote {
-		m.Item(a.tr("当前 SFTP 客户端不支持服务器内复制", "Server-side copy unavailable in this SFTP client")).Disabled(true)
+		if t.files.lease.CopyData == nil {
+			m.Item(a.tr("服务器不支持安全复制", "Safe server-side copy unavailable")).Disabled(true)
+		} else {
+			regular := true
+			for _, e := range entries {
+				regular = regular && e.Mode().IsRegular()
+			}
+			item(a.tr("在服务器复制文件到…", "Copy files on server to…"), "copy", none || !regular)
+		}
 	} else {
 		item(a.tr("复制到…", "Copy to…"), "copy", none)
 	}
@@ -99,6 +112,7 @@ func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 		return
 	}
 	ctx, dir, rev := t.files.ctx, p.dir, p.rev
+	lease := t.files.lease
 	var c *sftp.Client
 	if p.remote {
 		c = t.files.lease.Client
@@ -110,7 +124,12 @@ func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 		p.busy = true
 		p.status.Set(a.tr("正在处理…", "Working…"))
 		a.jobs.Go(func() {
-			err := runFileOp(ctx, c, op, dir, value, entries)
+			var err error
+			if op == "copy" && c != nil {
+				err = copyRemoteFiles(ctx, lease, dir, value, entries)
+			} else {
+				err = runFileOp(ctx, c, op, dir, value, entries)
+			}
 			a.post(func() {
 				if ctx.Err() != nil {
 					return
@@ -235,4 +254,83 @@ func (a *app) activateFile(t *tab, p *filePane, e fileEntry) {
 			}
 		})
 	}
+}
+
+// A server-side operation has no local payload. Publish via an exclusive
+// hard link only after copy-data closes both handles and the size agrees.
+func copyRemoteFiles(ctx context.Context, l transfer.Lease, dir, dest string, entries []fileEntry) error {
+	c := l.Client
+	if c == nil || l.CopyData == nil {
+		return errors.ErrUnsupported
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !e.Mode().IsRegular() || !fileNameOK(e.Name()) || e.path != path.Join(dir, e.Name()) {
+			return os.ErrInvalid
+		}
+		if err := checkFileDir(c, dir); err != nil {
+			return err
+		}
+		if err := checkFileDir(c, dest); err != nil {
+			return err
+		}
+		if err := checkFileEntry(c, e); err != nil {
+			return err
+		}
+		final := path.Join(dest, e.Name())
+		if _, err := c.Lstat(final); err == nil {
+			return os.ErrExist
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		private := path.Join(dest, ".hoptern-copy-"+rand.Text())
+		if err := c.Mkdir(private); err != nil {
+			return err
+		}
+		if err := c.Chmod(private, 0700); err != nil {
+			return err
+		}
+		info, err := c.Lstat(private)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0700 {
+			return errors.New("server copy staging is not private")
+		}
+		stage := path.Join(private, rand.Text())
+		if err := l.CopyData(e.path, stage, e.Size()); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := checkFileEntry(c, e); err != nil {
+			return err
+		}
+		if err := checkFileDir(c, private); err != nil {
+			return err
+		}
+		st, err := c.Lstat(stage)
+		if err != nil {
+			return err
+		}
+		if !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() != e.Size() {
+			return errors.New("server copy verification failed")
+		}
+		if err = c.Link(stage, final); err != nil {
+			return err
+		}
+		if err = checkFileEntry(c, fileEntry{st, stage}); err != nil {
+			return err
+		}
+		if err = c.Remove(stage); err != nil {
+			return err
+		}
+		if err = c.RemoveDirectory(private); err != nil {
+			return err
+		}
+	}
+	return nil
 }

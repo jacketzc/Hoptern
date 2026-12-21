@@ -37,11 +37,11 @@ Opening an M1 configuration preserves IDs and settings. Once saved in version 2,
 
 Right-click a saved profile or an SSH tab and choose **Open file manager**. Save a temporary connection first. The left pane shows local files and the right pane uses a separate SFTP connection. Enter a path or double-click a folder. Use F5 to refresh, Ctrl+F to filter and Ctrl+H to toggle hidden files. The pane menus include favorites, columns, permissions and file operations. Deletion is permanent. Inspect links before following them.
 
-Use Upload, Download, Ctrl+Enter or drag between panes. You can drop files and folders from the system file manager onto a remote directory or the empty area of the remote pane. Opening a local file uses the desktop default application. Opening a remote file downloads it. Server-side copying of regular files requires both `copy-data` and `hardlink@openssh.com`.
+Use Upload, Download, Ctrl+Enter or drag between panes. You can drop files and folders from the system file manager onto a remote directory or the empty area of the remote pane. Opening a local file uses the desktop default application. Opening a remote file downloads it. Remote move and rename support regular files on servers with hard links. Server-side copying of regular files requires both `copy-data` and `hardlink@openssh.com`.
 
 The activity bar’s **Transfers** page and the file tab’s bottom panel share one queue. Closing a tab leaves transfers running. Use the task menu for progress, pause, resume, retry and conflict decisions. The queue menu sets a global speed limit in bytes per second (zero means unlimited). Disconnecting the whole profile pauses its transfers. Manual pauses survive reconnects. After restart, open Transfers and explicitly resume pending work.
 
-Uploads and downloads use private staging files. Resume rechecks both host keys where applicable, the connection settings, source and staged content. A changed prefix stops the transfer. Use a new name to restart safely. Canceling retains partial files. New uploads require atomic no-replace support via `hardlink@openssh.com`. Replacing an existing remote file requires approval and `posix-rename@openssh.com`. Use a different destination if those operations are unavailable.
+Uploads and downloads use private staging files. Resume rechecks both host keys where applicable, the connection settings, source and staged content. A changed prefix stops the transfer. Use a new name to restart safely. Canceling retains partial files. New uploads require atomic no-replace support via `hardlink@openssh.com`. Replacing an existing remote file additionally requires approval and `posix-rename@openssh.com`. Use a different destination if those operations are unavailable.
 
 ## Scope
 
