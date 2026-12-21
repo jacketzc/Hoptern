@@ -23,7 +23,7 @@ var (
 
 func (j *job) canClean() bool {
 	return j.cancel != nil && j.State == Running && !j.Directory && !j.mismatch && !j.Committing && !j.Published && !j.Sealed &&
-		j.Offset > 0 && j.Temp != "" && (!j.Upload || validHex(j.Nonce, 32) && validHex(j.Witness, 32))
+		j.Offset > 0 && j.Temp != "" && (!j.Upload || j.createdHere && validHex(j.Nonce, 32) && validHex(j.Witness, 32))
 }
 
 // Only the live payload writer may discard its own partial. Do not acquire
@@ -59,7 +59,7 @@ func (fs filesystem) discard(ctx context.Context, r *record, out file) error {
 	}
 
 	dir := path.Dir(r.Temp)
-	if !validHex(r.Witness, 32) || !validHex(r.Nonce, 32) || dir == r.Destination ||
+	if !r.createdHere || !validHex(r.Witness, 32) || !validHex(r.Nonce, 32) || dir == r.Destination ||
 		path.Base(r.Temp) != "payload" || path.Dir(dir) != path.Dir(r.Destination) {
 		return errStage
 	}

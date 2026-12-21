@@ -33,6 +33,7 @@ type record struct {
 	Scanned             bool
 	PausedBy            string
 	Policy              string
+	createdHere         bool // only true on the exclusive creator attempt
 }
 
 type job struct {
@@ -456,6 +457,7 @@ func (m *Manager) schedule() {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		j.cancel = cancel
+		j.createdHere = false
 		j.State, j.Reason = Waiting, ""
 		j.VerifiedOffset, j.FirstWriteOffset = -1, -1
 		occupied[key(j)] = true

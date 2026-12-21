@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"sync"
 	"syscall"
 	"time"
 
@@ -219,9 +220,41 @@ func (fs filesystem) commit(ctx context.Context, r *record, persist func() error
 
 func digest(h hash.Hash) string { return hex.EncodeToString(h.Sum(nil)) }
 
+// Keep each ReadAt within one pkg/sftp request. Its larger concurrent
+// read path treats a short DATA response as EOF instead of filling the
+// remainder. Join every outstanding read before hashing or closing.
+func readBlock(f file, b []byte, off int64) error {
+	const chunk = 32768
+	read := func(data []byte, pos int64) error {
+		n, err := f.ReadAt(data, pos)
+		if err != nil {
+			return err
+		}
+		if n != len(data) {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	}
+	if len(b) <= chunk {
+		return read(b, off)
+	}
+	var wg sync.WaitGroup
+	var errs [4]error
+	for i := 0; i < len(b); i += chunk {
+		wg.Go(func() { errs[i/chunk] = read(b[i:min(len(b), i+chunk)], off+int64(i)) })
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func prefix(ctx context.Context, f file, size int64, want string) (hash.Hash, error) {
 	h := sha256.New()
-	// Let pkg/sftp overlap four bounded READ requests during verification.
+	// Overlap at most four bounded READ requests during verification.
 	// Payload writes and checkpoint advancement remain strictly sequential.
 	block := 32768
 	if _, remoteFile := f.(*sftp.File); remoteFile && size >= 4*32768 {
@@ -233,15 +266,11 @@ func prefix(ctx context.Context, f file, size int64, want string) (hash.Hash, er
 			return nil, err
 		}
 		chunk := buf[:min(int64(len(buf)), size-off)]
-		n, err := f.ReadAt(chunk, off)
-		if err != nil {
+		if err := readBlock(f, chunk, off); err != nil {
 			return nil, err
 		}
-		if n != len(chunk) {
-			return nil, io.ErrUnexpectedEOF
-		}
 		h.Write(chunk)
-		off += int64(n)
+		off += int64(len(chunk))
 	}
 	if want != "" && digest(h) != want {
 		return nil, errors.New("content verification failed, restart required")
@@ -462,6 +491,7 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 		return err
 	}
 	defer in.Close()
+	r.createdHere = r.Temp == ""
 	out, err := dst.openPartial(r)
 	if err != nil {
 		return err
@@ -522,6 +552,11 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 		}
 		if e := ctx.Err(); e != nil {
 			return e
+		}
+		// Cancellation may have arrived during bandwidth admission or the
+		// source read. Check it before issuing another payload write.
+		if err = checkpoint(); err != nil {
+			return err
 		}
 		if wrote, e := out.WriteAt(buf[:n], r.Offset); e != nil {
 			return e

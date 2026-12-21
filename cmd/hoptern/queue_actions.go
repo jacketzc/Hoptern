@@ -263,7 +263,7 @@ func (a *app) queuePerform(ids []string, action string, batch bool) {
 			ui.Checkbox(clean, a.tr("核实归属后删除此任务的临时文件", "Remove this transfer’s temporary files after verification"))
 			ui.Text(a.tr("默认保留。断线或无法确认归属时停止清理。", "Kept by default. Cleanup stops on disconnect or uncertain ownership."))
 		} else {
-			ui.Text(a.tr("保留临时文件。仅单个正在传输的文件可申请清理，提交中的任务不会被中止。", "Keep temporary files. Cleanup requires a single active file. Publication in progress cannot be interrupted."))
+			ui.Text(a.tr("保留临时文件。仅单个传输中的文件可清理，续传的上传不清理，提交中的任务不会中止。", "Keep temporary files. Cleanup requires one active file and excludes resumed uploads. Publication cannot be interrupted."))
 		}
 		a.actions(func() {
 			ui.PrimaryButton(a.queueActionLabel(action)).OnClick(func() {

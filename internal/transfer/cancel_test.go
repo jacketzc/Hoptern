@@ -24,10 +24,14 @@ func TestCancelClean(t *testing.T) {
 				if m.Action(j.ID, "cancel-clean", "", true) == nil {
 					t.Fatal("batch requested removal")
 				}
+				var aliasData []byte
 				switch scenario {
 				case "alias":
 					must(t, os.Remove(req.Destination))
 					must(t, os.Link(rec.Temp, req.Destination))
+					var e error
+					aliasData, e = os.ReadFile(req.Destination)
+					must(t, e)
 				case "offline":
 					m.Disconnect(j.Target.ID)
 					if m.Action(j.ID, "cancel-clean", "", false) == nil {
@@ -65,6 +69,7 @@ func TestCancelClean(t *testing.T) {
 					t.Fatal(result.State, result.Reason)
 				}
 				if scenario == "alias" {
+					checkFile(t, req.Destination, aliasData)
 					a, e := os.Stat(rec.Temp)
 					must(t, e)
 					b, e := os.Stat(req.Destination)
@@ -117,6 +122,37 @@ func TestCancelCleanGuards(t *testing.T) {
 		m := Manager{jobs: []*job{j}}
 		if m.Action(j.ID, "cancel-clean", "", false) == nil || j.discard {
 			t.Fatal("unsafe discard")
+		}
+	}
+}
+
+func TestResumedUploadCannotDiscardClonedPair(t *testing.T) {
+	dir := t.TempDir()
+	m := queue(t, dir, fixture)
+	m.SetLimit(64 << 10)
+	req := request(t, true, bytes.Repeat([]byte("data"), 100000))
+	must(t, m.Enqueue([]Request{req}))
+	await(t, m, 0, func(j Task) bool { return j.CanClean })
+	shutdown(t, m)
+	rec := m.jobs[0].record
+	witness := path.Join(path.Dir(rec.Temp), rec.Witness)
+	data, err := os.ReadFile(rec.Temp)
+	must(t, err)
+	must(t, os.Rename(rec.Temp, rec.Temp+".original"))
+	must(t, os.Rename(witness, witness+".original"))
+	must(t, os.WriteFile(rec.Temp, data, 0600))
+	must(t, os.Link(rec.Temp, witness))
+	m = queue(t, dir, fixture)
+	m.Reconnect(req.Target)
+	resumed := await(t, m, 0, func(j Task) bool { return j.State == Running && j.Offset > rec.Offset })
+	if resumed.CanClean || m.Action(resumed.ID, "cancel-clean", "", false) == nil {
+		t.Fatal("accepted cleanup of a reopened pair")
+	}
+	must(t, m.Action(resumed.ID, "cancel", "", false))
+	shutdown(t, m)
+	for _, name := range []string{rec.Temp, witness} {
+		if _, err := os.Lstat(name); err != nil {
+			t.Fatal("removed clone", err)
 		}
 	}
 }

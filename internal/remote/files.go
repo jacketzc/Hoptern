@@ -136,7 +136,7 @@ func openSubsystem(ctx context.Context, l *link, release func()) (FileSession, e
 		ch.Close()
 		return FileSession{}, errors.New("SFTP subsystem unavailable")
 	}
-	client, err := sftp.NewClientPipe(ch, ch, sftp.MaxConcurrentRequestsPerFile(4))
+	client, err := sftp.NewClientPipe(ch, ch, sftp.UseConcurrentReads(false))
 	if err != nil {
 		stop()
 		ch.Close()
