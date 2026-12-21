@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"github.com/pkg/sftp"
+	"net"
 	"os"
 	"path"
 	"testing"
@@ -444,6 +445,17 @@ func TestRepeatedDisconnectAfterLink(t *testing.T) {
 		if done || !networkError(err) || !r.Committing {
 			t.Fatal("lost intent during verification", at, err)
 		}
+	}
+	// Mirror the lease Done watcher while the client is still readable.
+	lease, err := fixture(t.Context(), req.Target)
+	must(t, err)
+	lost, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	duringFinal := &duringRead{Context: lost, swap: func() { cancel(net.ErrClosed) }}
+	done, err := (filesystem{lease.Client}).recoverCommit(duringFinal, &r)
+	lease.Release()
+	if done || !errors.Is(err, context.Canceled) || !r.Committing {
+		t.Fatal("lease loss discarded intent", err)
 	}
 	last, err := fixture(t.Context(), req.Target)
 	must(t, err)

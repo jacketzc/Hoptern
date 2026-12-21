@@ -313,7 +313,9 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error)
 				if !r.Replace {
 					if err = fs.verify(ctx, r.Destination, r, false); err == nil {
 						return true, nil
-					} else if !errors.Is(err, os.ErrNotExist) && networkError(err) {
+					} else if ctx.Err() != nil {
+						return false, ctx.Err()
+					} else if networkError(err) {
 						return false, err
 					}
 				}
