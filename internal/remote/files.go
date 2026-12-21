@@ -44,6 +44,7 @@ type FileSession struct {
 	HostKey, JumpKey string
 	Done             <-chan struct{}
 	Release          func()
+	CopyData         func(source, partial string, length int64) error
 }
 
 func (f *FilePool) Open(parent context.Context, t Target, prompts Prompts) (FileSession, error) {
@@ -135,6 +136,22 @@ func openSubsystem(ctx context.Context, l *link, release func()) (FileSession, e
 		release()
 	}()
 	s := FileSession{Client: client, HostKey: l.fingerprint, Done: done, Release: release}
+	if _, ok := client.HasExtension("copy-data"); ok {
+		if _, safe := client.HasExtension("hardlink@openssh.com"); safe {
+			slot := make(chan struct{}, 1)
+			s.CopyData = func(source, partial string, length int64) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				select {
+				case slot <- struct{}{}:
+				default:
+					return errSetupBusy
+				}
+				return copyOnLink(ctx, l, source, partial, length, slot)
+			}
+		}
+	}
 	if l.jump != nil {
 		s.JumpKey = l.jump.fingerprint
 	}

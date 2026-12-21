@@ -14,6 +14,7 @@ type Lease struct {
 	HostKey, JumpKey string
 	Done             <-chan struct{}
 	Release          func()
+	CopyData         func(source, partial string, length int64) error
 }
 type Acquire func(context.Context, remote.Target) (Lease, error)
 type Request struct {
