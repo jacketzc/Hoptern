@@ -67,6 +67,9 @@ func (a *app) mount() {
 		a.save()
 	}
 	a.preferences()
+	if n := a.pendingTasks(""); n > 0 {
+		a.notice.Set(message{text: fmt.Sprintf(a.tr("传输页有 %d 项待处理", "%d pending in Transfers"), n)})
+	}
 	width := ui.NewSignal(float32(248))
 	ui.Themed(func() *ui.Theme {
 		if t := a.theme.Get(); t != nil {

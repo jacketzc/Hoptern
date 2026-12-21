@@ -92,6 +92,9 @@ func (f *FilePool) Open(parent context.Context, t Target, prompts Prompts) (File
 			return res.session, nil
 		}
 		release()
+		if errors.Is(res.err, errNetwork) {
+			return FileSession{}, net.ErrClosed
+		}
 		if res.err != nil {
 			return FileSession{}, res.err
 		}

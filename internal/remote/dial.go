@@ -107,7 +107,7 @@ func (m *Manager) dialHop(parent context.Context, e Endpoint, p Prompts, isJump 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("cannot connect to SSH server")
+		return nil, fmt.Errorf("cannot connect to SSH server: %w", errNetwork)
 	}
 	stop := context.AfterFunc(ctx, func() {
 		if jump != nil {
