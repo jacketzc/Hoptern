@@ -239,6 +239,10 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		return errors.New("invalid new filename")
 	}
 	if action == "rename" {
+		dest := path.Join(path.Dir(selected.Destination), value)
+		if dest == selected.Temp || dest == selected.Destination || selected.Upload && selected.Temp != "" && dest == path.Dir(selected.Temp) {
+			return errors.New("choose a different destination outside the staging directory")
+		}
 		for _, child := range m.jobs {
 			if child.Parent == id {
 				return errors.New("cannot rename a directory with queued children, cancel and select a new destination")
@@ -303,9 +307,7 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			j.Policy = ""
 			if !j.Replace {
 				dest := path.Join(path.Dir(j.Destination), value)
-				if dest == j.Temp || dest == j.Destination {
-					continue
-				}
+
 				if j.State == Failed {
 					j.Temp, j.Digest, j.Offset, j.Committing = "", "", 0, false
 					j.Nonce, j.Witness, j.Sealed = "", "", false

@@ -352,14 +352,22 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 	if err = fs.recoverGuard(ctx, r); err != nil {
 		return err
 	}
-	fs.cleanStage(ctx, r)
-	return nil
+	return fs.cleanStage(ctx, r)
 }
 
-func (fs filesystem) cleanStage(ctx context.Context, r *record) {
+// Propagate cleanup failures with the commit intent still set. A retry
+// verifies the publication again and skips names already removed.
+func (fs filesystem) cleanStage(ctx context.Context, r *record) (err error) {
+	defer func() {
+		if err != nil {
+			err = errors.Join(errors.New("published file, staging cleanup incomplete"), err)
+		}
+	}()
 	dir := path.Dir(r.Temp)
-	if fs.privateDir(dir) != nil {
-		return
+	if err := fs.privateDir(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
 	}
 	var names []string
 	if !r.Replace {
@@ -372,11 +380,14 @@ func (fs filesystem) cleanStage(ctx context.Context, r *record) {
 		if err := fs.verify(ctx, name, r, false); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return
+			return err
 		}
-		if fs.client.Remove(name) != nil {
-			return
+		if err := fs.client.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
-	_ = fs.client.RemoveDirectory(dir)
+	if err := fs.client.RemoveDirectory(dir); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

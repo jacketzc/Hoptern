@@ -156,6 +156,13 @@ func (fs filesystem) commit(ctx context.Context, r *record) error {
 		return fs.publishRemote(ctx, r)
 	}
 	// Recheck the local payload after the potentially long destination scan.
+	before, err := fs.stat(r.Temp)
+	if err != nil {
+		return err
+	}
+	if err = r.owns(before); err != nil {
+		return err
+	}
 	if err := fs.verify(ctx, r.Temp, r, false); err != nil {
 		return err
 	}
@@ -170,16 +177,6 @@ func (fs filesystem) commit(ctx context.Context, r *record) error {
 			return errors.Join(errConflict, errors.New("destination changed during publication"))
 		}
 	}
-	st, err := fs.stat(r.Temp)
-	if err != nil {
-		return err
-	}
-	if err = r.owns(st); err != nil {
-		return err
-	}
-	if st.Size() != r.Size {
-		return errors.New("partial file size changed before publication")
-	}
 	flags := uint(unix.RENAME_NOREPLACE)
 	if r.Replace {
 		flags = 0
@@ -189,6 +186,20 @@ func (fs filesystem) commit(ctx context.Context, r *record) error {
 		return err
 	}
 	defer dir.Close()
+	st, err := fs.stat(r.Temp)
+	if err != nil {
+		return err
+	}
+	if err = r.owns(st); err != nil {
+		return err
+	}
+	if !os.SameFile(before, st) || !st.ModTime().Equal(before.ModTime()) ||
+		st.Sys().(*syscall.Stat_t).Ctim != before.Sys().(*syscall.Stat_t).Ctim {
+		return errors.New("partial changed during final verification")
+	}
+	if st.Size() != r.Size {
+		return errors.New("partial file size changed before publication")
+	}
 	fd := int(dir.(*os.File).Fd())
 	if err := unix.Renameat2(fd, path.Base(r.Temp), fd, path.Base(r.Destination), flags); err != nil {
 		return err
@@ -329,7 +340,9 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error)
 				}
 				if !r.Replace {
 					if err = fs.verify(ctx, r.Destination, r, false); err == nil {
-						fs.cleanStage(ctx, r)
+						if err := fs.cleanStage(ctx, r); err != nil {
+							return false, err
+						}
 						return true, nil
 					} else if ctx.Err() != nil {
 						return false, ctx.Err()
@@ -354,7 +367,9 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error)
 		if err := fs.recoverGuard(ctx, r); err != nil {
 			return false, err
 		}
-		fs.cleanStage(ctx, r)
+		if err := fs.cleanStage(ctx, r); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }

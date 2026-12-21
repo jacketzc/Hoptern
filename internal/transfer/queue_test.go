@@ -254,6 +254,18 @@ func TestLateConflict(t *testing.T) {
 		m.SetLimit(0)
 		j := await(t, m, 0, state(Conflict))
 		checkFile(t, r.Destination, []byte("other"))
+		if up {
+			temp := m.snapshotForDisk().Records[0].Temp
+			if m.Action(j.ID, "rename", path.Base(path.Dir(temp)), false) == nil {
+				t.Fatal("accepted staging directory")
+			}
+			must(t, m.save())
+			saved, err := readManifest(path.Join(m.dir, "tasks.json"))
+			must(t, err)
+			if saved.Records[0].Destination != r.Destination {
+				t.Fatal("invalid rename changed destination")
+			}
+		}
 		must(t, m.Action(j.ID, "rename", "safe", false))
 		await(t, m, 0, state(Completed))
 		checkFile(t, r.Destination, []byte("other"))

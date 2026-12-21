@@ -408,6 +408,21 @@ func TestRepeatedDisconnectAfterLink(t *testing.T) {
 	if done || !errors.Is(err, context.Canceled) || !r.Committing {
 		t.Fatal("lease loss discarded intent", err)
 	}
+	// After payload removal, lose the lease while checking the witness.
+	interrupted, err := fixture(t.Context(), req.Target)
+	must(t, err)
+	cleanup := &duringRead{Context: t.Context(), n: -2, swap: func() { interrupted.Client.Close() }}
+	done, err = (filesystem{interrupted.Client}).recoverCommit(cleanup, &r)
+	interrupted.Release()
+	if done || !networkError(err) || !r.Committing {
+		t.Fatal("lost cleanup obligation", err)
+	}
+	if _, err := os.Stat(r.Temp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("payload was not removed")
+	}
+	if _, err := os.Stat(path.Join(path.Dir(r.Temp), r.Witness)); err != nil {
+		t.Fatal("expected remaining witness", err)
+	}
 	last, err := fixture(t.Context(), req.Target)
 	must(t, err)
 	defer last.Release()
@@ -418,4 +433,36 @@ func TestRepeatedDisconnectAfterLink(t *testing.T) {
 		t.Fatal("recovered staging leaked", err)
 	}
 	checkFile(t, req.Destination, []byte("payload"))
+}
+
+func TestLocalMutationDuringFinalDigest(t *testing.T) {
+	data := make([]byte, 65536)
+	req := request(t, false, data)
+	dst := filesystem{}
+	must(t, os.WriteFile(req.Destination, []byte("original"), 0600))
+	r := record{Task: Task{Request: req, Size: int64(len(data))}}
+	if !errors.Is(dst.conflict(t.Context(), &r), errConflict) {
+		t.Fatal("missing conflict")
+	}
+	r.Replace = true
+	f, err := dst.openPartial(&r)
+	must(t, err)
+	_, err = f.WriteAt(data, 0)
+	must(t, err)
+	defer f.Close()
+	h := sha256.New()
+	h.Write(data)
+	r.Digest = digest(h)
+	st, err := f.Stat()
+	must(t, err)
+	ctx := &duringRead{Context: t.Context(), swap: func() {
+		time.Sleep(5 * time.Millisecond)
+		_, err := f.WriteAt([]byte("!"), 0)
+		must(t, err)
+		must(t, os.Chtimes(r.Temp, st.ModTime(), st.ModTime()))
+	}}
+	if err := dst.commit(ctx, &r); err == nil || ctx.n != 2 {
+		t.Fatal("accepted modified first chunk", err)
+	}
+	checkFile(t, req.Destination, []byte("original"))
 }
