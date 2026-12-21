@@ -286,14 +286,12 @@ func (fs filesystem) verify(ctx context.Context, name string, r *record, source 
 }
 
 func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error) {
-	if fs.client != nil {
-		if err := fs.recoverGuard(ctx, r); err != nil {
-			return false, err
-		}
-	}
 	st, err := fs.stat(r.Temp)
 	if err == nil {
 		if fs.client != nil {
+			if err := fs.recoverGuard(ctx, r); err != nil {
+				return false, err
+			}
 			if r.Nonce == "" {
 				return false, errStage
 			}
@@ -326,6 +324,11 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error)
 	}
 	if err = fs.verify(ctx, r.Destination, r, false); err != nil {
 		return false, fmt.Errorf("cannot confirm previous commit: %w", err)
+	}
+	if fs.client != nil {
+		if err := fs.recoverGuard(ctx, r); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }

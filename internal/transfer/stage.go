@@ -278,19 +278,37 @@ func (fs filesystem) guardOverwrite(ctx context.Context, r *record) (err error) 
 	if err = fs.client.Link(r.Destination, guard); err != nil {
 		return err
 	}
+	renew := func() error {
+		// Link succeeded exclusively in our private stage. No probe is pending.
+		if err := fs.client.Remove(guard); err != nil {
+			return err
+		}
+		r.Replace, r.Committing, r.Existing = false, false, nil
+		if err := fs.conflict(ctx, r); err != nil && !errors.Is(err, errConflict) {
+			return err
+		}
+		return errors.Join(errConflict, errors.New("destination changed before replacement, review again"))
+	}
 	old, err := fs.stat(guard)
 	if err != nil {
 		return err
 	}
 	if !old.Mode().IsRegular() || old.Size() != r.ExistingSize || !old.ModTime().Equal(r.ExistingModified) {
-		return errStage
+		return renew()
 	}
 	v, err := fs.version(ctx, guard, old)
 	if err != nil {
 		return err
 	}
 	if *v != *r.Existing {
-		return errStage
+		return renew()
+	}
+	// The payload could have changed while reading the old target.
+	if err = fs.checkSealedName(r); err != nil {
+		return err
+	}
+	if err = fs.seal(ctx, r); err != nil {
+		return err
 	}
 	st, ok := old.Sys().(*sftp.FileStat)
 	if !ok {
@@ -307,9 +325,6 @@ func (fs filesystem) guardOverwrite(ctx context.Context, r *record) (err error) 
 		return err
 	}
 	restored, restoreErr := fs.stat(r.Destination)
-	if err = fs.client.Remove(guard); err != nil {
-		return err
-	}
 	if readErr != nil {
 		return readErr
 	}
@@ -320,10 +335,9 @@ func (fs filesystem) guardOverwrite(ctx context.Context, r *record) (err error) 
 		return info.Mode().IsRegular() && info.Size() == old.Size() && info.ModTime().Equal(stamp)
 	}
 	if !matches(observed, probe) || !matches(restored, original) {
-		r.Replace, r.Committing = false, false
-		r.Existing = nil
-		return errors.Join(errConflict, errors.New("destination changed before replacement, review again"))
+		return renew()
 	}
+	// Keep the approved original until the published payload verifies.
 	return nil
 }
 
@@ -407,6 +421,9 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 	// Publication succeeded. Cleanup is confined to private staging. A
 	// failed check leaves the entry intact and never retries publication.
 	if err = fs.verify(ctx, r.Destination, r, false); err != nil {
+		return err
+	}
+	if err = fs.recoverGuard(ctx, r); err != nil {
 		return err
 	}
 	fs.cleanStage(ctx, r)

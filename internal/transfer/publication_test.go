@@ -272,7 +272,9 @@ func TestPublishRechecksNames(t *testing.T) {
 	dst := filesystem{l.Client}
 	old := make([]byte, 65536)
 	must(t, os.WriteFile(req.Destination, old, 0600))
-	r := record{Task: Task{Request: req, Size: 7}}
+	r := newJob(req, newID(), "", fingerprint(req.Target)).record
+	r.Size = 7
+	r.HostKey = "fixture"
 	if !errors.Is(dst.conflict(t.Context(), &r), errConflict) {
 		t.Fatal("missing conflict")
 	}
@@ -309,6 +311,20 @@ func TestPublishRechecksNames(t *testing.T) {
 	must(t, l.Client.Link(r.Destination, r.guardName()))
 	must(t, l.Client.Chtimes(r.guardName(), r.ExistingModified, r.ExistingModified.Add(-time.Second)))
 	l.Release()
+	r.State = Disconnected
+	store := t.TempDir()
+	m := &Manager{dir: store, jobs: []*job{{record: r}}}
+	if m.Action(r.ID, "cancel", "", false) == nil {
+		t.Fatal("discarded guard")
+	}
+	m.Clear()
+	must(t, m.save())
+	restarted := &Manager{dir: store}
+	must(t, restarted.load())
+	if len(restarted.jobs) != 1 {
+		t.Fatal("lost journal")
+	}
+	r = restarted.jobs[0].record
 	next, err := fixture(t.Context(), req.Target)
 	must(t, err)
 	defer next.Release()
@@ -324,6 +340,25 @@ func TestPublishRechecksNames(t *testing.T) {
 	if _, err := os.Stat(r.guardName()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("guard leaked")
 	}
+	old[1]++
+	must(t, os.WriteFile(req.Destination, old, 0600))
+	if err := dst.guardOverwrite(t.Context(), &r); !errors.Is(err, errConflict) || r.Replace {
+		t.Fatal("stale approval", err)
+	}
+	if _, err := os.Stat(r.guardName()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("stale guard")
+	}
+	r.Replace = true
+	mutate := &swapDuringGuard{Context: t.Context(), guard: r.guardName(), swap: func() {
+		must(t, os.WriteFile(r.Temp, []byte("changed"), 0600))
+	}}
+	if err := dst.commit(mutate, &r); err == nil || mutate.swap != nil {
+		t.Fatal("published changed payload", err)
+	}
+	checkFile(t, req.Destination, old)
+	checkFile(t, r.guardName(), old)
+	must(t, dst.recoverGuard(t.Context(), &r))
+	must(t, os.WriteFile(r.Temp, []byte("payload"), 0600))
 	// Replace the sealed name with a link to the real witness. Following
 	// it would pass handle checks but publish the link instead of its data.
 	swapCtx := &swapDuringGuard{Context: t.Context(), guard: r.guardName(), swap: func() {

@@ -249,6 +249,11 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		if terminal(j.State) || j.Committing && j.cancel != nil {
 			continue
 		}
+		// A lost overwrite acknowledgement may leave the old target pinned
+		// with a temporary timestamp. Retry must reconcile it before disposal.
+		if j.Upload && j.Committing && j.Replace && action != "resume" && action != "retry" && action != "pause" {
+			continue
+		}
 		if applyConflicts && !j.mismatch && !m.blocked[j.Target.ID] {
 			j.Policy = action
 		}
