@@ -9,11 +9,10 @@ import (
 	"net"
 	"os"
 	"path"
-	"strings"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/pkg/sftp"
@@ -24,6 +23,7 @@ type record struct {
 	Temp, Digest        string
 	Sealed              bool                `json:",omitempty"`
 	Nonce               string              `json:",omitempty"`
+	RenameStage         bool                `json:",omitempty"`
 	Witness             string              `json:",omitempty"`
 	Existing            *destinationVersion `json:",omitempty"`
 	Route               string
@@ -70,7 +70,7 @@ func New(dir string, acquire Acquire) (*Manager, error) {
 		return nil, errors.New("missing transfer storage directory")
 	}
 	m := &Manager{acquire: acquire, blocked: make(map[string]bool), done: make(chan struct{}),
-		dir: path.Join(dir, "transfers"), dirty: make(chan struct{}, 1), drained: make(chan struct{}), barrier: make(chan chan error)}
+		dir: filepath.Join(dir, "transfers"), dirty: make(chan struct{}, 1), drained: make(chan struct{}), barrier: make(chan chan error)}
 	if err := m.load(); err != nil {
 		return nil, err
 	}
@@ -82,14 +82,6 @@ func newID() string {
 	var b [16]byte
 	rand.Read(b[:])
 	return hex.EncodeToString(b[:])
-}
-
-func validPath(p string) bool {
-	return path.IsAbs(p) && path.Clean(p) == p && p != "/" && !strings.ContainsRune(p, 0) && utf8.ValidString(p)
-}
-
-func basename(p string) bool {
-	return p != "" && p != "." && p != ".." && !strings.ContainsAny(p, "/\x00") && utf8.ValidString(p)
 }
 
 func newJob(r Request, batch, parent, route string) *job {
@@ -106,7 +98,7 @@ func (m *Manager) Enqueue(requests []Request) error {
 		return os.ErrClosed
 	}
 	for _, r := range requests {
-		if r.Target.ID == "" || !validPath(r.Source) || !validPath(r.Destination) {
+		if r.Target.ID == "" || !r.validPaths() {
 			return errors.New("invalid transfer target or absolute path")
 		}
 		if m.blocked[r.Target.ID] {
@@ -249,17 +241,14 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		m.changed()
 		return nil
 	}
-	if action == "rename" && !basename(value) {
+	if action == "rename" && !Paths(selected.Upload).ValidName(value) {
 		return errors.New("invalid new filename")
 	}
 	if action == "rename" {
-		if selected.UploadUnavailable {
-			return errNoReplace
-		}
 		if selected.Published {
 			return errors.New("already published, retry cleanup or cancel")
 		}
-		dest := path.Join(path.Dir(selected.Destination), value)
+		dest := selected.renamed(value)
 		if dest == selected.Temp || dest == selected.Destination || selected.Upload && selected.Temp != "" && dest == path.Dir(selected.Temp) {
 			return errors.New("choose a different destination outside the staging directory")
 		}
@@ -326,11 +315,11 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			j.Replace = action == "overwrite"
 			j.Policy = ""
 			if !j.Replace {
-				dest := path.Join(path.Dir(j.Destination), value)
+				dest := j.renamed(value)
 
 				if j.State == Failed {
 					j.Temp, j.Digest, j.Offset, j.Committing = "", "", 0, false
-					j.Nonce, j.Witness, j.Sealed = "", "", false
+					j.Nonce, j.Witness, j.Sealed, j.RenameStage = "", "", false, false
 				}
 				j.Existing = nil
 				j.Destination = dest
@@ -627,12 +616,6 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 			return err
 		}
 	}
-	// Never create even an empty directory before upload admission.
-	// Reconciliation of previous publications above requires no new link.
-	if r.Upload && !remote.SupportsHardlink(l.Client) {
-		r.UploadUnavailable = true
-		return errNoReplace
-	}
 	if err := src.checkParents(r.Source); err != nil {
 		return err
 	}
@@ -658,7 +641,7 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 		if err := r.checkSource(info); err != nil {
 			return err
 		}
-		return m.finish(ctx, r, src, dst, publish)
+		return m.finish(ctx, r, src, dst, publish, info)
 	}
 	return m.copyFile(ctx, r, src, dst, info, publish)
 }

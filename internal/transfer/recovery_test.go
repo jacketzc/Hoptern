@@ -301,3 +301,31 @@ func TestPauseAndDisconnect(t *testing.T) {
 	checkFile(t, a.Destination, data)
 	checkFile(t, b.Destination, data)
 }
+
+func TestLegacyWitnessResume(t *testing.T) {
+	dir := t.TempDir()
+	data := bytes.Repeat([]byte("legacy"), 20000)
+	req := request(t, true, data)
+	m := queue(t, dir, fixture)
+	m.SetLimit(64 << 10)
+	must(t, m.Enqueue([]Request{req}))
+	await(t, m, 0, mid)
+	shutdown(t, m)
+	// M4 stored an independent hard link and no RenameStage field.
+	r := m.jobs[0].record
+	r.RenameStage = false
+	r.Witness = newID()
+	must(t, os.Link(r.Temp, path.Join(path.Dir(r.Temp), r.Witness)))
+	old := Manager{dir: m.dir, jobs: []*job{{record: r}}}
+	must(t, old.save())
+	restored := queue(t, dir, fixture)
+	restored.Reconnect(req.Target)
+	finished := await(t, restored, 0, state(Completed))
+	if finished.ID != r.ID || finished.VerifiedOffset != r.Offset || finished.FirstWriteOffset != r.Offset || r.Offset <= 0 {
+		t.Fatal("lost legacy checkpoint")
+	}
+	checkFile(t, req.Destination, data)
+	if _, err := os.Lstat(path.Dir(r.Temp)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("legacy staging retained", err)
+	}
+}

@@ -38,28 +38,16 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 	})
 	other := t.files.other(p)
 	otherRev := other.rev
-	if !p.remote && t.files.online && !remote.SupportsHardlink(t.files.lease.Client) {
-		m.Item(a.tr("上传不可用 · 缺少硬链接扩展", "Uploads unavailable · no hard-link support")).Disabled(true)
-	} else {
-		m.Item(a.transferVerb(p) + "    Ctrl+Enter").Disabled(none || !t.files.online || !p.ready() || !other.ready()).OnClick(func() {
-			if active() && other.rev == otherRev {
-				a.transferEntries(t, p, entries)
-			}
-		})
-	}
+	m.Item(a.transferVerb(p) + "    Ctrl+Enter").Disabled(none || !t.files.online || !p.ready() || !other.ready()).OnClick(func() {
+		if active() && other.rev == otherRev {
+			a.transferEntries(t, p, entries)
+		}
+	})
 	m.Separator()
 	item(a.tr("新建文件", "New file"), "touch", false)
 	item(a.tr("新建文件夹", "New folder")+"    F7", "mkdir", false)
-	var moveErr error
-	if p.remote && !none {
-		moveErr = remoteMoveSupport(t.files.lease.Client, entries)
-	}
-	if moveErr != nil {
-		m.Item(a.moveUnavailable(moveErr)).Disabled(true)
-	} else {
-		item(a.tr("重命名", "Rename")+"    F2", "rename", !one)
-		item(a.tr("移动到…", "Move to…")+"    F6", "move", none)
-	}
+	item(a.tr("重命名", "Rename")+"    F2", "rename", !one)
+	item(a.tr("移动到…", "Move to…")+"    F6", "move", none)
 	if p.remote {
 		if t.files.lease.CopyData == nil {
 			m.Item(a.tr("服务器不支持安全复制", "Safe server-side copy unavailable")).Disabled(true)
@@ -80,7 +68,7 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 	m.Submenu(a.tr("位置", "Go"), func(m *ui.Menu) {
 		m.Item(a.tr("后退", "Back") + "    Alt+←").Disabled(p.index < 1).OnClick(func() { a.fileHistory(t, p, -1) })
 		m.Item(a.tr("前进", "Forward") + "    Alt+→").Disabled(p.index+1 >= len(p.history)).OnClick(func() { a.fileHistory(t, p, 1) })
-		m.Item(a.tr("上级", "Parent") + "    Alt+↑").OnClick(func() { a.readFiles(t, p, path.Dir(p.dir)) })
+		m.Item(a.tr("上级", "Parent") + "    Alt+↑").OnClick(func() { a.readFiles(t, p, filePaths(p.remote).Dir(p.dir)) })
 		m.Separator()
 		a.filePlacesMenu(m, t, p)
 	})
@@ -120,13 +108,6 @@ func (a *app) fileAction(t *tab, p *filePane, op string) {
 	}
 }
 
-func (a *app) moveUnavailable(err error) string {
-	if errors.Is(err, errRemoteEntry) {
-		return a.tr("目录和链接缺少安全的远程改名或移动方式", "No safe remote rename or move for folders and links")
-	}
-	return a.tr("移动和改名需要服务器硬链接支持", "Move and rename require server hard links")
-}
-
 func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 	if len(entries) == 0 && op != "touch" && op != "mkdir" {
 		return
@@ -136,12 +117,6 @@ func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 	var c *sftp.Client
 	if p.remote {
 		c = t.files.lease.Client
-		if op == "move" || op == "rename" {
-			if err := remoteMoveSupport(c, entries); err != nil {
-				a.notice.Set(failure(a.moveUnavailable(err)))
-				return
-			}
-		}
 	}
 	run := func(value string) {
 		if !p.ready() || p.rev != rev || ctx.Err() != nil || a.current.Peek() != t {
@@ -162,11 +137,7 @@ func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 				}
 				p.busy = false
 				if err != nil && a.current.Peek() == t {
-					reason := fileText(err.Error())
-					if err == errRemoteMove || err == errRemoteEntry {
-						reason = a.moveUnavailable(err)
-					}
-					a.notice.Set(failure(reason))
+					a.notice.Set(failure(fileText(err.Error())))
 				}
 				a.readFiles(t, p, dir)
 			})
@@ -252,7 +223,7 @@ func (a *app) fileProperties(t *tab, p *filePane, e fileEntry) {
 }
 
 func (a *app) activateFile(t *tab, p *filePane, e fileEntry) {
-	if !p.ready() || a.current.Peek() != t || path.Dir(e.path) != p.dir {
+	if !p.ready() || a.current.Peek() != t || filePaths(p.remote).Dir(e.path) != p.dir {
 		return
 	}
 	switch {
@@ -282,18 +253,17 @@ func (a *app) activateFile(t *tab, p *filePane, e fileEntry) {
 	}
 }
 
-// A server-side operation has no local payload. Publish via an exclusive
-// hard link only after copy-data closes both handles and the size agrees.
+// A server-side operation has no local payload. Publish only after copy-data closes both handles and the size agrees.
 func copyRemoteFiles(ctx context.Context, l transfer.Lease, dir, dest string, entries []fileEntry) error {
 	c := l.Client
-	if !remote.SupportsHardlink(c) || l.CopyData == nil {
+	if c == nil || l.CopyData == nil {
 		return errors.ErrUnsupported
 	}
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !e.Mode().IsRegular() || !fileNameOK(e.Name()) || e.path != path.Join(dir, e.Name()) {
+		if !e.Mode().IsRegular() || !filePaths(true).ValidName(e.Name()) || e.path != path.Join(dir, e.Name()) {
 			return os.ErrInvalid
 		}
 		if err := checkFileDir(c, dir); err != nil {
@@ -345,13 +315,17 @@ func copyRemoteFiles(ctx context.Context, l transfer.Lease, dir, dest string, en
 		if !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() != e.Size() {
 			return errors.New("server copy verification failed")
 		}
-		if err = c.Link(stage, final); err != nil {
-			return err
-		}
-		if err = checkFileEntry(c, fileEntry{st, stage}); err != nil {
-			return err
-		}
-		if err = c.Remove(stage); err != nil {
+		if remote.SupportsHardlink(c) {
+			if err = c.Link(stage, final); err != nil {
+				return err
+			}
+			if err = checkFileEntry(c, fileEntry{st, stage}); err != nil {
+				return err
+			}
+			if err = c.Remove(stage); err != nil {
+				return err
+			}
+		} else if err = renameRemoteNew(ctx, c, fileEntry{st, stage}, final); err != nil {
 			return err
 		}
 		if err = c.RemoveDirectory(private); err != nil {

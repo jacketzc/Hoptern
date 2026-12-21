@@ -39,8 +39,8 @@ func (f *FilePool) Block(id string) func() {
 
 func (f *FilePool) Close() { f.manager.Close() }
 
-// SupportsHardlink is the negotiated v1 no-replace primitive. Ordinary
-// SFTP v3 Rename can replace entries, and POSIX rename explicitly does.
+// SupportsHardlink reports the optional exclusive link operation used
+// for regular-file moves and server-side copies.
 func SupportsHardlink(c *sftp.Client) bool {
 	if c == nil {
 		return false
@@ -149,20 +149,18 @@ func openSubsystem(ctx context.Context, l *link, release func()) (FileSession, e
 		release()
 	}()
 	s := FileSession{Client: client, HostKey: l.fingerprint, Done: done, Release: release}
-	if _, ok := client.HasExtension("copy-data"); ok {
-		if SupportsHardlink(client) {
-			slot := make(chan struct{}, 1)
-			s.CopyData = func(source, partial string, length int64) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				select {
-				case slot <- struct{}{}:
-				default:
-					return errSetupBusy
-				}
-				return copyOnLink(ctx, l, source, partial, length, slot)
+	if version, ok := client.HasExtension("copy-data"); ok && version == "1" {
+		slot := make(chan struct{}, 1)
+		s.CopyData = func(source, partial string, length int64) error {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
+			select {
+			case slot <- struct{}{}:
+			default:
+				return errSetupBusy
+			}
+			return copyOnLink(ctx, l, source, partial, length, slot)
 		}
 	}
 	if l.jump != nil {

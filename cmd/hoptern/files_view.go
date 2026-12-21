@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"path"
 	"slices"
 
 	s "github.com/egoist/mygo/style"
@@ -88,7 +87,7 @@ func (a *app) filePaneView(t *tab, p *filePane) {
 				tool("arrow-right", a.tr("前进", "Forward"), 16, func() { a.fileHistory(t, p, 1) })
 			})
 			ui.Show(func() bool { return width() >= 190 }, func() {
-				tool("folder-open", a.tr("上级", "Parent"), 16, func() { a.readFiles(t, p, path.Dir(p.dir)) })
+				tool("folder-open", a.tr("上级", "Parent"), 16, func() { a.readFiles(t, p, filePaths(p.remote).Dir(p.dir)) })
 				tool("refresh-cw", a.tr("刷新", "Refresh"), 16, func() { a.readFiles(t, p, p.dir) })
 			})
 			ui.Show(func() bool { return width() >= 300 }, func() {
@@ -145,7 +144,7 @@ func (a *app) fileKeys(t *tab, e *ui.KeyEvent) bool {
 		case e.Mods == 0 && e.Key == ui.KeyF5 || e.Mods == ui.Ctrl && e.Key == ui.KeyR:
 			a.readFiles(t, p, p.dir)
 		case e.Mods == 0 && e.Key == ui.KeyBackspace || e.Mods == ui.Alt && e.Key == ui.KeyUp:
-			a.readFiles(t, p, path.Dir(p.dir))
+			a.readFiles(t, p, filePaths(p.remote).Dir(p.dir))
 		case e.Mods == ui.Alt && e.Key == ui.KeyLeft:
 			a.fileHistory(t, p, -1)
 		case e.Mods == ui.Alt && e.Key == ui.KeyRight:

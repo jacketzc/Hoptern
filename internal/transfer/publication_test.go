@@ -236,7 +236,7 @@ func TestOverwriteChangedAtBarrier(t *testing.T) {
 	})
 }
 
-func TestPosixRenameAloneCannotAuthorizeStage(t *testing.T) {
+func TestUnmarkedLegacyStageCannotResume(t *testing.T) {
 	must(t, sftp.SetSFTPExtensions("posix-rename@openssh.com"))
 	defer sftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com")
 	req := request(t, true, []byte("synthetic"))
@@ -252,9 +252,6 @@ func TestPosixRenameAloneCannotAuthorizeStage(t *testing.T) {
 	r.Replace = true
 	if !errors.Is(dst.conflict(t.Context(), &r), errConflict) {
 		t.Fatal("posix-only overwrite accepted")
-	}
-	if _, err := dst.newRemotePartial(&r); !errors.Is(err, errNoReplace) {
-		t.Fatal(err)
 	}
 	// Even an older checkpoint with a cloned matching trailer is unusable.
 	r.Nonce = newID()
@@ -309,8 +306,8 @@ func TestPublishRechecksNames(t *testing.T) {
 	r.Digest = digest(h)
 	r.Offset = r.Size
 	must(t, dst.seal(t.Context(), &r))
-	// Substitute the destination immediately after the last witness check.
-	ctx := &duringRead{Context: t.Context(), n: -1, swap: func() {
+	// Substitute the destination before the final publication check.
+	ctx := &duringRead{Context: t.Context(), n: 1, swap: func() {
 		must(t, os.Rename(req.Destination, req.Destination+".old"))
 		must(t, os.WriteFile(req.Destination, []byte("substitute"), 0600))
 	}}
@@ -320,7 +317,7 @@ func TestPublishRechecksNames(t *testing.T) {
 	checkFile(t, req.Destination, []byte("substitute"))
 	r.Replace = false
 	if err := dst.commit(t.Context(), &r, func() error { return nil }, func() error { return nil }); !errors.Is(err, errConflict) {
-		t.Fatal("link displaced existing name", err)
+		t.Fatal("rename displaced existing name", err)
 	}
 	checkFile(t, req.Destination, []byte("substitute"))
 }
@@ -391,6 +388,10 @@ func TestRepeatedDisconnectAfterLink(t *testing.T) {
 	h.Write([]byte("payload"))
 	r.Digest, r.Offset, r.Committing = digest(h), 7, true
 	must(t, dst.seal(t.Context(), &r))
+	// Reconstruct an M4 upload after Link, before its acknowledgement.
+	r.RenameStage = false
+	r.Witness = newID()
+	must(t, first.Client.Link(r.Temp, path.Join(path.Dir(r.Temp), r.Witness)))
 	must(t, first.Client.Link(r.Temp, r.Destination))
 	first.Release()
 	for _, at := range []int{0, 1} {
@@ -509,7 +510,10 @@ func TestPublishedCleanupAfterMove(t *testing.T) {
 		t.Fatal("cleanup phase missing")
 	}
 	temp := saved.Records[0].Temp
-	checkFile(t, temp, []byte("payload"))
+	if _, err := os.Lstat(temp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("rename left payload behind", err)
+	}
+	checkFile(t, req.Destination, []byte("payload"))
 	must(t, os.Rename(req.Destination, req.Destination+".moved"))
 	restored := queue(t, dir, fixture)
 	restored.Reconnect(req.Target)
@@ -539,7 +543,7 @@ func TestLegacyPublishedUploadRestart(t *testing.T) {
 	must(t, err)
 	h := sha256.New()
 	h.Write(data)
-	j.State, j.Temp, j.Digest, j.Size, j.Offset, j.Committing = Verifying, partial(req.Destination, newID()), digest(h), st.Size(), st.Size(), true
+	j.State, j.Temp, j.Digest, j.Size, j.Offset, j.Committing = Verifying, Paths(true).partial(req.Destination, newID()), digest(h), st.Size(), st.Size(), true
 	store := path.Join(dir, "transfers")
 	must(t, os.Mkdir(store, 0700))
 	image := &Manager{dir: store, jobs: []*job{j}}

@@ -135,7 +135,13 @@ func TestResumedUploadCannotDiscardClonedPair(t *testing.T) {
 	await(t, m, 0, func(j Task) bool { return j.CanClean })
 	shutdown(t, m)
 	rec := m.jobs[0].record
+	// Recreate the legacy two-name checkpoint, then replace both names.
+	rec.RenameStage = false
+	rec.Witness = newID()
 	witness := path.Join(path.Dir(rec.Temp), rec.Witness)
+	must(t, os.Link(rec.Temp, witness))
+	legacy := Manager{dir: m.dir, jobs: []*job{{record: rec}}, limit: 64 << 10}
+	must(t, legacy.save())
 	data, err := os.ReadFile(rec.Temp)
 	must(t, err)
 	must(t, os.Rename(rec.Temp, rec.Temp+".original"))

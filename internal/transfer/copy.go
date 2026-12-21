@@ -11,12 +11,9 @@ import (
 	"os"
 	"path"
 	"sync"
-	"syscall"
 	"time"
 
-	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/pkg/sftp"
-	"golang.org/x/sys/unix"
 )
 
 type filesystem struct{ client *sftp.Client }
@@ -37,8 +34,15 @@ func (fs filesystem) stat(name string) (os.FileInfo, error) {
 }
 
 func (fs filesystem) checkParents(name string) error {
-	for dir := path.Dir(name); dir != "/"; dir = path.Dir(dir) {
-		info, err := fs.stat(dir)
+	p := Paths(fs.client != nil)
+	// Validate from the root down so even the metadata checks do not
+	// traverse an unchecked symbolic link.
+	var parents []string
+	for dir := p.Dir(name); dir != p.Dir(dir); dir = p.Dir(dir) {
+		parents = append(parents, dir)
+	}
+	for i := len(parents) - 1; i >= 0; i-- {
+		info, err := fs.stat(parents[i])
 		if err != nil {
 			return err
 		}
@@ -53,15 +57,7 @@ func (fs filesystem) open(name string, flags int) (file, error) {
 	if fs.client != nil {
 		return fs.client.OpenFile(name, flags)
 	}
-	mode := uint64(0)
-	if flags&os.O_CREATE != 0 {
-		mode = 0600
-	}
-	fd, err := unix.Openat2(unix.AT_FDCWD, name, &unix.OpenHow{Flags: uint64(flags | unix.O_CLOEXEC | unix.O_NONBLOCK), Mode: mode, Resolve: unix.RESOLVE_NO_SYMLINKS})
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), name), nil
+	return openLocal(name, flags)
 }
 
 // The version shown for a conflict binds overwrite consent to the contents
@@ -73,14 +69,14 @@ type destinationVersion struct {
 	ChangeNS      int64 `json:",omitempty"`
 }
 
-func (fs filesystem) version(ctx context.Context, name string, before os.FileInfo) (*destinationVersion, error) {
+func (fs filesystem) version(ctx context.Context, name string, before os.FileInfo) (result *destinationVersion, err error) {
 	f, err := fs.open(name, os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { err = errors.Join(err, f.Close()) }()
 	stable := func(info os.FileInfo) bool {
-		return info.Mode().IsRegular() && info.Size() == before.Size() && info.ModTime().Equal(before.ModTime()) && (fs.client != nil || os.SameFile(info, before))
+		return sameSource(before, info, fs.client != nil)
 	}
 	opened, err := f.Stat()
 	if err != nil {
@@ -101,10 +97,7 @@ func (fs filesystem) version(ctx context.Context, name string, before os.FileInf
 		return nil, errors.New("destination changed during verification")
 	}
 	v := &destinationVersion{Digest: digest(h)}
-	if st, ok := opened.Sys().(*syscall.Stat_t); ok {
-		v.Device, v.Inode = uint64(st.Dev), st.Ino
-		v.ChangeNS = st.Ctim.Nano()
-	}
+	localVersion(opened, v)
 	return v, nil
 }
 
@@ -112,11 +105,6 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 	old, err := fs.stat(r.Destination)
 	if errors.Is(err, os.ErrNotExist) {
 		r.Replace, r.Existing = false, nil
-		if fs.client != nil {
-			if !remote.SupportsHardlink(fs.client) {
-				return errNoReplace
-			}
-		}
 		return nil
 	}
 	if err != nil {
@@ -146,8 +134,6 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 
 var errRemoteReplace = errors.Join(errConflict, errors.New("safe remote replacement unavailable, rename or skip"))
 
-var errNoReplace = errors.New("upload unavailable: server lacks hardlink@openssh.com v1 for no-replace publication; use another server or download instead")
-
 func (m *Manager) publicationBarrier(ctx context.Context, publish func() error) func() error {
 	return func() error {
 		if err := publish(); err != nil {
@@ -159,63 +145,9 @@ func (m *Manager) publicationBarrier(ctx context.Context, publish func() error) 
 
 func (fs filesystem) commit(ctx context.Context, r *record, persist func() error, progress func() error) error {
 	if fs.client != nil {
-		if !r.Replace {
-			if !remote.SupportsHardlink(fs.client) {
-				return errNoReplace
-			}
-		}
 		return fs.publishRemote(ctx, r, persist, progress)
 	}
-	// Recheck the local payload after the potentially long destination scan.
-	before, err := fs.stat(r.Temp)
-	if err != nil {
-		return err
-	}
-	if err = r.owns(before); err != nil {
-		return err
-	}
-	if err := fs.verify(ctx, r.Temp, r, false); err != nil {
-		return err
-	}
-	if r.Replace {
-		current, e := fs.stat(r.Destination)
-		if e != nil {
-			return e
-		}
-		id, ok := current.Sys().(*syscall.Stat_t)
-		if !ok || r.Existing == nil || uint64(id.Dev) != r.Existing.Device || id.Ino != r.Existing.Inode || id.Ctim.Nano() != r.Existing.ChangeNS || current.Size() != r.ExistingSize || !current.ModTime().Equal(r.ExistingModified) {
-			r.Replace, r.Committing = false, false
-			return errors.Join(errConflict, errors.New("destination changed during publication"))
-		}
-	}
-	flags := uint(unix.RENAME_NOREPLACE)
-	if r.Replace {
-		flags = 0
-	}
-	dir, err := fs.open(path.Dir(r.Temp), os.O_RDONLY|unix.O_DIRECTORY)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	st, err := fs.stat(r.Temp)
-	if err != nil {
-		return err
-	}
-	if err = r.owns(st); err != nil {
-		return err
-	}
-	if !os.SameFile(before, st) || !st.ModTime().Equal(before.ModTime()) ||
-		st.Sys().(*syscall.Stat_t).Ctim != before.Sys().(*syscall.Stat_t).Ctim {
-		return errors.New("partial changed during final verification")
-	}
-	if st.Size() != r.Size {
-		return errors.New("partial file size changed before publication")
-	}
-	fd := int(dir.(*os.File).Fd())
-	if err := unix.Renameat2(fd, path.Base(r.Temp), fd, path.Base(r.Destination), flags); err != nil {
-		return err
-	}
-	return dir.(*os.File).Sync()
+	return fs.commitLocal(ctx, r)
 }
 
 func digest(h hash.Hash) string { return hex.EncodeToString(h.Sum(nil)) }
@@ -227,6 +159,9 @@ func readBlock(f file, b []byte, off int64) error {
 	const chunk = 32768
 	read := func(data []byte, pos int64) error {
 		n, err := f.ReadAt(data, pos)
+		if n == len(data) && err == io.EOF {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -299,19 +234,19 @@ type objectID struct {
 
 func identity(info os.FileInfo) (objectID, error) {
 	if info.Mode().IsRegular() && info.Mode().Perm() == 0600 {
-		switch st := info.Sys().(type) {
-		case *syscall.Stat_t:
-			if st.Nlink == 1 {
-				return objectID{uint64(st.Dev), st.Ino, st.Uid, st.Gid}, nil
-			}
-		case *sftp.FileStat:
+		if id, ok := localIdentity(info); ok {
+			return id, nil
+		}
+		if st, ok := info.Sys().(*sftp.FileStat); ok {
 			return objectID{UID: st.UID, GID: st.GID}, nil
 		}
 	}
 	return objectID{}, errors.New("unsafe partial file type, permissions or link count")
 }
 
-func partial(dest, id string) string { return path.Join(path.Dir(dest), ".hoptern-"+id+".part") }
+func (p Paths) partial(dest, id string) string {
+	return p.Join(p.Dir(dest), ".hoptern-"+id+".part")
+}
 
 func (r *record) owns(info os.FileInfo) error {
 	id, err := identity(info)
@@ -398,7 +333,7 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record, persist func(
 				if err = fs.verify(ctx, r.Temp, r, false); err != nil {
 					return false, err
 				}
-				if !r.Replace {
+				if !r.Replace && !r.RenameStage {
 					if err = fs.verify(ctx, r.Destination, r, false); err == nil {
 						if err := fs.markPublished(ctx, r, persist); err != nil {
 							return false, err
@@ -460,7 +395,7 @@ func (dst filesystem) openPartial(r *record) (file, error) {
 		}
 		return dst.open(r.Temp, os.O_RDWR)
 	}
-	temp := partial(r.Destination, newID())
+	temp := Paths(false).partial(r.Destination, newID())
 	out, err := dst.open(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return nil, err
@@ -490,7 +425,18 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() {
+		if in != nil {
+			in.Close()
+		}
+	}()
+	opened, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !sameSource(info, opened, src.client != nil) {
+		return errors.New("source changed while opening")
+	}
 	r.createdHere = r.Temp == ""
 	out, err := dst.openPartial(r)
 	if err != nil {
@@ -545,10 +491,8 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 		if e != nil {
 			return e
 		}
-		if got, e := in.ReadAt(buf[:n], r.Offset); e != nil {
+		if e := readBlock(in, buf[:n], r.Offset); e != nil {
 			return e
-		} else if got != n {
-			return io.ErrUnexpectedEOF
 		}
 		if e := ctx.Err(); e != nil {
 			return e
@@ -581,25 +525,43 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 	if err = checkpoint(); err != nil {
 		return err
 	}
+	after, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !sameSource(info, after, src.client != nil) {
+		return errors.New("source changed while reading")
+	}
+	err = in.Close()
+	in = nil
+	if err != nil {
+		return err
+	}
 	if f, ok := out.(*os.File); ok {
 		if err = f.Sync(); err != nil {
 			return err
 		}
 	}
-	if err = out.Close(); err != nil {
+	err = out.Close()
+	out = nil
+	if err != nil {
 		return err
 	}
-	out = nil
-	return m.finish(ctx, r, src, dst, publish)
+	return m.finish(ctx, r, src, dst, publish, info)
 }
 
-func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, publish func() error) error {
+func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, publish func() error, original os.FileInfo) error {
 	var err error
 	if err = src.checkParents(r.Source); err != nil {
 		return err
 	}
-	if err = src.verify(ctx, r.Source, r, true); err != nil {
-		return err
+	if r.Sealed {
+		if err = src.verify(ctx, r.Source, r, true); err != nil {
+			return err
+		}
+		if err = dst.verify(ctx, r.Temp, r, false); err != nil {
+			return err
+		}
 	}
 	if err = dst.checkParents(r.Destination); err != nil {
 		return err
@@ -617,14 +579,15 @@ func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, pu
 	if err = publish(); err != nil {
 		return err
 	}
-	// For uploads seal hashes the exact open handle after durable intent,
-	// before trimming. An earlier full read cannot authorize that operation.
-	if dst.client == nil {
-		if err = dst.verify(ctx, r.Temp, r, false); err != nil {
-			return err
-		}
-	} else if err = r.owns(before); err != nil {
+	if err = r.owns(before); err != nil {
 		return err
+	}
+	expected := r.Size
+	if dst.client != nil && !r.Sealed {
+		expected += int64(len(r.Nonce))
+	}
+	if before.Size() != expected {
+		return errors.New("unexpected staging size")
 	}
 	if err = dst.conflict(ctx, r); err != nil {
 		return err
@@ -642,6 +605,9 @@ func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, pu
 	info, err := src.stat(r.Source)
 	if err != nil {
 		return err
+	}
+	if !sameSource(original, info, src.client != nil) {
+		return errors.New("source changed before publication")
 	}
 	if err = r.checkSource(info); err != nil {
 		return err

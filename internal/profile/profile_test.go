@@ -76,3 +76,18 @@ func TestCorruptProfilesArePreserved(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileLockRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "outside")
+	if err := os.Symlink(target, filepath.Join(dir, "lock")); err != nil {
+		t.Fatal(err)
+	}
+	if _, lock, err := Load(dir); err == nil {
+		lock.Close()
+		t.Fatal("accepted redirected lock")
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Fatalf("lock created outside profile: %v", err)
+	}
+}

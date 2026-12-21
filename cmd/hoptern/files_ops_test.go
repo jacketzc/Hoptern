@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacketzc/Hoptern/internal/transfer"
 	"github.com/pkg/sftp"
 	"golang.org/x/sys/unix"
 )
@@ -292,7 +293,7 @@ func TestFilesRemoteMoveRaces(t *testing.T) {
 	}
 }
 
-func TestFilesRemoteMoveUnsupported(t *testing.T) {
+func TestFilesRemoteMoveConflict(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(path.Join(dir, "folder"), 0700); err != nil {
 		t.Fatal(err)
@@ -305,8 +306,12 @@ func TestFilesRemoteMoveUnsupported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A dangling link is still an existing destination.
+	if err := os.Symlink("missing", path.Join(dir, "new")); err != nil {
+		t.Fatal(err)
+	}
 	for _, e := range entries {
-		if err := runFileOp(t.Context(), c, "rename", dir, "new", []fileEntry{e}); !errors.Is(err, errors.ErrUnsupported) {
+		if err := runFileOp(t.Context(), c, "rename", dir, "new", []fileEntry{e}); !errors.Is(err, os.ErrExist) {
 			t.Fatalf("unsafe rename: %v", err)
 		}
 		if err := checkFileEntry(c, e); err != nil {
@@ -462,32 +467,78 @@ func TestMoveCapabilityMatrix(t *testing.T) {
 			}
 			return fileEntry{info, p}
 		}
-		for _, name := range []string{"nested", "link"} {
-			if err := runFileOp(t.Context(), c, "move", dir, to, []fileEntry{entry("file"), entry(name)}); !errors.Is(err, errRemoteEntry) {
-				t.Fatal("mixed selection", err)
+		for _, name := range []string{"nested", "link", "file"} {
+			if err := runFileOp(t.Context(), c, "rename", dir, name+"-renamed", []fileEntry{entry(name)}); err != nil {
+				t.Fatal(name, err)
 			}
-			if err := runFileOp(t.Context(), c, "rename", dir, "other", []fileEntry{entry(name)}); !errors.Is(err, errRemoteEntry) {
-				t.Fatal("unsafe rename", err)
-			}
-			if _, err := c.Lstat(path.Join(dir, "other")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("created destination")
+			if _, err := c.Lstat(path.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("old name remains", name, err)
 			}
 		}
-		if target, err := c.ReadLink(path.Join(dir, "link")); err != nil || target != "file" {
-			t.Fatal("link changed")
+		if err := runFileOp(t.Context(), c, "move", dir, to, []fileEntry{entry("link-renamed"), entry("nested-renamed"), entry("file-renamed")}); err != nil {
+			t.Fatal(err)
 		}
-		if b, err := os.ReadFile(regular); err != nil || string(b) != "keep" {
-			t.Fatal("source changed")
+		if st, err := c.Lstat(path.Join(to, "nested-renamed")); err != nil || !st.IsDir() {
+			t.Fatal("missing directory", err)
 		}
-		err := runFileOp(t.Context(), c, "move", dir, to, []fileEntry{entry("file")})
-		if links && err != nil || !links && !errors.Is(err, errRemoteMove) {
-			t.Fatal("incorrect capability decision", err)
+		if target, err := c.ReadLink(path.Join(to, "link-renamed")); err != nil || target != "file" {
+			t.Fatal("link changed", err)
 		}
-		if links {
-			regular = path.Join(to, "file")
+		if b, err := os.ReadFile(path.Join(to, "file-renamed")); err != nil || string(b) != "keep" {
+			t.Fatal("content changed", err)
 		}
-		if b, err := os.ReadFile(regular); err != nil || string(b) != "keep" {
-			t.Fatal("content changed")
+	}
+}
+
+func TestFilesCopyWithoutHardlink(t *testing.T) {
+	if err := sftp.SetSFTPExtensions(); err != nil {
+		t.Fatal(err)
+	}
+	dir, dest := t.TempDir(), t.TempDir()
+	c := browserSFTP(t, dir)
+	if err := sftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com"); err != nil {
+		t.Fatal(err)
+	}
+	src := path.Join(dir, "source")
+	if err := os.WriteFile(src, []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := c.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := transfer.Lease{Client: c}
+	run := func() error { return copyRemoteFiles(t.Context(), l, dir, dest, []fileEntry{{info, src}}) }
+	if err := run(); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatal("unavailable copy", err)
+	}
+	var compete bool
+	final := path.Join(dest, "source")
+	l.CopyData = func(from, stage string, n int64) error {
+		if from != src || n != info.Size() {
+			t.Fatal("wrong copy request")
 		}
+		if compete {
+			if err := os.WriteFile(final, []byte("other"), 0600); err != nil {
+				return err
+			}
+		}
+		return os.WriteFile(stage, []byte("content"), 0600)
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(final); err != nil || string(data) != "content" {
+		t.Fatal("failed copy", err)
+	}
+	if err := os.Remove(final); err != nil {
+		t.Fatal(err)
+	}
+	compete = true
+	if err := run(); !errors.Is(err, os.ErrExist) {
+		t.Fatal("late conflict", err)
+	}
+	if data, err := os.ReadFile(final); err != nil || string(data) != "other" {
+		t.Fatal("replaced existing destination", err)
 	}
 }

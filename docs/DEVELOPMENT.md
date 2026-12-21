@@ -2,7 +2,7 @@
 
 ## Build
 
-From the repository root on Linux amd64, run `bash scripts/build-linux.sh`. Output goes to `dist/`. Run `./dist/hoptern` with a graphical session. Keep the version checks in the build script and library loader consistent when changing the terminal dependency. Preserve the icon attribution in `assets/icons/LICENSE`.
+From the repository root on Linux amd64, run `bash scripts/build-linux.sh`. Output goes to `dist/`. Run `./dist/hoptern` with a graphical session. The root VERSION file is embedded for the About dialog and status bar. Keep the version checks in the build script and library loader consistent when changing the terminal dependency. Preserve the icon attribution in `assets/icons/LICENSE`.
 
 ## Focused checks
 
@@ -28,8 +28,10 @@ The profile lock also protects `transfers/tasks.json`, its recovery copy and per
 Run the loopback interruption and restart checks with the normal build tag. The file tab test needs the verified terminal library. The server-side copy tests use a local OpenSSH sftp-server executable when installed.
 
 ```sh
-MYGO_GHOSTTY_VT="$PWD/dist/libghostty-vt.so" go test -race -count=1 -tags mygo_noinspector -v -run 'Test(FileResume|FileTabLifetime|DisconnectFileTasks|ServerSideCopy)' ./cmd/hoptern
+MYGO_GHOSTTY_VT="$PWD/dist/libghostty-vt.so" go test -race -count=1 -tags mygo_noinspector -v -run 'Test(FileTraffic|FileResume|FileTabLifetime|DisconnectFileTasks|ServerSideCopy)' ./cmd/hoptern
 ```
+
+TestFileTraffic counts SFTP DATA and WRITE bytes separately from the private marker. Its 2 MiB fixture expects one payload pass. The acceptance digest and explicit SHA-256 comparison run outside that interval. TestFileResume checks transport loss, clean shutdown and crash recovery in both directions, including the first resumed write and a single destination publication.
 
 ## Repository hygiene
 

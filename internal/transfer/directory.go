@@ -5,9 +5,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path"
-
-	"golang.org/x/sys/unix"
 )
 
 // Parents precede children, so one reverse pass resolves nested directories.
@@ -57,12 +54,7 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if dst.client == nil {
-			parent, e := dst.open(path.Dir(r.Destination), os.O_RDONLY|unix.O_DIRECTORY)
-			if e != nil {
-				return e
-			}
-			err = unix.Mkdirat(int(parent.(*os.File).Fd()), path.Base(r.Destination), 0700)
-			parent.Close()
+			err = mkdirLocal(r.Destination)
 		} else {
 			err = dst.client.Mkdir(r.Destination)
 		}
@@ -81,7 +73,7 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 	m.mu.Lock()
 	for _, j := range m.jobs {
 		if j.Parent == r.ID {
-			seen[path.Base(j.Source)] = true
+			seen[Paths(!r.Upload).Base(j.Source)] = true
 		}
 	}
 	m.mu.Unlock()
@@ -90,7 +82,7 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 		children := make([]*job, 0, len(entries))
 		for _, e := range entries {
 			name := e.Name()
-			if !basename(name) {
+			if !Paths(false).ValidName(name) {
 				return errors.New("unsafe directory entry")
 			}
 			if seen[name] {
@@ -99,8 +91,8 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 			seen[name] = true
 			child := r.Request
 			child.SourceDir = e.IsDir()
-			child.Source = path.Join(r.Source, name)
-			child.Destination = path.Join(r.Destination, name)
+			child.Source = Paths(!r.Upload).Join(r.Source, name)
+			child.Destination = Paths(r.Upload).Join(r.Destination, name)
 			children = append(children, newJob(child, r.Batch, r.ID, r.Route))
 		}
 		m.mu.Lock()
@@ -135,7 +127,7 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 		}
 		return nil
 	}
-	dir, err := src.open(r.Source, os.O_RDONLY|unix.O_DIRECTORY)
+	dir, err := openLocalDir(r.Source)
 	if err != nil {
 		return err
 	}
