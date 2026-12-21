@@ -522,3 +522,46 @@ func TestPublishedCleanupAfterMove(t *testing.T) {
 		t.Fatal("private links retained")
 	}
 }
+
+func TestLegacyPublishedUploadRestart(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("legacy")
+	req := request(t, true, data)
+	must(t, os.WriteFile(req.Destination, data, 0600))
+	must(t, os.Chmod(path.Dir(req.Destination), 0755))
+	l, err := fixture(t.Context(), req.Target)
+	must(t, err)
+	st, err := l.Client.Lstat(req.Destination)
+	must(t, err)
+	l.Release()
+	j := newJob(req, newID(), "", fingerprint(req.Target))
+	j.Owner, err = identity(st)
+	must(t, err)
+	h := sha256.New()
+	h.Write(data)
+	j.State, j.Temp, j.Digest, j.Size, j.Offset, j.Committing = Verifying, partial(req.Destination, newID()), digest(h), st.Size(), st.Size(), true
+	store := path.Join(dir, "transfers")
+	must(t, os.Mkdir(store, 0700))
+	image := &Manager{dir: store, jobs: []*job{j}}
+	must(t, image.save())
+	j.Published, j.Sealed = true, true
+	if image.save() == nil {
+		t.Fatal("invalid legacy record accepted")
+	}
+	for _, name := range []string{"tasks.json", "tasks.json.bak"} {
+		snap, err := readManifest(path.Join(store, name))
+		must(t, err)
+		if len(snap.Records) != 1 || snap.Records[0].Published {
+			t.Fatal("legacy checkpoint overwritten")
+		}
+	}
+	m := queue(t, dir, fixture)
+	m.Reconnect(req.Target)
+	await(t, m, 0, state(Completed))
+	shutdown(t, m)
+	reopened := queue(t, dir, fixture)
+	if len(reopened.Snapshot()) != 0 {
+		t.Fatal("completed legacy task still present")
+	}
+	checkFile(t, req.Destination, data)
+}

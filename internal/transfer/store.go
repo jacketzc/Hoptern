@@ -93,21 +93,28 @@ func readManifest(name string) (manifest, error) {
 	if checksum != fingerprint(data) {
 		return data, invalid
 	}
+	if !data.validRecords() {
+		return data, invalid
+	}
+	return data, nil
+}
+
+func (data manifest) validRecords() bool {
 	seen := make(map[string]record)
 	for _, r := range data.Records {
 		if _, dup := seen[r.ID]; dup || !r.valid() {
-			return data, invalid
+			return false
 		}
 		if r.Parent != "" {
 			p, ok := seen[r.Parent]
 			if !ok || !p.Directory || p.Route != r.Route || r.Upload != p.Upload || p.Batch != r.Batch ||
 				path.Dir(r.Source) != p.Source || path.Dir(r.Destination) != p.Destination {
-				return data, invalid
+				return false
 			}
 		}
 		seen[r.ID] = r
 	}
-	return data, nil
+	return true
 }
 
 func (m *Manager) load() error {
@@ -188,6 +195,10 @@ func atomicSave(dir, name string, data []byte) error {
 
 func (m *Manager) save() error {
 	d := m.snapshotForDisk()
+	// Never replace both recovery copies with a snapshot we cannot load.
+	if !d.validRecords() {
+		return errors.New("invalid transfer checkpoint records")
+	}
 	d.Checksum = fingerprint(d)
 	data, err := json.Marshal(d)
 	if err != nil {

@@ -387,7 +387,9 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record, persist func(
 	if err = fs.verify(ctx, r.Destination, r, false); err != nil {
 		return false, fmt.Errorf("cannot confirm previous commit: %w", err)
 	}
-	if fs.client != nil {
+	// Legacy .part uploads had no private directory or witness. The
+	// missing partial and verified destination complete reconciliation.
+	if fs.client != nil && r.Nonce != "" {
 		if err := fs.recoverGuard(ctx, r); err != nil {
 			return false, err
 		}
