@@ -223,58 +223,125 @@ func (fs filesystem) seal(ctx context.Context, r *record) error {
 	return closeErr
 }
 
-// Pin the destination in private staging before hashing. A digest of an
-// old handle alone says nothing about a name replaced during that read.
-// Only after the pinned object matches the approved version, observe a
-// reversible timestamp change through the public name. Restore via the
-// private link, never via a name that might have been replaced.
-func (fs filesystem) guardOverwrite(ctx context.Context, r *record) (string, error) {
-	if r.Existing == nil {
-		return "", errStage
+// The commit barrier persists Temp, Existing, ExistingModified and Replace
+// before this name can exist. Its presence inside the private stage is the
+// recovery marker. Only the verified pinned name is used for restoration.
+func (r *record) guardName() string { return path.Join(path.Dir(r.Temp), "approved-"+r.Nonce) }
+
+func (fs filesystem) recoverGuard(ctx context.Context, r *record) error {
+	if !r.Replace || r.Existing == nil || !validHex(r.Nonce, 32) {
+		return nil
 	}
-	guard := path.Join(path.Dir(r.Temp), newID())
-	if err := fs.client.Link(r.Destination, guard); err != nil {
-		return "", err
+	name := r.guardName()
+	st, err := fs.stat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err = fs.privateDir(path.Dir(name)); err != nil {
+		return err
+	}
+	original := r.ExistingModified
+	probed := st.ModTime().Equal(original.Add(-time.Second))
+	if !st.Mode().IsRegular() || st.Size() != r.ExistingSize || !probed && !st.ModTime().Equal(original) {
+		return errStage
+	}
+	v, err := fs.version(ctx, name, st)
+	if err != nil {
+		return err
+	}
+	if *v != *r.Existing {
+		return errStage
+	}
+	if probed {
+		attrs, ok := st.Sys().(*sftp.FileStat)
+		if !ok {
+			return errStage
+		}
+		if err = fs.client.Chtimes(name, time.Unix(int64(attrs.Atime), 0), original); err != nil {
+			return err
+		}
+	}
+	return fs.client.Remove(name)
+}
+
+// Revalidate through a second name after the potentially long digest read.
+// Observe both transitions: a coincident timestamp alone cannot prove identity.
+// Keep the durable marker if the connection drops at any point.
+func (fs filesystem) guardOverwrite(ctx context.Context, r *record) (err error) {
+	if r.Existing == nil {
+		return errStage
+	}
+	guard := r.guardName()
+	if err = fs.client.Link(r.Destination, guard); err != nil {
+		return err
 	}
 	old, err := fs.stat(guard)
 	if err != nil {
-		return "", err
-	}
-	mismatch := func() (string, error) {
-		r.Replace, r.Committing = false, false
-		r.Existing = nil
-		return "", errors.Join(errConflict, errors.New("destination changed before replacement, review again"))
+		return err
 	}
 	if !old.Mode().IsRegular() || old.Size() != r.ExistingSize || !old.ModTime().Equal(r.ExistingModified) {
-		return mismatch()
+		return errStage
 	}
 	v, err := fs.version(ctx, guard, old)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if *v != *r.Existing {
-		return mismatch()
+		return errStage
 	}
 	st, ok := old.Sys().(*sftp.FileStat)
 	if !ok {
-		return "", errStage
+		return errStage
 	}
 	atime := time.Unix(int64(st.Atime), 0)
-	probe := old.ModTime().Add(-time.Second)
+	original := old.ModTime()
+	probe := original.Add(-time.Second)
 	if err = fs.client.Chtimes(guard, atime, probe); err != nil {
-		return "", err
+		return err
 	}
 	observed, readErr := fs.stat(r.Destination)
-	if err = fs.client.Chtimes(guard, atime, old.ModTime()); err != nil {
-		return "", err
+	if err = fs.client.Chtimes(guard, atime, original); err != nil {
+		return err
+	}
+	restored, restoreErr := fs.stat(r.Destination)
+	if err = fs.client.Remove(guard); err != nil {
+		return err
 	}
 	if readErr != nil {
-		return "", readErr
+		return readErr
 	}
-	if !observed.Mode().IsRegular() || observed.Size() != old.Size() || !observed.ModTime().Equal(probe) {
-		return mismatch()
+	if restoreErr != nil {
+		return restoreErr
 	}
-	return guard, nil
+	matches := func(info os.FileInfo, stamp time.Time) bool {
+		return info.Mode().IsRegular() && info.Size() == old.Size() && info.ModTime().Equal(stamp)
+	}
+	if !matches(observed, probe) || !matches(restored, original) {
+		r.Replace, r.Committing = false, false
+		r.Existing = nil
+		return errors.Join(errConflict, errors.New("destination changed before replacement, review again"))
+	}
+	return nil
+}
+
+func (fs filesystem) checkSealedName(r *record) error {
+	if err := fs.privateDir(path.Dir(r.Temp)); err != nil {
+		return err
+	}
+	st, err := fs.stat(r.Temp)
+	if err != nil {
+		return err
+	}
+	if err = r.owns(st); err != nil {
+		return err
+	}
+	if st.Size() != r.Size {
+		return errStage
+	}
+	return nil
 }
 
 func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
@@ -303,14 +370,16 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 	if err := fs.seal(ctx, r); err != nil {
 		return err
 	}
-	var guard string
 	if r.Replace {
-		guard, err = fs.guardOverwrite(ctx, r)
+		err = fs.guardOverwrite(ctx, r)
 		if err != nil {
 			return err
 		}
 	}
 	// Rebind the payload name after the potentially long overwrite check.
+	if err = fs.checkSealedName(r); err != nil {
+		return err
+	}
 	f, err := fs.open(r.Temp, os.O_RDONLY)
 	if err != nil {
 		return err
@@ -321,6 +390,9 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if err = fs.checkSealedName(r); err != nil {
 		return err
 	}
 	if r.Replace {
@@ -336,13 +408,6 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record) error {
 	// failed check leaves the entry intact and never retries publication.
 	if err = fs.verify(ctx, r.Destination, r, false); err != nil {
 		return err
-	}
-	if guard != "" {
-		if old, e := fs.stat(guard); e == nil && old.Mode().IsRegular() {
-			if v, e := fs.version(ctx, guard, old); e == nil && *v == *r.Existing {
-				fs.client.Remove(guard)
-			}
-		}
 	}
 	fs.cleanStage(ctx, r)
 	return nil

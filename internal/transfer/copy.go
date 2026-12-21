@@ -286,6 +286,11 @@ func (fs filesystem) verify(ctx context.Context, name string, r *record, source 
 }
 
 func (fs filesystem) recoverCommit(ctx context.Context, r *record) (bool, error) {
+	if fs.client != nil {
+		if err := fs.recoverGuard(ctx, r); err != nil {
+			return false, err
+		}
+	}
 	st, err := fs.stat(r.Temp)
 	if err == nil {
 		if fs.client != nil {

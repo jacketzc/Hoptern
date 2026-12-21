@@ -291,12 +291,54 @@ func TestPublishRechecksNames(t *testing.T) {
 		must(t, os.Rename(req.Destination, req.Destination+".previous"))
 		old[0] = 1
 		must(t, os.WriteFile(req.Destination, old, 0600))
-		must(t, os.Chtimes(req.Destination, r.ExistingModified, r.ExistingModified))
+		must(t, os.Chtimes(req.Destination, r.ExistingModified, r.ExistingModified.Add(-time.Second)))
 	}}
-	if _, err := dst.guardOverwrite(ctx, &r); !errors.Is(err, errConflict) {
+	if err := dst.guardOverwrite(ctx, &r); !errors.Is(err, errConflict) {
 		t.Fatalf("overwrite approval reused: %v", err)
 	}
 	checkFile(t, req.Destination, old)
+	if _, err := os.Stat(r.guardName()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("guard retained on conflict")
+	}
+	if !errors.Is(dst.conflict(t.Context(), &r), errConflict) {
+		t.Fatal("missing replacement conflict")
+	}
+	r.Replace, r.Committing = true, true
+	// Simulate loss of transport just after the probe. Only the durable
+	// pre-probe commit record and the on-disk link survive.
+	must(t, l.Client.Link(r.Destination, r.guardName()))
+	must(t, l.Client.Chtimes(r.guardName(), r.ExistingModified, r.ExistingModified.Add(-time.Second)))
+	l.Release()
+	next, err := fixture(t.Context(), req.Target)
+	must(t, err)
+	defer next.Release()
+	dst = filesystem{next.Client}
+	if done, err := dst.recoverCommit(t.Context(), &r); err != nil || done {
+		t.Fatalf("guard recovery: %v", err)
+	}
+	st, err := dst.stat(r.Destination)
+	must(t, err)
+	if !st.ModTime().Equal(r.ExistingModified) {
+		t.Fatal("guard timestamp left behind")
+	}
+	if _, err := os.Stat(r.guardName()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("guard leaked")
+	}
+	// Replace the sealed name with a link to the real witness. Following
+	// it would pass handle checks but publish the link instead of its data.
+	swapCtx := &swapDuringGuard{Context: t.Context(), guard: r.guardName(), swap: func() {
+		must(t, os.Rename(r.Temp, r.Temp+".saved"))
+		must(t, os.Symlink(path.Join(path.Dir(r.Temp), r.Witness), r.Temp))
+	}}
+	if err := dst.commit(swapCtx, &r); err == nil || swapCtx.swap != nil {
+		t.Fatal("did not reject mid-guard symlink", err)
+	}
+	checkFile(t, req.Destination, old)
+	if info, err := os.Lstat(req.Destination); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("published a symlink")
+	}
+	must(t, os.Remove(r.Temp))
+	must(t, os.Rename(r.Temp+".saved", r.Temp))
 	must(t, os.Rename(r.Temp, r.Temp+".original"))
 	must(t, os.WriteFile(r.Temp, []byte("changed"), 0600))
 	r.Replace = true
@@ -304,4 +346,20 @@ func TestPublishRechecksNames(t *testing.T) {
 		t.Fatal("substitute published")
 	}
 	checkFile(t, req.Destination, old)
+}
+
+type swapDuringGuard struct {
+	context.Context
+	guard string
+	swap  func()
+}
+
+func (c *swapDuringGuard) Err() error {
+	if c.swap != nil {
+		if _, err := os.Lstat(c.guard); err == nil {
+			c.swap()
+			c.swap = nil
+		}
+	}
+	return c.Context.Err()
 }
