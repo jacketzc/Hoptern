@@ -14,9 +14,15 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/transfer"
 )
 
 type app struct {
+	filePool                         *remote.FilePool
+	queue                            *transfer.Manager
+	fileRev                          *ui.Signal[int]
+	stopQueueUI                      context.CancelFunc
+	fileErr                          error
 	probing                          *ui.Signal[bool]
 	writing                          bool
 	testing                          context.CancelFunc
@@ -90,6 +96,9 @@ func run() error {
 		}
 	}
 	a := &app{dir: dir, data: data, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
+	if err := a.initFiles(); err != nil {
+		return fmt.Errorf("cannot load transfers: %w", err)
+	}
 	mygo.App.WhenReady(func() {
 		a.w = mygo.NewWindow(mygo.WindowOptions{Title: "Hoptern", Width: 1280, Height: 800, MinWidth: 800, MinHeight: 520, Content: ui.View(a.mount)})
 		a.w.OnClose(func(e *mygo.CloseEvent) {
@@ -104,17 +113,25 @@ func run() error {
 				a.modal.Set(false)
 				return
 			}
-			if len(a.tabs) == 0 {
+			n := a.pendingTasks("")
+			if len(a.tabs) == 0 && n == 0 {
 				a.quit()
 				return
 			}
-			a.ask(a.tr("断开所有会话并退出？", "Disconnect all sessions and quit?"), a.tr("退出", "Quit"), a.quit, nil)
+			msg := a.tr("断开所有会话并退出？", "Disconnect all sessions and quit?")
+			if n > 0 {
+				msg += fmt.Sprintf(a.tr("\n%d 个未完成的传输将停止，试用版不保留任务。", "\n%d unfinished transfers will stop. This preview does not persist tasks."), n)
+			}
+			a.ask(msg, a.tr("退出", "Quit"), a.quit, nil)
 		})
 		a.w.OnClosed(func() { mygo.App.Quit() })
 	})
 	e = mygo.App.Run()
 	a.shutdown()
 	a.jobs.Wait()
+	if a.fileErr != nil {
+		return fmt.Errorf("transfer shutdown: %w", a.fileErr)
+	}
 	return e
 }
 
@@ -129,6 +146,7 @@ func (a *app) shutdown() {
 	for _, t := range a.tabs {
 		a.dispose(t)
 	}
+	a.closeFiles()
 	close(a.saves)
 	a.jobs.Go(a.ssh.Close)
 }

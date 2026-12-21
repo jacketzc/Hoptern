@@ -48,6 +48,7 @@ func tool(name, label string, n int, click func()) {
 
 func (a *app) mount() {
 	a.c = ui.Current()
+	a.watchQueue()
 	a.sidebar = ui.NewSignal(true)
 	a.modal = ui.NewSignal(false)
 	a.theme = ui.NewSignal[*ui.Theme](nil)
@@ -80,6 +81,7 @@ func (a *app) mount() {
 				ui.Column().Style(s.Width(44), s.Height(s.Fill), s.Background(bar), s.PaddingY(8), s.Gap(12), s.Align(s.Center)).Children(func() {
 					icon("hoptern", 28).Tooltip("Hoptern")
 					tool("server", a.tr("连接", "Connections"), 20, func() { a.sidebar.Set(!a.sidebar.Peek()) })
+					tool("arrow-up-down", a.tr("传输", "Transfers"), 20, a.openTransfers)
 					ui.Box().Style(s.Grow(1))
 					tool("settings", a.tr("设置", "Settings"), 20, a.settings)
 				})
@@ -151,6 +153,7 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 		}
 	}).ContextMenu(func(m *ui.Menu) {
 		m.Item(a.tr("新终端", "New terminal")).OnClick(open)
+		m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() { a.openFiles(p) })
 		a.extraNode(m, p)
 		m.Item(a.tr("编辑", "Edit")).OnClick(func() { a.editor(p) })
 		m.Separator()
@@ -275,7 +278,13 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 			}
 		}).OnClick(func() { a.current.Set(t) }).Children(func() {
 			if width >= 110 {
-				icon("terminal", 16).Style(s.MarginLeft(8))
+				symbol := "terminal"
+				if t.files != nil {
+					symbol = "folder-open"
+				} else if t.globalQueue() {
+					symbol = "arrow-up-down"
+				}
+				icon(symbol, 16).Style(s.MarginLeft(8))
 			}
 			if width < 70 {
 				ui.Text(fmt.Sprint(position)).Style(s.NoWrap(true))
@@ -363,6 +372,14 @@ func (a *app) workspace() {
 				a.welcome()
 				return
 			}
+			if t.files != nil {
+				t.view = a.fileView(t)
+				return
+			}
+			if t.globalQueue() {
+				t.view = a.transfersView(t)
+				return
+			}
 			if t.term != nil {
 				// Handle workspace keys before the terminal records a pending key.
 				// A tab switch may deliver the release to a different view.
@@ -398,9 +415,9 @@ func (a *app) status() {
 		ui.Text(func() string {
 			t := a.current.Get()
 			if t == nil {
-				return "Hoptern   ·   v0.1.0 M2"
+				return "Hoptern   ·   v0.1.0 M3"
 			}
-			if t.local != nil {
+			if t.local != nil || t.globalQueue() {
 				return t.state.Get()
 			}
 			return t.state.Get() + "   " + endpoint(t.p)
@@ -418,7 +435,7 @@ func (a *app) status() {
 		ui.Text(func() string {
 			a.treeRev.Get()
 			t := a.current.Get()
-			if t == nil {
+			if t == nil || t.queueView != nil {
 				return fmt.Sprintf("UI  %d%%", a.data.Settings.Zoom)
 			}
 			return fmt.Sprintf("UTF-8    %s    %d pt", t.size.Get(), t.points)
@@ -428,6 +445,20 @@ func (a *app) status() {
 
 func (a *app) tabMenu(m *ui.Menu, t *tab) {
 	a.moreTabs(m, t)
+	if t.queueView != nil {
+		if t.files != nil {
+			m.Item(a.tr("断开主机", "Disconnect host")).OnClick(func() { a.disconnect(t.p.ID) })
+		}
+		m.Item(a.tr("关闭标签", "Close tab")).OnClick(func() { a.closeTab(t) })
+		return
+	}
+	if t.local == nil {
+		if _, ok := a.saved(t.p.ID); ok {
+			m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() { a.openFiles(t.p) })
+		} else if t.temporary {
+			m.Item(a.tr("文件管理 · 请先保存档案", "Files · save profile first")).OnClick(func() { a.saveTemporary(t) })
+		}
+	}
 	m.Item(a.tr("复制当前会话", "Duplicate session")).OnClick(func() { a.reopen(t, false) })
 	if t.local == nil {
 		if t.details != "" {

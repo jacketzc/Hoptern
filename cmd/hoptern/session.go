@@ -24,6 +24,8 @@ type terminalStream interface {
 }
 type localConfig struct{ path, dir string }
 type tab struct {
+	files      *filePage
+	queueView  *queueView
 	exactFind  bool
 	find       *ui.Signal[bool]
 	matches    *ui.Signal[string]
@@ -48,7 +50,7 @@ type tab struct {
 func nextOrdinal(tabs []*tab, id string) int {
 	n := 1
 	for _, t := range tabs {
-		if t.p.ID == id {
+		if t.queueView == nil && t.p.ID == id {
 			n = max(n, t.ordinal+1)
 		}
 	}
@@ -97,6 +99,12 @@ func route(t remote.Target) string {
 }
 
 func (t *tab) description() string {
+	if t.globalQueue() {
+		return t.title()
+	}
+	if t.files != nil {
+		return t.title() + " · " + endpoint(t.p)
+	}
 	if t.local != nil {
 		return t.title() + " · " + t.local.path
 	}
@@ -104,6 +112,12 @@ func (t *tab) description() string {
 }
 
 func (a *app) reopen(t *tab, replace bool) {
+	if t.queueView != nil {
+		if replace && t.files != nil {
+			a.reconnectFiles(t)
+		}
+		return
+	}
 	var old *tab
 	if replace {
 		old = t
@@ -250,6 +264,10 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 			a.attach(ctx, t, shell)
 			if t.term != nil {
 				if _, ok := a.saved(t.p.ID); ok {
+					if a.queue != nil && a.currentRoute(t.actual) {
+						a.filePool.Allow(t.p.ID)
+						a.queue.Reconnect(t.actual)
+					}
 					a.data = a.data.RecentSuccess(t.p.ID)
 					a.save()
 				}
@@ -360,6 +378,9 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 }
 
 func (a *app) dispose(t *tab) {
+	if t.files != nil {
+		a.stopBrowser(t)
+	}
 	t.cancel()
 	if term := t.term; term != nil {
 		a.jobs.Go(func() { term.Close() })
@@ -386,7 +407,7 @@ func (a *app) closeTab(t *tab) {
 func (a *app) affected(id string, source *tab) []*tab {
 	var out []*tab
 	for _, t := range a.tabs {
-		if t.local == nil && t.p.ID == id && !t.failed.Peek() && (source == nil || source.generation == t.generation) {
+		if t.queueView == nil && t.local == nil && t.p.ID == id && !t.failed.Peek() && (source == nil || source.generation == t.generation) {
 			out = append(out, t)
 		}
 	}
@@ -402,7 +423,14 @@ func (a *app) requestDisconnect(p profile.Profile) { a.confirmDisconnect(p.ID, n
 
 func (a *app) confirmDisconnect(id string, source *tab) {
 	set := a.affected(id, source)
-	if len(set) == 0 {
+	n := a.pendingTasks(id)
+	pages := 0
+	for _, t := range a.tabs {
+		if t.files != nil && t.p.ID == id {
+			pages++
+		}
+	}
+	if len(set) == 0 && (source != nil || n+pages == 0) {
 		return
 	}
 	counts := map[remote.Generation]int{}
@@ -416,11 +444,15 @@ func (a *app) confirmDisconnect(id string, source *tab) {
 			delete(counts, t.generation)
 		}
 	}
+	if n+pages > 0 {
+		msg += fmt.Sprintf(a.tr("\n文件页 %d · 未完成传输 %d（将暂停）", "\nFile tabs %d · unfinished transfers %d (will pause)"), pages, n)
+	}
 	a.ask(msg, a.tr("断开", "Disconnect"), func() {
 		if !slices.Equal(set, a.affected(id, source)) {
 			a.confirmDisconnect(id, source)
 			return
 		}
+		a.stopFiles(id)
 		for _, t := range set {
 			t.cancel()
 			t.failed.Set(true)

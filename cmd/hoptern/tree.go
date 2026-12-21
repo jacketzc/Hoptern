@@ -265,11 +265,15 @@ func (a *app) deleteProfiles(ids map[string]bool, group string) {
 	for _, p := range a.data.Profiles {
 		if del[p.ID] {
 			msg += "\n" + p.Name
+			if n := a.pendingTasks(p.ID); n > 0 {
+				msg += fmt.Sprintf(a.tr(" · %d 个传输将暂停，删除后无法恢复", " · %d transfers will pause and cannot resume after deletion"), n)
+			}
 		}
 	}
 	a.ask(msg, a.tr("删除", "Delete"), func() {
 		for _, p := range a.data.Profiles {
 			if del[p.ID] {
+				a.stopFiles(p.ID)
 				a.data = a.data.Drop(p)
 			}
 		}

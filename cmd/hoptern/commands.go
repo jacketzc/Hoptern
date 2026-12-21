@@ -78,7 +78,7 @@ func (a *app) menus() {
 			m.Item(a.tr("关于 Hoptern", "About Hoptern")).OnClick(func() {
 				a.show(&dialog{build: func() {
 					icon("hoptern", 40)
-					ui.Text("Hoptern   v0.1.0 M2\nLightweight SSH Workspace")
+					ui.Text("Hoptern   v0.1.0 M3\nLightweight SSH Workspace")
 					ui.Text(a.tr("复制 / 粘贴", "Copy / paste") + "  Ctrl+Shift+C / V")
 					ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
 				}})
@@ -122,7 +122,7 @@ func (a *app) newMenu(m *ui.Menu) {
 	m.Item(a.tr("本地终端", "Local terminal") + "    " + a.keyText("local")).Icon(menuIcon("terminal")).OnClick(a.localTerminal)
 	m.Separator()
 	t := a.current.Peek()
-	m.Item(a.tr("复制当前会话", "Duplicate session") + "    " + a.keyText("duplicate")).Icon(menuIcon("copy")).Disabled(t == nil).OnClick(func() {
+	m.Item(a.tr("复制当前会话", "Duplicate session") + "    " + a.keyText("duplicate")).Icon(menuIcon("copy")).Disabled(t == nil || t.queueView != nil).OnClick(func() {
 		if t != nil {
 			a.reopen(t, false)
 		}
