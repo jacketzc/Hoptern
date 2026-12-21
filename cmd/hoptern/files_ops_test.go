@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/sys/unix"
@@ -138,5 +139,48 @@ func TestFilesOpLocalCopy(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path.Join(dst, "tree", "file")); err != nil || string(data) != "sample" {
 		t.Fatal("missing or changed content")
+	}
+}
+
+func TestFilesOpCopyRejectsFIFOSwap(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		makeSource func(string) error
+		want       error
+	}{
+		{"regular file", func(name string) error { return os.WriteFile(name, nil, 0600) }, unix.ESTALE},
+		{"directory", func(name string) error { return os.Mkdir(name, 0700) }, unix.ENOTDIR},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := path.Join(t.TempDir(), "source")
+			dest := path.Join(t.TempDir(), "copy")
+			if err := tc.makeSource(source); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Keep the original inode alive so the replacement is unambiguous.
+			if err := os.Rename(source, source+".original"); err != nil {
+				t.Fatal(err)
+			}
+			if err := unix.Mkfifo(source, 0600); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			go func() { result <- copyLocalTree(t.Context(), fileEntry{info, source}, dest) }()
+			select {
+			case err := <-result:
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("expected FIFO rejection %v, got %v", tc.want, err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("copy blocked opening a FIFO")
+			}
+			if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("copy created a destination: %v", err)
+			}
+		})
 	}
 }

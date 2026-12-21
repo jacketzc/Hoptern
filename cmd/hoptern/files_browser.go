@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 	"github.com/pkg/sftp"
+	"golang.org/x/sys/unix"
 )
 
 type filePage struct {
@@ -181,15 +182,10 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 	if client != nil {
 		infos, err = client.ReadDirContext(ctx, dir)
 	} else {
-		info, statErr := os.Stat(dir)
-		if statErr != nil {
-			return "", nil, statErr
-		}
-		if !info.IsDir() {
-			return "", nil, os.ErrInvalid
-		}
+		// Check the type at open time. The resolved path may have changed
+		// to a FIFO or a symlink since EvalSymlinks returned.
 		var d *os.File
-		d, err = os.Open(dir)
+		d, err = os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 		if err == nil {
 			defer d.Close()
 			infos, err = d.Readdir(-1)

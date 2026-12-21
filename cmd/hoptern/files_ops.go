@@ -255,7 +255,13 @@ func copyLocalTree(ctx context.Context, e fileEntry, to string) error {
 	if !e.IsDir() && !e.Mode().IsRegular() {
 		return fmt.Errorf("%q: %w", e.Name(), errors.ErrUnsupported)
 	}
-	src, err := os.OpenFile(e.path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	// Keep regular-file opens nonblocking until the descriptor can be
+	// checked. Directory opens can reject a replacement FIFO outright.
+	flags := os.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	if e.IsDir() {
+		flags |= unix.O_DIRECTORY
+	}
+	src, err := os.OpenFile(e.path, flags, 0)
 	if err != nil {
 		return err
 	}
@@ -264,7 +270,7 @@ func copyLocalTree(ctx context.Context, e fileEntry, to string) error {
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(info, e.FileInfo) {
+	if info.Mode().Type() != e.Mode().Type() || !os.SameFile(info, e.FileInfo) {
 		return unix.ESTALE
 	}
 	if e.IsDir() {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/unix"
 )
 
 func browserWindow(t *testing.T) (*app, *tab, *ui.Tester) {
@@ -47,6 +49,50 @@ func awaitFiles(t *testing.T, w *ui.Tester, p *filePane) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("browser timed out: %s", p.status.Peek())
+}
+
+func TestFilesFIFOAddressAndStop(t *testing.T) {
+	dir := t.TempDir()
+	fifo := path.Join(dir, "pipe")
+	if err := unix.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := path.Join(dir, "link")
+	if err := os.Symlink(fifo, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{fifo, link} {
+		if _, _, err := listFiles(t.Context(), nil, address); !errors.Is(err, unix.ENOTDIR) {
+			t.Fatalf("expected directory-only open to reject FIFO: %v", err)
+		}
+	}
+
+	a, v, w := browserWindow(t)
+	p := v.files.local
+	a.readFiles(v, p, dir)
+	awaitFiles(t, w, p)
+	a.readFiles(v, p, link)
+	awaitFiles(t, w, p)
+	if p.dir != dir || p.status.Peek() == "" {
+		t.Fatal("FIFO address should preserve the current directory and show an error")
+	}
+
+	a.readFiles(v, p, fifo)
+	a.stopBrowser(v)
+	stopped := make(chan struct{})
+	go func() {
+		a.jobs.Wait()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("browser jobs still running after tab stop")
+	}
+	w.Frame()
+	if v.files.online || p.dir != dir || p.loading {
+		t.Fatal("stopped tab was updated by a late listing")
+	}
 }
 
 func TestFilesPane(t *testing.T) {
