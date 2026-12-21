@@ -542,3 +542,36 @@ func TestMappingExpiredDisconnectSource(t *testing.T) {
 		t.Fatal("expired source authorized disconnect")
 	}
 }
+
+func TestMappingDeletedBeforeCancelReply(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := loopbackFiles(t, a.dir)
+	t.Cleanup(a.ssh.Close)
+	peer := &mappingPeer{delay: "cancel-tcpip-forward", waiting: make(chan struct{}, 1), resume: make(chan struct{})}
+	unblock := sync.OnceFunc(func() { close(peer.resume) })
+	defer unblock()
+	p.forwarding.Store(peer)
+	a.data = a.data.With(p.Profile, false)
+	keep := profile.Mapping{ID: "keep", Name: "Keep", ProfileID: p.ID, Kind: profile.SOCKS, ListenIP: loopIP, Port: freePort(t)}
+	a.storeMapping(keep, true)
+	a.startMapping(keep)
+	mappingWait(t, w, a.runs[keep.ID].live.Listening.Load)
+	r := profile.Mapping{ID: "delete", Name: "Test", ProfileID: p.ID, Kind: profile.Remote, ListenIP: loopIP, Port: freePort(t), Host: loopIP, TargetPort: 1}
+	a.storeMapping(r, true)
+	a.startMapping(r)
+	mappingWait(t, w, a.runs[r.ID].live.Listening.Load)
+	a.deleteMapping(r)
+	w.Frame()
+	if err := w.Click("Delete"); err != nil {
+		t.Fatal(err)
+	}
+	mappingWait(t, w, func() bool { return a.notice.Peek().kind == failed })
+	if a.notice.Peek().text != "Remote cancellation unconfirmed. Check the server · Test" || a.runs[r.ID] != nil || len(a.data.Mappings) != 1 {
+		t.Fatal("missing deletion warning")
+	}
+	unblock()
+	mappingWait(t, w, func() bool { return peer.canceled.Load() == 1 })
+	if !a.runs[keep.ID].live.Listening.Load() {
+		t.Fatal("lost sibling")
+	}
+}
