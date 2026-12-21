@@ -1,0 +1,44 @@
+// Package transfer owns the file queue independently of workspace tabs.
+package transfer
+
+import (
+	"context"
+	"time"
+
+	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/pkg/sftp"
+)
+
+type Lease struct {
+	Client           *sftp.Client
+	HostKey, JumpKey string
+	Done             <-chan struct{}
+	Release          func()
+}
+type Acquire func(context.Context, remote.Target) (Lease, error)
+type Request struct {
+	Target              remote.Target
+	Upload              bool
+	Source, Destination string // absolute paths including final name
+	HostKey, JumpKey    string
+}
+type Task struct {
+	Request
+	ID, Batch, Parent, State, Reason  string
+	Size, Offset, Speed, ExistingSize int64
+	Modified, ExistingModified        time.Time
+	Directory                         bool
+}
+
+const (
+	Queued       = "queued"
+	Running      = "running"
+	Verifying    = "verifying"
+	Waiting      = "waiting"
+	Paused       = "paused"
+	Disconnected = "disconnected"
+	Conflict     = "conflict"
+	Failed       = "failed"
+	Completed    = "completed"
+	Canceled     = "canceled"
+)
