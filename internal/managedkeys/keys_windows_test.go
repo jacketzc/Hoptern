@@ -4,7 +4,29 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
+
+// Exercise the link policy even where the filesystem forbids creating links.
+func TestWindowsHardLinkIdentity(t *testing.T) {
+	info := windows.ByHandleFileInformation{VolumeSerialNumber: 7, FileIndexLow: 42, NumberOfLinks: 1}
+	want, err := managedFileID(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info.NumberOfLinks = 2
+	if id, err := fileID(info); err != nil || id != want {
+		t.Fatal("missed another link to the managed file", err)
+	}
+	if _, err := managedFileID(info); err == nil {
+		t.Fatal("multiple links must block managed-file removal")
+	}
+	info.FileIndexLow++
+	if id, err := fileID(info); err != nil || id == want {
+		t.Fatal("unrelated hard links must have a distinct, usable identity", err)
+	}
+}
 
 func TestPublicationPinsKeyAndDirectory(t *testing.T) {
 	root := t.TempDir()

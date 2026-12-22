@@ -16,6 +16,11 @@ import (
 func SyncDir(string) error { return nil }
 
 func localName(path string) string {
+	name, _ := localPath(path)
+	return name
+}
+
+func localPath(path string) (string, error) {
 	path = filepath.FromSlash(path)
 	for _, prefix := range []string{`\\?\`, `\\.\`, `\??\`} {
 		if rest, ok := strings.CutPrefix(path, prefix); ok && len(rest) >= 3 && rest[1:3] == `:\` {
@@ -23,13 +28,21 @@ func localName(path string) string {
 			break
 		}
 	}
-	return strings.TrimRight(filepath.Clean(path), " .")
+	// Win32 cleans directory components such as "keys." before opening
+	// the file. Use its lexical rules before the literal NT-relative open.
+	if len(path) >= 3 && path[1:3] == `:\` && (strings.Contains(path, `.\`) || strings.Contains(path, ` \`)) {
+		return windows.FullPath(path)
+	}
+	return strings.TrimRight(filepath.Clean(path), " ."), nil
 }
 
 // Never follow a reparse point or contact a remote share to decide whether
 // deletion is safe. An unsupported name or failed identity query defers it.
 func (r Record) Alias(root, path string) (bool, error) {
-	path = localName(path)
+	path, err := localPath(path)
+	if err != nil {
+		return false, err
+	}
 	if !filepath.IsAbs(path) {
 		return false, nil
 	}
@@ -51,7 +64,11 @@ func (r Record) Alias(root, path string) (bool, error) {
 		return false, err
 	}
 	defer f.Close()
-	id, err := fileID(f)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return false, err
+	}
+	id, err := fileID(info)
 	return id == r.Identity, err
 }
 
@@ -164,15 +181,24 @@ func identity(f *os.File) (string, error) {
 	if err := private(f); err != nil {
 		return "", err
 	}
-	return fileID(f)
-}
-
-func fileID(f *os.File) (string, error) {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
 		return "", err
 	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.NumberOfLinks != 1 || info.FileIndexLow|info.FileIndexHigh == 0 {
+	return managedFileID(info)
+}
+
+// Only a managed object must be private to one name. External profiles
+// can point to any hard link, including another name for a managed file.
+func managedFileID(info windows.ByHandleFileInformation) (string, error) {
+	if info.NumberOfLinks != 1 {
+		return "", os.ErrPermission
+	}
+	return fileID(info)
+}
+
+func fileID(info windows.ByHandleFileInformation) (string, error) {
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileIndexLow|info.FileIndexHigh == 0 {
 		return "", os.ErrPermission
 	}
 	return fmt.Sprintf("%x-%x-%x-%x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow, info.CreationTime.Nanoseconds()), nil
