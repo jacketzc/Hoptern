@@ -366,3 +366,28 @@ func TestBackupPlanAmbiguousNames(t *testing.T) {
 		t.Fatal("independent copies", err)
 	}
 }
+
+func TestBackupReservedNamesAndLocalFolds(t *testing.T) {
+	d := portableFixture(t)
+	d.Profiles[0].Name = "A"
+	d.Profiles[1].Name = "A"
+	d.Profiles = append(d.Profiles, Profile{ID: "third", Name: "A (2)", User: "user", Host: "other.invalid", Port: 22})
+	b := d.Backup(BackupParts{Profiles: true})
+	selected := map[string]bool{"target": true, "jump": true, "third": true}
+	b, _, err := b.Subset(selected, "Lab", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := b.Plan(Data{}, Rename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := plan.Data.Find(plan.IDs["third"]); p.Name != "A (2)" {
+		t.Fatal("displaced reserved name")
+	}
+	b.Profiles[1].Name = "B"
+	plan, err = b.Plan(Data{Groups: []Group{{Path: "Lab", Folded: true}}}, Overwrite)
+	if err != nil || !plan.Data.Groups[0].Folded {
+		t.Fatal("reset local fold", err)
+	}
+}

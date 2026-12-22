@@ -22,13 +22,15 @@ import (
 // Backup is an independent wire format. In particular a Profile's binding,
 // credential version and favorite bit are never part of a backupProfile.
 type Backup struct {
-	Version     int
-	Profiles    []backupProfile   `json:",omitempty"`
-	Groups      []Group           `json:",omitempty"`
-	Favorites   []string          `json:",omitempty"`
-	Mappings    []Mapping         `json:",omitempty"`
-	References  map[string]string `json:",omitempty"`
-	Preferences *Settings         `json:",omitempty"`
+	// Destination folders created for a preview have no source fold state.
+	syntheticPrefix string
+	Version         int
+	Profiles        []backupProfile   `json:",omitempty"`
+	Groups          []Group           `json:",omitempty"`
+	Favorites       []string          `json:",omitempty"`
+	Mappings        []Mapping         `json:",omitempty"`
+	References      map[string]string `json:",omitempty"`
+	Preferences     *Settings         `json:",omitempty"`
 }
 
 type backupProfile struct {
@@ -254,6 +256,7 @@ func (b Backup) Subset(ids map[string]bool, prefix string, flatten bool) (Backup
 		}
 	}
 	if prefix != "" && (len(out.Profiles) > 0 || len(kept) > 0) {
+		out.syntheticPrefix = prefix
 		out.Groups = Data{}.AddGroup(prefix).Groups
 	}
 	if !flatten {
@@ -427,13 +430,19 @@ func (b Backup) Plan(base Data, policy DuplicatePolicy) (ImportPlan, error) {
 		idx := slices.IndexFunc(next.Groups, func(v Group) bool { return g.Path == v.Path })
 		if idx < 0 {
 			next.Groups = append(next.Groups, g)
-		} else if policy == Overwrite {
+		} else if policy == Overwrite && g.Path != b.syntheticPrefix && !strings.HasPrefix(b.syntheticPrefix, g.Path+"/") {
 			next.Groups[idx] = g
 		}
 	}
 	ids, skipped, err := b.assignIDs(base, src, policy, &plan.Summary)
 	if err != nil {
 		return plan, err
+	}
+	reserved := map[[2]string]bool{}
+	if policy == Rename {
+		for _, p := range src.Profiles {
+			reserved[[2]string{p.Group, p.Name}] = true
+		}
 	}
 	for _, p := range src.Profiles {
 		source := p.ID
@@ -460,7 +469,7 @@ func (b Backup) Plan(base Data, policy DuplicatePolicy) (ImportPlan, error) {
 				return slices.ContainsFunc(next.Profiles, func(v Profile) bool { return v.Name == name && v.Group == p.Group })
 			}
 			if taken(p.Name) {
-				p.Name = uniqueName(p.Name, taken)
+				p.Name = uniqueName(p.Name, func(name string) bool { return reserved[[2]string{p.Group, name}] || taken(name) })
 			}
 		}
 		p.ID, p.JumpID = ids[source], ids[p.JumpID]
