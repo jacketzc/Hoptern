@@ -45,9 +45,12 @@ func (a *app) applyTransferSettings() {
 }
 
 func (a *app) savedRoutes() map[string]remote.Target {
-	routes := make(map[string]remote.Target, len(a.data.Profiles))
+	routes := make(map[string]remote.Target, len(a.data.Profiles)+len(a.sshConfigs))
 	for _, p := range a.data.Profiles {
-		routes[p.ID] = destination(a.data, p)
+		routes[p.ID] = a.destination(p)
+	}
+	for _, p := range a.sshConfigs {
+		routes[p.ID] = a.destination(p)
 	}
 	return routes
 }
@@ -104,7 +107,7 @@ func (a *app) watchQueue() {
 
 func (a *app) currentRoute(t remote.Target) bool {
 	p, ok := a.saved(t.ID)
-	return ok && t == destination(a.data, p)
+	return ok && t == a.destination(p)
 }
 
 // Resolve profiles only on the UI thread. Even a restored task must use the
@@ -137,7 +140,7 @@ func (a *app) openFilesAt(p profile.Profile, dir string) {
 	if a.closing || a.queue == nil {
 		return
 	}
-	target := destination(a.data, p)
+	target := a.destination(p)
 	if !a.currentRoute(target) {
 		a.notice.Set(failure(a.tr("档案已变更，请从连接树重新打开", "Profile changed. Open from Connections.")))
 		return
@@ -234,7 +237,7 @@ func (a *app) authorizeTask(task transfer.Task) error {
 		return context.Canceled
 	}
 	p, ok := a.saved(task.Target.ID)
-	if !ok || !a.queue.Authorize(task.ID, destination(a.data, p)) {
+	if !ok || !a.queue.Authorize(task.ID, a.destination(p)) {
 		return errors.New(a.tr("档案或身份已变更，无法恢复", "Profile or identity changed. Cannot resume."))
 	}
 	a.filePool.Allow(p.ID)

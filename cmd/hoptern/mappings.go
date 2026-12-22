@@ -38,11 +38,11 @@ func (a *app) startMapping(r profile.Mapping) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &mappingRun{rule: r, target: destination(a.data, p), cancel: cancel}
+	run := &mappingRun{rule: r, target: a.destination(p), cancel: cancel}
 	a.runs[r.ID] = run
 	changed := func() { a.post(func() { bump(a.mappingRev) }) }
 	var done <-chan error
-	run.live, done, run.err = a.ssh.StartMapping(ctx, run.target, r, a.prompts(a.data, p, ""), changed)
+	run.live, done, run.err = a.ssh.StartMapping(ctx, run.target, r, a.prompts(a.allData(), p, ""), changed)
 	bump(a.mappingRev)
 	if run.err != nil {
 		cancel()

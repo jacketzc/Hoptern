@@ -29,6 +29,8 @@ type app struct {
 	mappingRev                       *ui.Signal[int]
 	fileRoutes                       map[string]remote.Target
 	filePool                         *remote.FilePool
+	sshConfigs                       []profile.Profile
+	sshConfigFolded                  bool
 	queue                            *transfer.Manager
 	fileRev                          *ui.Signal[int]
 	stopQueueUI                      context.CancelFunc
@@ -124,6 +126,7 @@ func run() error {
 		}
 	}
 	a := &app{dir: dir, dataDir: dataDir, data: data, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
+	_ = a.loadSSHConfig()
 	if err := a.initFiles(); err != nil {
 		return fmt.Errorf("cannot load transfers: %w", err)
 	}

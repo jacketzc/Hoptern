@@ -1,0 +1,318 @@
+// Package sshconfig reads the user's OpenSSH client configuration into the
+// same profile shape used by saved connections. The returned profiles are
+// in-memory only: callers must never persist them as user configuration.
+package sshconfig
+
+import (
+	"bufio"
+	"net"
+	"os"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/jacketzc/Hoptern/internal/profile"
+)
+
+// Group is the literal tree label for the generated, read-only group.
+const Group = "~/.ssh/config"
+
+// IDPrefix keeps generated identities distinct from saved profile IDs.
+const IDPrefix = "sshconfig:"
+
+type block struct {
+	patterns []string
+	values   map[string]string
+}
+
+type entry struct {
+	profile profile.Profile
+	jump    string
+}
+
+// Path returns ~/.ssh/config using the current user's home directory.
+func Path() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".ssh", "config"), nil
+}
+
+// Load reads and expands path. A missing file is an empty configuration, not
+// an error. Other read or parse errors are returned to the caller.
+func Load(path string) ([]profile.Profile, error) {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	blocks, err := parse(string(b))
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var aliases []string
+	for _, v := range blocks {
+		for _, pattern := range v.patterns {
+			if pattern == "" || strings.HasPrefix(pattern, "!") || strings.ContainsAny(pattern, "*?[") {
+				continue
+			}
+			if !seen[pattern] {
+				seen[pattern] = true
+				aliases = append(aliases, pattern)
+			}
+		}
+	}
+	entries := make([]entry, 0, len(aliases))
+	for _, alias := range aliases {
+		values := resolve(alias, blocks)
+		entries = append(entries, entry{profile: makeProfile(alias, values), jump: values["proxyjump"]})
+	}
+	// A jump may name a host that has no Host block of its own. Create a
+	// minimal hop for it so the existing route validation can run.
+	for i := 0; i < len(entries); i++ {
+		if entries[i].jump == "" {
+			continue
+		}
+		alias, user, port := parseJump(entries[i].jump)
+		if alias == "" {
+			continue
+		}
+		found := false
+		for j, candidate := range entries {
+			if candidate.profile.Name != alias {
+				continue
+			}
+			hop := candidate.profile
+			if user != "" {
+				hop.User = user
+			}
+			if port > 0 {
+				hop.Port = port
+			}
+			// Hoptern supports one jump hop. A nested ProxyJump is ignored
+			// rather than silently routing through a different host.
+			hop.JumpID = ""
+			entries[j].profile = hop
+			entries[i].profile.JumpID = hop.ID
+			found = true
+			break
+		}
+		if !found {
+			hop := profile.Profile{ID: IDPrefix + alias, Name: alias, Group: Group, Host: alias, Port: 22, User: user}
+			if hop.User == "" {
+				hop.User = currentUser()
+			}
+			if port > 0 {
+				hop.Port = port
+			}
+			entries = append(entries, entry{profile: hop})
+			entries[i].profile.JumpID = hop.ID
+		}
+	}
+	result := make([]profile.Profile, 0, len(entries))
+	for _, e := range entries {
+		result = append(result, e.profile)
+	}
+	return result, nil
+}
+
+// ID maps a Host alias to the stable identity used by its virtual profile.
+func ID(alias string) string { return IDPrefix + alias }
+
+func parse(text string) ([]block, error) {
+	var blocks []block
+	var current *block
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if i := strings.IndexByte(line, '#'); i > 0 && (line[i-1] == ' ' || line[i-1] == '\t') {
+			line = strings.TrimSpace(line[:i])
+		}
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		key := strings.ToLower(fields[0])
+		if key == "host" {
+			if len(fields) < 2 {
+				continue
+			}
+			blocks = append(blocks, block{patterns: fields[1:], values: map[string]string{}})
+			current = &blocks[len(blocks)-1]
+			continue
+		}
+		if current == nil || len(fields) < 2 {
+			continue
+		}
+		// OpenSSH keeps the first value obtained for each keyword.
+		if _, ok := current.values[key]; !ok {
+			current.values[key] = strings.Join(fields[1:], " ")
+		}
+	}
+	return blocks, scanner.Err()
+}
+
+func resolve(alias string, blocks []block) map[string]string {
+	result := map[string]string{}
+	for _, b := range blocks {
+		if !matches(b.patterns, alias) {
+			continue
+		}
+		for k, v := range b.values {
+			if _, ok := result[k]; !ok {
+				result[k] = v
+			}
+		}
+	}
+	return result
+}
+
+func matches(patterns []string, alias string) bool {
+	name := strings.ToLower(alias)
+	matched, excluded := false, false
+	for _, raw := range patterns {
+		neg := strings.HasPrefix(raw, "!")
+		pattern := strings.TrimPrefix(raw, "!")
+		if pattern == "" {
+			continue
+		}
+		ok := glob(pattern, name)
+		if neg {
+			if ok {
+				excluded = true
+			}
+		} else if ok {
+			matched = true
+		}
+	}
+	return matched && !excluded
+}
+
+func glob(pattern, name string) bool {
+	var b strings.Builder
+	b.WriteByte('^')
+	for _, r := range pattern {
+		switch r {
+		case '*':
+			b.WriteString(".*")
+		case '?':
+			b.WriteByte('.')
+		default:
+			b.WriteString(regexp.QuoteMeta(string(r)))
+		}
+	}
+	b.WriteByte('$')
+	re, err := regexp.Compile(b.String())
+	return err == nil && re.MatchString(name)
+}
+
+func makeProfile(alias string, values map[string]string) profile.Profile {
+	p := profile.Profile{ID: ID(alias), Name: alias, Group: Group, Host: alias, Port: 22}
+	home, _ := os.UserHomeDir()
+	if v := values["hostname"]; strings.TrimSpace(v) != "" {
+		p.Host = strings.TrimSpace(v)
+	}
+	if v := values["port"]; v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 65535 {
+			p.Port = n
+		}
+	}
+	if v := values["user"]; strings.TrimSpace(v) != "" {
+		p.User = strings.TrimSpace(v)
+	}
+	if v := values["identityfile"]; strings.TrimSpace(v) != "" {
+		path := expand(strings.TrimSpace(v), home, p.Host, p.User)
+		if filepath.IsAbs(path) {
+			p.KeyPath = path
+		}
+	}
+	if v := values["connecttimeout"]; v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			p.Timeout = n
+		}
+	}
+	if v := values["serveraliveinterval"]; v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			p.Keepalive = n
+		}
+	}
+	if p.User == "" {
+		p.User = currentUser()
+	}
+	return p
+}
+
+func parseJump(value string) (alias, user string, port int) {
+	first := strings.TrimSpace(strings.Split(value, ",")[0])
+	if i := strings.LastIndex(first, "@"); i >= 0 {
+		user, first = first[:i], first[i+1:]
+	}
+	if strings.HasPrefix(first, "[") {
+		if h, p, err := net.SplitHostPort(first); err == nil {
+			alias = h
+			port, _ = strconv.Atoi(p)
+		} else {
+			alias = strings.Trim(first, "[]")
+		}
+		return
+	}
+	if i := strings.LastIndexByte(first, ':'); i >= 0 {
+		alias = first[:i]
+		port, _ = strconv.Atoi(first[i+1:])
+		return
+	}
+	alias = first
+	return
+}
+
+func expand(value, home, host, user string) string {
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] != '%' || i+1 >= len(value) {
+			b.WriteByte(value[i])
+			continue
+		}
+		switch value[i+1] {
+		case '%':
+			b.WriteByte('%')
+		case 'd':
+			b.WriteString(home)
+		case 'h':
+			b.WriteString(host)
+		case 'u':
+			b.WriteString(user)
+		default:
+			b.WriteByte(value[i])
+			continue
+		}
+		i++
+	}
+	out := b.String()
+	if out == "~" {
+		return home
+	}
+	if strings.HasPrefix(out, "~/") || strings.HasPrefix(out, "~\\") {
+		return filepath.Join(home, out[2:])
+	}
+	return out
+}
+
+func currentUser() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Base(home)
+	}
+	return ""
+}

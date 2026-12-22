@@ -2,6 +2,7 @@
 /.build/
 /dist/
 /artifacts/
+/scripts/build-win-local.ps1
 /T0-R*/
 /hoptern
 /hoptern.exe

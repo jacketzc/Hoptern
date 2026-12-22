@@ -37,6 +37,10 @@ Connection identity is a comparable snapshot of both endpoints including effecti
 
 Configuration version 2 preserves M1 IDs and slash paths. Explicit groups hold empty folders and fold state. Recent connections reference the original IDs. A single writer publishes immutable snapshots by atomic rename. A remembered secret is bound to the profile and route identity. Replacement first creates a fresh item, then commits the new reference and retirement queue before removing the old item. Unconfirmed creates keep a cleanup-only reference. Locked services leave cleanup pending. Interactive replies never enter profile storage.
 
+## SSH client configuration
+
+`internal/sshconfig` reads `~/.ssh/config` into virtual profiles with a reserved `sshconfig:` ID and a fixed group label. They live only in the application's memory projection: `app.allData` combines them with saved profiles for route resolution, while `app.data` and its writer never see them. Host patterns, including `Host *` and negations, follow OpenSSH first-value precedence. `ProxyJump` resolves to a single hop, clearing any nested jump. Refresh replaces the whole projection before notifying the tree and transfer routes. The parser does not expand `Include` or `Match`.
+
 ## File connections and tasks
 
 A FilePool uses its own SSH manager and shares the existing dial, authentication and known-host checks. A browser and each running task lease separate subsystem channels on the same effective route. Browser cancellation releases only that lease. The last reference closes the route. Profile disconnect stops queue dispatch before retiring file transports. A terminal generation can retire independently. The optional OpenSSH copy-data operation runs on a dedicated channel of the authenticated browser connection, with exclusive staging and no shell commands.

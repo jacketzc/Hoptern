@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/sshconfig"
 )
 
 type draggedProfile string
@@ -20,6 +21,7 @@ const (
 	treeFavorite
 	treeRecent
 	treeSearch
+	treeSSHConfig
 )
 
 type treeRow struct {
@@ -49,6 +51,9 @@ func (a *app) activeTreeRow() treeRow {
 		return treeRow{id, treeSearch}
 	}
 	a.treeRev.Get()
+	if _, ok := a.configProfile(id); ok {
+		return treeRow{id, treeSSHConfig}
+	}
 	p, ok := a.saved(id)
 	if !ok {
 		return treeRow{}
@@ -134,6 +139,31 @@ func (a *app) groupDrop(from draggedGroup, index int) {
 	a.save()
 }
 
+// sshConfigGroup renders the read-only group with the same row style as a
+// regular group. It is always first and exposes only a refresh action.
+func (a *app) sshConfigGroup() {
+	folded := a.sshConfigFolded
+	ui.Row().Style(s.Height(28), s.Width(s.Fill), s.PaddingLeft(4), s.Gap(5), s.Align(s.Center), s.Hover(s.Background(bar))).OnClick(func() {
+		a.sshConfigFolded = !a.sshConfigFolded
+		bump(a.treeRev)
+	}).ContextMenu(func(m *ui.Menu) {
+		m.Item(a.tr("刷新", "Refresh")).OnClick(a.refreshSSHConfig)
+	}).Children(func() {
+		if folded {
+			icon("chevron-right", 16)
+		} else {
+			icon("chevron-down", 16)
+		}
+		icon("folder", 16)
+		ui.Text(sshconfig.Group).Style(s.SingleLine(true))
+	})
+	if !folded {
+		for _, p := range a.sshConfigs {
+			a.node(p, 1, treeSSHConfig)
+		}
+	}
+}
+
 func (a *app) treeContents() {
 	a.treeRev.Get()
 	q := strings.ToLower(a.query.Get())
@@ -146,8 +176,14 @@ func (a *app) treeContents() {
 				a.node(p, 0, treeSearch)
 			}
 		}
+		for _, p := range a.sshConfigs {
+			if matches(p) {
+				a.node(p, 0, treeSSHConfig)
+			}
+		}
 		return
 	}
+	a.sshConfigGroup()
 	heading := func(image, name string) ui.Element {
 		return ui.Row().Style(s.Height(28), s.Align(s.Center), s.Gap(6)).Children(func() { icon(image, 16); ui.Text(name).Style(s.FontWeight(s.Bold)) })
 	}

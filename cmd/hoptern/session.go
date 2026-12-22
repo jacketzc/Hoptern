@@ -84,7 +84,12 @@ func (a *app) open(p profile.Profile, old *tab) {
 	a.connect(p, "", old)
 }
 
-func (a *app) saved(id string) (profile.Profile, bool) { return a.data.Find(id) }
+func (a *app) saved(id string) (profile.Profile, bool) {
+	if p, ok := a.data.Find(id); ok {
+		return p, true
+	}
+	return a.configProfile(id)
+}
 
 func endpoint(p profile.Profile) string {
 	return p.User + "@" + net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
@@ -137,7 +142,7 @@ func (a *app) reopen(t *tab, replace bool) {
 		p = t.p
 		p.CredentialRef, p.Binding = "", ""
 	}
-	next := destination(a.data, p)
+	next := a.destination(p)
 	if next != t.actual {
 		a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+route(t.actual)+"\n→ "+route(next), a.tr("使用新配置", "Use new settings"), func() { a.open(p, old) }, nil)
 		return
@@ -250,8 +255,8 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 	}
 	_, saved := a.saved(p.ID)
 	t.temporary = !saved
-	t.actual = destination(a.data, p)
-	prompts := a.prompts(a.data, p, secret)
+	t.actual = a.destination(p)
+	prompts := a.prompts(a.allData(), p, secret)
 	r, err := a.ssh.Reserve(ctx, t.actual, 80, 24)
 	if err != nil {
 		t.failed.Set(true)

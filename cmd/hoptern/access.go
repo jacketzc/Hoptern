@@ -156,7 +156,7 @@ func (a *app) testProfile(p profile.Profile, input string, done func(message)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.testing = cancel
 	a.probing.Set(true)
-	t, prompts := destination(a.data, p), a.prompts(a.data, p, input)
+	t, prompts := a.destination(p), a.prompts(a.allData(), p, input)
 	a.jobs.Go(func() {
 		err := a.ssh.Test(ctx, t, prompts)
 		cancel()

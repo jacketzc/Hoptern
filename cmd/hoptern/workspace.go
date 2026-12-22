@@ -160,10 +160,14 @@ func (a *app) remove(p profile.Profile) {
 func (a *app) node(p profile.Profile, depth int, source treeSource) {
 	row := treeRow{p.ID, source}
 	open := func() { a.open(p, nil) }
-	ui.Row().Role(ui.RoleOption).Checked(func() bool { return a.selectedRow.Get() == row }).Style(
+	item := ui.Row().Role(ui.RoleOption).Checked(func() bool { return a.selectedRow.Get() == row }).Style(
 		s.Height(28), s.Width(s.Fill), s.PaddingRight(7), s.Align(s.Center), s.Gap(6), s.Radius(4),
 		s.Background(side), s.Hover(s.Background(bar)), s.Checked(s.Background(selected)),
-	).Drag(draggedProfile(p.ID)).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, p.Group, p.ID) }).Tooltip(p.User + "@" + p.Host).OnPointer(func(ev ui.PointerEvent) {
+	)
+	if source != treeSSHConfig {
+		item = item.Drag(draggedProfile(p.ID)).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, p.Group, p.ID) })
+	}
+	item.Tooltip(p.User + "@" + p.Host).OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress {
 			a.selectedRow.Set(row)
 			a.selected.Set(p.ID)
@@ -175,6 +179,11 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 		m.Item(a.tr("新终端", "New terminal")).OnClick(open)
 		m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() { a.openFiles(p) })
 		m.Item(a.mappingTitle()).OnClick(func() { a.openMappings(p.ID) })
+		if source == treeSSHConfig {
+			m.Separator()
+			m.Item(a.tr("断开全部连接", "Disconnect all sessions")).OnClick(func() { a.requestDisconnect(p) })
+			return
+		}
 		a.extraNode(m, p)
 		m.Item(a.tr("编辑", "Edit")).OnClick(func() { a.editor(p) })
 		m.Separator()
