@@ -30,15 +30,39 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			c.Get()
 		}
 		mode := profile.DuplicatePolicy(slices.Index(policies, policy.Get()))
-		b, err := v.selection()
-		var plan profile.ImportPlan
-		if err == nil {
-			plan, err = b.Plan(a.data, mode)
+		sel := v.snapshot()
+		base := a.data
+		summary := ui.NewSignal(a.tr("正在计算…", "Calculating…"))
+		ui.Text(summary.Get).Style(s.Width(s.Fill))
+		// Coalesce rapid selection changes. At most one plan per dialog is
+		// being computed and only the latest snapshot is waiting.
+		run := func() {
+			v.previewBusy = true
+			a.jobs.Go(func() {
+				b, err := sel.selection()
+				var plan profile.ImportPlan
+				if err == nil {
+					plan, err = b.Plan(base, mode)
+				}
+				a.post(func() {
+					v.previewBusy = false
+					if next := v.pendingPreview; next != nil {
+						v.pendingPreview = nil
+						next()
+						return
+					}
+					if err != nil {
+						summary.Set(a.tr("请补齐用户名和跳板，检查冲突或取消勾选。", "Supply users and jumps, check conflicts or deselect rows."))
+					} else {
+						summary.Set(fmt.Sprintf(a.tr("新增 %d · 重复 %d · 映射 %d · 收藏 %d", "New %d · Duplicates %d · Mappings %d · Favorites %d"), plan.Summary.New, plan.Summary.Duplicate, len(b.Mappings), len(b.Favorites)))
+					}
+				})
+			})
 		}
-		if err != nil {
-			ui.Text(a.tr("请补齐用户名和跳板，检查冲突或取消勾选。", "Supply users and jumps, check conflicts or deselect rows.")).Style(s.Width(s.Fill))
+		if v.previewBusy {
+			v.pendingPreview = run
 		} else {
-			ui.Text(fmt.Sprintf(a.tr("新增 %d · 重复 %d · 映射 %d · 收藏 %d", "New %d · Duplicates %d · Mappings %d · Favorites %d"), plan.Summary.New, plan.Summary.Duplicate, len(b.Mappings), len(b.Favorites))).Style(s.Width(s.Fill))
+			run()
 		}
 		if len(v.src.failed) > 0 {
 			counts := map[string]int{}
@@ -62,6 +86,14 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			return
 		}
 		ui.Text(a.tr("名称 · 分组 · 地址 · 认证 · 状态", "Name · Group · Address · Authentication · Status")).Style(s.TextColor(formHint))
+		required := map[string]bool{}
+		names := map[string]string{}
+		for _, p := range v.src.Backup.Profiles {
+			names[p.ID] = p.Name
+			if v.checked[p.ID].Peek() {
+				required[p.JumpID] = true
+			}
+		}
 		for _, p := range v.src.Backup.Profiles {
 			group := v.prefix.Peek()
 			if !v.flat.Peek() {
@@ -84,16 +116,11 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			if auth == "pending" {
 				status = append(status, a.tr("认证待补，无法连接", "Authentication pending, connection blocked"))
 			}
-			if !v.checked[p.ID].Peek() && plan.IDs[p.ID] != "" {
+			if !v.checked[p.ID].Peek() && required[p.ID] {
 				status = append(status, a.tr("必需跳板", "Required jump"))
 			}
 			if p.JumpID != "" {
-				for _, j := range v.src.Backup.Profiles {
-					if j.ID == p.JumpID {
-						status = append(status, a.tr("经由 ", "via ")+j.Name)
-						break
-					}
-				}
+				status = append(status, a.tr("经由 ", "via ")+names[p.JumpID])
 			}
 			for _, q := range a.data.Profiles {
 				if q.ID == p.ID || q.Group == group && q.Name == p.Name {

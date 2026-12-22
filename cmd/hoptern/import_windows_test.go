@@ -104,7 +104,7 @@ func TestImportWindowsVaultLoopback(t *testing.T) {
 	decoded, err := archive.Decode(ciphertext, pass)
 	check(err)
 	view := newImportView(importSource{Payload: decoded})
-	b, err := view.selection()
+	b, err := view.snapshot().selection()
 	check(err)
 	plan, err := b.Plan(profile.Data{}, profile.Skip)
 	check(err)

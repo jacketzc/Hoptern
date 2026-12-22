@@ -164,7 +164,7 @@ func (a *app) unlockBackup(raw []byte) {
 }
 
 func (a *app) importResult(plan profile.ImportPlan, r importCredentials) {
-	skipped, pending := r.unchecked, 0
+	skipped, pending := max(0, r.total-len(plan.IDs)), 0
 	for src, id := range plan.IDs {
 		if plan.Skipped[src] {
 			skipped++
@@ -178,5 +178,5 @@ func (a *app) importResult(plan profile.ImportPlan, r importCredentials) {
 		a.notice.Set(message{a.tr("配置已导入", "Configuration imported"), passed})
 		return
 	}
-	a.ask(fmt.Sprintf(a.tr("已写入连接 %d（待补 %d） · 跳过 %d · 失败 %d", "Profiles saved %d (pending %d) · Skipped %d · Failed %d"), len(plan.IDs)-skipped+r.unchecked, pending, skipped, r.failed), a.tr("知道了", "OK"), func() {}, nil)
+	a.ask(fmt.Sprintf(a.tr("已写入连接 %d（待补 %d） · 跳过 %d · 失败 %d", "Profiles saved %d (pending %d) · Skipped %d · Failed %d"), r.total-skipped, pending, skipped, r.failed), a.tr("知道了", "OK"), func() {}, nil)
 }

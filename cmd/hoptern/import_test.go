@@ -19,7 +19,7 @@ func TestImportXshellBatch(t *testing.T) {
 		{Problem: "protocol"},
 	}
 	v := newImportView(fromXshell(rows))
-	if _, err := v.selection(); err == nil {
+	if _, err := v.snapshot().selection(); err == nil {
 		t.Fatal("accepted unresolved user and route")
 	}
 	v.batch["target"].Set(true)
@@ -29,7 +29,7 @@ func TestImportXshellBatch(t *testing.T) {
 	if err := v.editBatch(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.selection(); err == nil {
+	if _, err := v.snapshot().selection(); err == nil {
 		t.Fatal("silently changed to direct route")
 	}
 	v.batch["target"].Set(true)
@@ -39,7 +39,7 @@ func TestImportXshellBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.checked["edge"].Set(false)
-	b, err := v.selection()
+	b, err := v.snapshot().selection()
 	if err != nil {
 		t.Fatal(err)
 	}

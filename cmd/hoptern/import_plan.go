@@ -13,6 +13,8 @@ import (
 
 type importView struct {
 	src                                          importSource
+	previewBusy                                  bool
+	pendingPreview                               func()
 	checked, batch                               map[string]*ui.Signal[bool]
 	prefix                                       *ui.Signal[string]
 	flat, replaceSecrets, configOnly, keyConsent *ui.Signal[bool]
@@ -35,7 +37,15 @@ func newImportView(src importSource) *importView {
 
 // Xshell rows may lack required fields. Project only the chosen records
 // before invoking the strict Hoptern decoder and dependency resolver.
-func (v *importView) selection() (profile.Backup, error) {
+type importSelection struct {
+	backup  profile.Backup
+	ids     map[string]bool
+	prefix  string
+	flat    bool
+	invalid bool
+}
+
+func (v *importView) snapshot() importSelection {
 	b := v.src.Backup
 	ids := map[string]bool{}
 	for id := range b.References {
@@ -58,12 +68,19 @@ func (v *importView) selection() (profile.Backup, error) {
 				continue
 			}
 			if v.src.routes[p.ID] || strings.TrimSpace(p.User) == "" {
-				return profile.Backup{}, profile.Invalid
+				return importSelection{invalid: true}
 			}
 			b.Profiles = append(b.Profiles, p)
 		}
 	}
-	next, _, err := b.Subset(ids, v.prefix.Peek(), v.flat.Peek())
+	return importSelection{backup: b, ids: ids, prefix: v.prefix.Peek(), flat: v.flat.Peek()}
+}
+
+func (sel importSelection) selection() (profile.Backup, error) {
+	if sel.invalid {
+		return profile.Backup{}, profile.Invalid
+	}
+	next, _, err := sel.backup.Subset(sel.ids, sel.prefix, sel.flat)
 	return next, err
 }
 
@@ -86,21 +103,25 @@ func (v *importView) editBatch() error {
 	if count == 0 {
 		return profile.Invalid
 	}
+	changed := map[string]bool{}
 	for i := range v.src.Backup.Profiles {
 		p := &v.src.Backup.Profiles[i]
 		if !v.batch[p.ID].Peek() {
 			continue
 		}
 		if user != "" && user != p.User {
+			changed[p.ID] = true
 			p.User = user
 			delete(v.src.Auth, p.ID)
 		}
 		if jump != "" && jump != p.JumpID {
+			changed[p.ID] = true
 			p.JumpID = jump
 			delete(v.src.routes, p.ID)
 			delete(v.src.Auth, p.ID)
 		}
 		if auth != "" {
+			changed[p.ID] = true
 			p.Auth, p.KeyPath = auth, ""
 			delete(v.src.Auth, p.ID)
 			if auth == "key" {
@@ -116,6 +137,11 @@ func (v *importView) editBatch() error {
 			}
 		}
 	}
+	for _, p := range v.src.Backup.Profiles {
+		if changed[p.JumpID] && !v.batch[p.ID].Peek() {
+			delete(v.src.Auth, p.ID)
+		}
+	}
 	v.secret.Set("")
 	for _, c := range v.batch {
 		c.Set(false)
@@ -125,19 +151,15 @@ func (v *importView) editBatch() error {
 }
 
 type importCredentials struct {
-	auth              map[string]archive.Secret
-	keys              map[string][]byte
-	replace           bool
-	unchecked, failed int
+	auth          map[string]archive.Secret
+	keys          map[string][]byte
+	replace       bool
+	total, failed int
 }
 
 func (v *importView) request() importCredentials {
 	r := importCredentials{failed: len(v.src.failed), replace: v.replaceSecrets.Peek()}
-	for _, c := range v.checked {
-		if !c.Peek() {
-			r.unchecked++
-		}
-	}
+	r.total = len(v.checked)
 	if !v.configOnly.Peek() {
 		r.auth = maps.Clone(v.src.Auth)
 		r.keys = v.src.Keys

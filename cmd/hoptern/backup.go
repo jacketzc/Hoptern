@@ -246,8 +246,8 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 					problem.Set(failure(a.tr("配置已变化，请重新预览", "Configuration changed. Reopen preview.")))
 					return
 				}
-				candidate, err := view.selection()
-				if err != nil {
+				candidate := view.snapshot()
+				if candidate.invalid {
 					problem.Set(failure(a.tr("请检查用户名、跳板、路径和所选连接", "Check user, jump, paths and selection")))
 					return
 				}
@@ -256,7 +256,7 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 					return
 				}
 				if !usePrefs.Peek() {
-					candidate.Preferences = nil
+					candidate.backup.Preferences = nil
 				}
 				paths := map[backupPath]string{}
 				for key, input := range fields {
@@ -371,7 +371,7 @@ func (a *app) importBusy(next profile.Data) bool {
 	return false
 }
 
-func (a *app) applyBackup(b profile.Backup, mode profile.DuplicatePolicy, paths map[backupPath]string, problem *ui.Signal[message], req importCredentials) {
+func (a *app) applyBackup(sel importSelection, mode profile.DuplicatePolicy, paths map[backupPath]string, problem *ui.Signal[message], req importCredentials) {
 	if a.writing || a.closing {
 		return
 	}
@@ -379,7 +379,10 @@ func (a *app) applyBackup(b profile.Backup, mode profile.DuplicatePolicy, paths 
 	a.writing = true
 	problem.Set(message{text: a.tr("正在校验…", "Validating…")})
 	a.jobs.Go(func() {
-		b, err := replacePaths(b, paths)
+		b, err := sel.selection()
+		if err == nil {
+			b, err = replacePaths(b, paths)
+		}
 		var plan profile.ImportPlan
 		var next profile.Data
 		if err == nil {
