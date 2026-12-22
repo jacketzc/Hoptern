@@ -107,6 +107,12 @@ func (a *app) launchEdit(c *editCopy, other bool) {
 	})
 }
 
+func (a *app) matchesEdit(t *tab, c *editCopy) bool {
+	f := t.files
+	return f.online && f.lease.Client != nil && a.currentRoute(t.actual) &&
+		editKey(t.actual, f.lease, c.record.Remote) == c.record.editIdentity
+}
+
 func (a *app) editMenu(m *ui.Menu, t *tab) {
 	if a.edits == nil {
 		return
@@ -122,13 +128,16 @@ func (a *app) editMenu(m *ui.Menu, t *tab) {
 	for _, c := range copies {
 		m.Submenu(fileText(c.record.Remote), func(sub *ui.Menu) {
 			matches := func() bool {
-				return t.files.online && a.currentRoute(t.actual) && editKey(t.actual, t.files.lease, c.record.Remote) == c.record.editIdentity
+				return a.matchesEdit(t, c)
 			}
 			sub.Item(a.tr("继续编辑", "Resume editing")).Disabled(!matches()).OnClick(func() {
 				if matches() {
 					c.activate(t.actual)
 					a.launchEdit(c, false)
 				}
+			})
+			sub.Item(a.tr("重新加载远程版本…", "Reload from server…")).Disabled(!matches() || c.taskID != "" || c.busy).OnClick(func() {
+				a.confirmReloadEdit(t, c)
 			})
 			sub.Item(a.tr("检查并另存到服务器…", "Review and save as on server…")).Disabled(!matches() || c.taskID != "" || c.busy).OnClick(func() {
 				if !matches() || c.taskID != "" || c.busy {
@@ -156,6 +165,45 @@ func (a *app) editMenu(m *ui.Menu, t *tab) {
 			}
 		})
 	})
+}
+
+func (a *app) confirmReloadEdit(t *tab, c *editCopy) {
+	ctx, lease := t.files.ctx, t.files.lease
+	matches := func() bool {
+		return ctx != nil && ctx.Err() == nil && t.files.lease.Client == lease.Client && a.matchesEdit(t, c)
+	}
+	if c.busy || c.taskID != "" || !matches() {
+		return
+	}
+	c.busy = true
+	prompt := a.tr("请先关闭编辑器。有未上传的修改时无法重新加载。远程版本变化后会保留旧文件并停止监测，使用“继续编辑”打开新副本。", "Close your editor first. Pending edits block reload. If the remote version changed, the old file stays on disk and monitoring stops. Use Resume editing to open the new copy.")
+	a.ask(fileText(c.record.Remote)+"\n"+prompt, a.tr("重新加载", "Reload"), func() {
+		if c.taskID != "" || !matches() {
+			c.busy = false
+			a.editError(c, errStaleEntry)
+			return
+		}
+		old, dir := c.record, c.dir
+		a.jobs.Go(func() {
+			r, err := reloadEdit(ctx, lease.Client, dir, old)
+			a.post(func() {
+				c.busy = false
+				if err != nil {
+					c.last = nil
+					a.editError(c, err)
+					a.scanEdit(c)
+					return
+				}
+				if r == old {
+					a.notice.Set(message{text: a.tr("远程原件未变化", "Remote original is unchanged")})
+					return
+				}
+				c.stop()
+				c.record, c.latest, c.offered, c.last, c.warned = r, r.Uploaded, "", nil, false
+				a.notice.Set(message{text: a.tr("已重新加载，请选择“继续编辑”打开新副本", "Reloaded. Select Resume editing to open the new copy.")})
+			})
+		})
+	}, func() { c.busy = false })
 }
 
 func (a *app) confirmEdit(c *editCopy, conflict bool) {

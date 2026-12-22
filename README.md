@@ -78,7 +78,7 @@ On Windows, use **Go** or Favorites for This PC, accessible drives, Desktop, Dow
 
 Completed transfers refresh the matching destination pane and briefly highlight visible arrivals. Double-click a completed download to reveal it in the system file manager. The task menu opens the destination folder, copies paths and clears finished records. **Review** opens a problem even inside a collapsed folder.
 
-After changing a directory download’s local path, resume the tree to rebuild folders and check previously completed files in the new location. Matching files stay in place. For each missing file choose **Download again** in its details. Different contents require a conflict decision. Original files and partials stay at the old location.
+After changing a directory download’s local path, resume the tree to rebuild folders and check previously completed files in the new location. Matching files stay in place. For each missing file choose **Download again** in its details. Different contents require a conflict decision. Original files and partials stay at the old location. Skipping a conflicting directory also cancels its waiting descendants. Other folders continue.
 
 On servers supporting hard links and verified POSIX rename behavior, moving or renaming a regular file checks file identity without downloading its contents. If only hard links are usable, Hoptern still reads the file four times to check both names before and after moving the source into a private directory.
 
@@ -87,6 +87,8 @@ On servers supporting hard links and verified POSIX rename behavior, moving or r
 Right-click a remote regular file and choose **Edit** or **Edit with…**. Pick a trusted text editor. Hoptern opens a private working copy and uses a safe text extension. Saving prompts you to upload under a new name. SFTP cannot safely replace a specific version, so the original remains untouched. If it changes, review the conflict before saving a separate file. The queue also reserves the original name. With hard links, Save As creates the new name exclusively and reads back the staged file before cleanup. If the server’s reply is lost, inspect the remote files before canceling the task and saving again.
 
 Optional automatic upload applies only to this editing session. Each subsequent save uses a fresh suffix and creates a separate remote file. Closing the file tab leaves monitoring and transfers running. Use **Edit copies** to stop monitoring, find a retained copy or resume editing after restart. Disconnecting the profile or quitting ends automatic approval. Restart never uploads on its own. Copies remain in the data directory under `edits` and may contain sensitive content.
+
+If the remote original changes, close the editor and choose **Edit copies → file path → Reload from server…**. Save pending changes and finish any queued upload first. Confirming a changed version keeps the old local file, stops monitoring and clears automatic approval. Select **Resume editing** to open the new copy.
 
 ## Local paths
 

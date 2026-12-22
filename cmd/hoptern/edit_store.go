@@ -10,7 +10,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/storage"
@@ -39,6 +41,7 @@ type editRecord struct {
 	Original, Uploaded string
 	Modified           int64
 	Mode               os.FileMode
+	WorkID             int64 `json:",omitempty"`
 }
 
 func (r editRecord) save(dir string) error {
@@ -58,7 +61,11 @@ func (r editRecord) filename(dir string) string {
 	default:
 		ext = ".txt"
 	}
-	return filepath.Join(dir, "working"+ext)
+	base := "working"
+	if r.WorkID != 0 {
+		base += "-" + strconv.FormatInt(r.WorkID, 10)
+	}
+	return filepath.Join(dir, base+ext)
 }
 
 func (a *app) initEdits() error {
@@ -154,6 +161,34 @@ func readEdit(ctx context.Context, c *sftp.Client, name string, out io.Writer) (
 // Publish metadata before invoking an editor. A failed download can never
 // replace a previously opened working file, including after a crash.
 func downloadEdit(ctx context.Context, c *sftp.Client, dir string, key editIdentity, e fileEntry) (editRecord, error) {
+	return fetchEdit(ctx, c, dir, key, e, nil)
+}
+
+var errEditDirty = errors.New("有未上传的修改，请先另存 / Save pending edits before reloading")
+
+func (r editRecord) checkClean(ctx context.Context, dir string) error {
+	sum, err := readEdit(ctx, nil, r.filename(dir), io.Discard)
+	if err == nil && sum != r.Uploaded {
+		return errEditDirty
+	}
+	return err
+}
+
+func reloadEdit(ctx context.Context, c *sftp.Client, dir string, previous editRecord) (editRecord, error) {
+	if err := previous.checkClean(ctx, dir); err != nil {
+		return previous, err
+	}
+	if err := checkFileDir(c, path.Dir(previous.Remote)); err != nil {
+		return previous, err
+	}
+	info, err := c.Lstat(previous.Remote)
+	if err != nil {
+		return previous, err
+	}
+	return fetchEdit(ctx, c, dir, previous.editIdentity, fileEntry{info, previous.Remote}, &previous)
+}
+
+func fetchEdit(ctx context.Context, c *sftp.Client, dir string, key editIdentity, e fileEntry, previous *editRecord) (editRecord, error) {
 	r := editRecord{editIdentity: key, Modified: e.ModTime().UnixNano(), Mode: e.Mode()}
 	if c == nil || key.HostKey == "" || e.path != key.Remote || !e.Mode().IsRegular() {
 		return r, os.ErrInvalid
@@ -167,7 +202,6 @@ func downloadEdit(ctx context.Context, c *sftp.Client, dir string, key editIdent
 	if err := privateEditDir(dir); err != nil {
 		return r, err
 	}
-	name := r.filename(dir)
 	f, err := os.CreateTemp(dir, "download-*")
 	if err != nil {
 		return r, err
@@ -184,7 +218,22 @@ func downloadEdit(ctx context.Context, c *sftp.Client, dir string, key editIdent
 	if err != nil {
 		return r, err
 	}
-	if err = renameLocalEntry(nil, f.Name(), name); err != nil {
+	if previous != nil {
+		// A save can race the download even when metadata is unchanged.
+		if err = previous.checkClean(ctx, dir); err != nil {
+			return r, err
+		}
+		if r.Original == previous.Original && r.Modified == previous.Modified && r.Mode == previous.Mode {
+			return *previous, nil
+		}
+		// Keep the old path intact even if an editor saves after the last
+		// check. Only switch the durable pointer once the new file is ready.
+		r.WorkID = time.Now().UnixNano()
+	}
+	if err = ctx.Err(); err != nil {
+		return r, err
+	}
+	if err = renameLocalEntry(nil, f.Name(), r.filename(dir)); err != nil {
 		return r, err
 	}
 	r.Uploaded = r.Original
