@@ -115,6 +115,25 @@ func TestProxyJumpWithoutHostBlock(t *testing.T) {
 	}
 }
 
+func TestMixedCaseAlias(t *testing.T) {
+	list := loadText(t, `Host MixedCaseHost
+  HostName 192.0.2.10
+  Port 2222
+  User test.user
+  IdentityFile ~/.ssh/id_ed25519
+`)
+	if len(list) != 1 {
+		t.Fatalf("want 1 host, got %+v", list)
+	}
+	got := list[0]
+	if got.Name != "MixedCaseHost" || got.Host != "192.0.2.10" || got.Port != 2222 || got.User != "test.user" {
+		t.Fatalf("mixed-case Host block not applied: %+v", got)
+	}
+	if got.KeyPath == "" {
+		t.Fatal("IdentityFile not applied")
+	}
+}
+
 func TestMissingFile(t *testing.T) {
 	profiles, err := Load(filepath.Join(t.TempDir(), "missing"))
 	if err != nil || len(profiles) != 0 {

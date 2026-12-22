@@ -182,7 +182,8 @@ func matches(patterns []string, alias string) bool {
 	matched, excluded := false, false
 	for _, raw := range patterns {
 		neg := strings.HasPrefix(raw, "!")
-		pattern := strings.TrimPrefix(raw, "!")
+		// OpenSSH host patterns are matched case-insensitively.
+		pattern := strings.ToLower(strings.TrimPrefix(raw, "!"))
 		if pattern == "" {
 			continue
 		}
