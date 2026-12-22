@@ -111,7 +111,10 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				status = append(status, a.tr("缺用户名", "Missing user"))
 			}
 			if v.src.routes[p.ID] {
-				status = append(status, a.tr("代理未还原，需指定跳板", "Unresolved proxy, choose jump"))
+				status = append(status, a.tr("代理未还原，请选择路线", "Unresolved proxy, choose route"))
+			}
+			if v.src.keyNeeded[p.ID] && auth == "pending" {
+				status = append(status, a.tr("请另选 OpenSSH 私钥", "Select an OpenSSH key"))
 			}
 			if auth == "pending" {
 				status = append(status, a.tr("认证待补，无法连接", "Authentication pending, connection blocked"))
@@ -133,6 +136,12 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			}
 			if len(status) == 0 {
 				status = append(status, a.tr("就绪", "Ready"))
+			}
+			if version := v.src.versions[p.ID]; version != "" {
+				status = append(status, "Xshell "+version)
+			}
+			if _, ok := v.src.Auth[p.ID]; ok && !v.configOnly.Get() {
+				status = append(status, a.tr("含认证数据", "Includes authentication data"))
 			}
 			label := fmt.Sprintf("%s · /%s · %s@%s:%d · %s · %s", p.Name, group, p.User, p.Host, p.Port, auth, strings.Join(status, ", "))
 			ui.Checkbox(v.checked[p.ID], label).Tooltip(label).Style(s.Width(s.Fill))
@@ -196,8 +205,8 @@ func (a *app) batchImport(v *importView, problem *ui.Signal[message]) {
 			formField(label, v.secret).Password(true).Placeholder(a.tr("可选，保存到系统凭据库", "Optional, saved in OS vault"))
 		}
 	})
-	jumps := []string{""}
-	names := map[string]string{"": unchanged}
+	jumps := []string{"", directImport}
+	names := map[string]string{"": unchanged, directImport: a.tr("放弃原代理，明确改为直连", "Discard original proxy and connect directly")}
 	for _, p := range v.src.Backup.Profiles {
 		jumps = append(jumps, p.ID)
 		names[p.ID] = p.Group + "/" + p.Name + " · " + p.Host

@@ -11,6 +11,9 @@ import (
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
 
+// Xshell IDs are locally generated. The route override is never a profile ID.
+const directImport = ":direct:"
+
 type importView struct {
 	src                                          importSource
 	previewBusy                                  bool
@@ -27,7 +30,12 @@ func newImportView(src importSource) *importView {
 	if src.xshell {
 		prefix = "Xshell"
 	}
-	v := &importView{src: src, checked: map[string]*ui.Signal[bool]{}, batch: map[string]*ui.Signal[bool]{}, prefix: ui.NewSignal(prefix), flat: ui.NewSignal(false), replaceSecrets: ui.NewSignal(false), configOnly: ui.NewSignal(false), keyConsent: ui.NewSignal(false), revision: ui.NewSignal(0), user: ui.NewSignal(""), method: ui.NewSignal(""), secret: ui.NewSignal(""), key: ui.NewSignal(""), jump: ui.NewSignal("")}
+	v := &importView{
+		src: src, checked: map[string]*ui.Signal[bool]{}, batch: map[string]*ui.Signal[bool]{},
+		prefix: ui.NewSignal(prefix), flat: ui.NewSignal(false), revision: ui.NewSignal(0),
+		replaceSecrets: ui.NewSignal(false), configOnly: ui.NewSignal(false), keyConsent: ui.NewSignal(false),
+		user: ui.NewSignal(""), method: ui.NewSignal(""), secret: ui.NewSignal(""), key: ui.NewSignal(""), jump: ui.NewSignal(""),
+	}
 	for _, p := range src.Backup.Profiles {
 		v.checked[p.ID] = ui.NewSignal(true)
 		v.batch[p.ID] = ui.NewSignal(false)
@@ -117,6 +125,9 @@ func (v *importView) editBatch() error {
 		if jump != "" && jump != p.JumpID {
 			changed[p.ID] = true
 			p.JumpID = jump
+			if jump == directImport {
+				p.JumpID = ""
+			}
 			delete(v.src.routes, p.ID)
 			delete(v.src.Auth, p.ID)
 		}
@@ -143,6 +154,10 @@ func (v *importView) editBatch() error {
 		}
 	}
 	v.secret.Set("")
+	v.jump.Set("")
+	v.user.Set("")
+	v.method.Set("")
+	v.key.Set("")
 	for _, c := range v.batch {
 		c.Set(false)
 	}

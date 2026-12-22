@@ -110,3 +110,19 @@ func TestImportTreeDrop(t *testing.T) {
 		t.Fatal("unexpected drop result")
 	}
 }
+
+func TestImportExplicitRoute(t *testing.T) {
+	v := newImportView(fromXshell([]xshell.Record{{Profile: profile.Profile{ID: "a", Host: "example.invalid", User: "test", Port: 22, Auth: "agent"}, NeedsJump: true}}))
+	if _, err := v.snapshot().selection(); err == nil {
+		t.Fatal("route not blocked")
+	}
+	v.batch["a"].Set(true)
+	v.jump.Set(directImport)
+	if err := v.editBatch(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := v.snapshot().selection()
+	if err != nil || len(b.Profiles) != 1 || b.Profiles[0].JumpID != "" || v.jump.Peek() != "" {
+		t.Fatal("explicit route was not scoped to this batch", err)
+	}
+}

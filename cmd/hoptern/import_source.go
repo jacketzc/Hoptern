@@ -16,13 +16,14 @@ import (
 
 type importSource struct {
 	archive.Payload
-	xshell bool
-	routes map[string]bool
-	failed []string
+	xshell            bool
+	routes, keyNeeded map[string]bool
+	versions          map[string]string
+	failed            []string
 }
 
 func fromXshell(records []xshell.Record) importSource {
-	src := importSource{xshell: true, routes: map[string]bool{}}
+	src := importSource{xshell: true, routes: map[string]bool{}, keyNeeded: map[string]bool{}, versions: map[string]string{}}
 	src.Backup.Version = 1
 	src.Auth = map[string]archive.Secret{}
 	for _, r := range records {
@@ -31,6 +32,8 @@ func fromXshell(records []xshell.Record) importSource {
 			src.failed = append(src.failed, r.Problem)
 			continue
 		}
+		src.versions[p.ID] = r.Version
+		src.keyNeeded[p.ID] = p.Auth == "key"
 		if r.NeedsAuth {
 			p.Auth = "pending"
 		}
