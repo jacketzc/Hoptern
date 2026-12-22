@@ -215,3 +215,75 @@ func TestRelocateDownloadRestart(t *testing.T) {
 		})
 	}
 }
+
+func TestRelocateDirectoryConflict(t *testing.T) {
+	for _, action := range []string{"skip", "cancel", "batch-skip", "restore-skipped"} {
+		t.Run(action, func(t *testing.T) {
+			src, old, next, data := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+			nested := filepath.Join("branch", "deep")
+			must(t, os.MkdirAll(filepath.Join(src, nested), 0700))
+			must(t, os.WriteFile(filepath.Join(src, nested, "part"), []byte("payload"), 0600))
+			must(t, os.WriteFile(filepath.Join(old, "original"), []byte("keep"), 0600))
+			req := Request{Target: remote.Target{ID: "test"}, HostKey: "test", SourceDir: true, Source: sftptest.Path(src), Destination: old}
+			m := queue(t, data, fixture)
+			m.SetLimit(1)
+			must(t, m.Enqueue([]Request{req}))
+			await(t, m, 3, func(j Task) bool { return j.State == Running && j.Offset > 0 && j.Offset < j.Size })
+			root := m.Snapshot()[0].ID
+			must(t, m.Action(root, "pause", "", false))
+			shutdown(t, m)
+			partial := m.jobs[3].Temp
+			before, err := os.ReadFile(partial)
+			must(t, err)
+			if len(before) == 0 {
+				t.Fatal("no partial")
+			}
+			m = queue(t, data, fixture)
+			m.SetLimit(0)
+			must(t, m.Relocate(root, next))
+			must(t, os.WriteFile(filepath.Join(next, "branch"), []byte("collision"), 0600))
+			must(t, os.WriteFile(filepath.Join(src, "sibling"), []byte("ok"), 0600))
+			shutdown(t, m)
+			m = queue(t, data, fixture)
+			m.RestoreTargets(map[string]remote.Target{"test": req.Target})
+			must(t, m.Action(root, "resume", "", false))
+			conflict := await(t, m, 1, state(Conflict))
+			await(t, m, 4, state(Completed))
+			if action == "restore-skipped" {
+				// Recreate a pre-fix checkpoint with a canceled rescan and queued descendants.
+				image := m.snapshotForDisk()
+				image.Records[1].State = Canceled
+				shutdown(t, m)
+				saved := Manager{dir: m.dir}
+				for _, r := range image.Records {
+					saved.jobs = append(saved.jobs, &job{record: r})
+				}
+				must(t, saved.save())
+				m = queue(t, data, fixture)
+			} else {
+				op := action
+				if op == "batch-skip" {
+					op = "skip"
+				}
+				must(t, m.Action(conflict.ID, op, "", action == "batch-skip"))
+			}
+			tasks := m.Snapshot()
+			for _, j := range tasks[1:4] {
+				if j.State != Canceled {
+					t.Fatalf("after %s, %s is %s", action, filepath.Base(j.Destination), j.State)
+				}
+			}
+			if tasks[0].State != Completed || tasks[4].State != Completed {
+				t.Fatal("unrelated sibling or ancestor did not settle")
+			}
+			checkFile(t, filepath.Join(next, "sibling"), []byte("ok"))
+			checkFile(t, filepath.Join(next, "branch"), []byte("collision"))
+			checkFile(t, filepath.Join(old, "original"), []byte("keep"))
+			checkFile(t, partial, before)
+			shutdown(t, m)
+			if len(queue(t, data, fixture).Snapshot()) != 0 {
+				t.Fatal("canceled subtree returned after restart")
+			}
+		})
+	}
+}

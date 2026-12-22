@@ -76,6 +76,9 @@ func New(dir string, acquire Acquire) (*Manager, error) {
 	if err := m.load(); err != nil {
 		return nil, err
 	}
+	if m.cancelSkippedRescans() {
+		m.settleDirectories()
+	}
 	go m.writer()
 	return m, nil
 }
@@ -438,6 +441,7 @@ func (m *Manager) Close(ctx context.Context) error {
 }
 
 func (m *Manager) schedule() {
+	m.cancelSkippedRescans()
 	m.settleDirectories()
 	m.changed()
 	type destination struct{ host, name string }
