@@ -573,3 +573,100 @@ func TestLegacyPublishedUploadRestart(t *testing.T) {
 	}
 	checkFile(t, req.Destination, data)
 }
+
+// Race an editor Save As after the last destination check. An ordinary
+// replacing rename would silently discard the other writer's file here.
+func TestEditExclusivePublication(t *testing.T) {
+	for _, race := range []bool{true, false} {
+		t.Run(map[bool]string{true: "collision", false: "lost-ack"}[race], func(t *testing.T) {
+			data := []byte("approved edit")
+			req := request(t, true, data)
+			req.EditOriginal = req.Destination + ".original"
+			h := sha256.New()
+			h.Write(data)
+			req.ExpectedDigest = digest(h)
+			l, err := fixture(t.Context(), req.Target)
+			must(t, err)
+			defer l.Release()
+			dst := filesystem{l.Client}
+			r := newJob(req, newID(), "", fingerprint(req.Target)).record
+			r.Size = int64(len(data))
+			f, err := dst.newRemotePartial(&r)
+			must(t, err)
+			_, err = f.WriteAt(data, 0)
+			must(t, err)
+			must(t, f.Close())
+			r.Digest, r.Offset, r.Committing = req.ExpectedDigest, r.Size, true
+			must(t, dst.seal(t.Context(), &r))
+			var intent record
+			persist := func() error {
+				if !r.LinkCommit || !r.valid() {
+					t.Fatal("missing durable link state")
+				}
+				if r.Published {
+					return net.ErrClosed
+				}
+				intent = r
+				if race {
+					must(t, os.WriteFile(req.Destination, []byte("other"), 0600))
+				}
+				return nil
+			}
+			noop := func() error { return nil }
+			err = dst.commit(t.Context(), &r, persist, noop)
+			if race {
+				if !errors.Is(err, errConflict) || r.Committing || r.LinkCommit || r.Published {
+					t.Fatal("no conflict", err)
+				}
+				checkFile(t, req.Destination, []byte("other"))
+				checkFile(t, r.Temp, data)
+				return
+			}
+			if !errors.Is(err, net.ErrClosed) || !r.Published || !intent.LinkCommit {
+				t.Fatal("missing intent or acknowledgement", err)
+			}
+			must(t, os.Rename(req.Destination, req.Destination+".moved"))
+			if done, err := dst.recoverCommit(t.Context(), &intent, noop); done || !errors.Is(err, errLinkUnconfirmed) {
+				t.Fatal("ambiguous link was replayable", err)
+			}
+			checkFile(t, r.Temp, data)
+			if done, err := dst.recoverCommit(t.Context(), &r, noop); done || err == nil {
+				t.Fatal("accepted moved destination")
+			}
+			for _, name := range []string{path.Dir(r.Temp), req.Destination} {
+				if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("replayed publication or missed cleanup", err)
+				}
+			}
+			checkFile(t, req.Destination+".moved", data)
+		})
+	}
+}
+
+func TestEditSaveAsAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("edit")
+	req := request(t, true, data)
+	req.EditOriginal = req.Destination + ".original"
+	h := sha256.New()
+	h.Write(data)
+	req.ExpectedDigest = digest(h)
+	must(t, os.WriteFile(req.Destination, []byte("other"), 0600))
+	m, err := New(dir, fixture)
+	must(t, err)
+	id, err := m.EnqueueTracked(req)
+	must(t, err)
+	await(t, m, 0, state(Conflict))
+	shutdown(t, m)
+	m = queue(t, dir, fixture)
+	if m.Action(id, "rename", path.Base(req.EditOriginal), false) == nil {
+		t.Fatal("accepted original path after restart")
+	}
+	must(t, m.Action(id, "rename", "new.txt", false))
+	await(t, m, 0, state(Completed))
+	checkFile(t, path.Join(path.Dir(req.Destination), "new.txt"), data)
+	checkFile(t, req.Destination, []byte("other"))
+	if _, err := os.Stat(req.EditOriginal); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("wrote original path", err)
+	}
+}

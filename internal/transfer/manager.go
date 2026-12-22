@@ -28,6 +28,7 @@ type record struct {
 	Route               string
 	Replace, Committing bool
 	Published           bool `json:",omitempty"`
+	LinkCommit          bool `json:",omitempty"` // persisted before exclusive editor publication
 	Owner               objectID
 	Scanned             bool
 	PausedBy            string
@@ -266,7 +267,13 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		if selected.Published {
 			return errors.New("already published, retry cleanup or cancel")
 		}
+		if selected.LinkCommit {
+			return errLinkUnconfirmed
+		}
 		dest := selected.renamed(value)
+		if selected.ExpectedDigest != "" && (selected.EditOriginal == "" || selected.EditOriginal == dest) {
+			return errors.New("请从编辑副本另存为其他名称 / Save the edited copy under a different name")
+		}
 		key := Paths(selected.Upload).Key
 		if key(dest) == key(selected.Temp) || key(dest) == key(selected.Destination) || selected.Upload && selected.Temp != "" && dest == path.Dir(selected.Temp) {
 			return errors.New("choose a different destination outside the staging directory")

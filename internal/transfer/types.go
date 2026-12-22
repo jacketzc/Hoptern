@@ -25,6 +25,7 @@ type Request struct {
 	Source, Destination string // absolute paths including final name
 	HostKey, JumpKey    string
 	ExpectedDigest      string `json:",omitempty"` // approved editor snapshot
+	EditOriginal        string `json:",omitempty"` // excluded from Save As, including retries
 }
 
 // Phase is transient. A recovered worker always starts fresh verification.

@@ -60,6 +60,9 @@ func (r record) valid() bool {
 	if r.RenameStage && (!r.Upload || r.Nonce == "" || r.Witness != "") {
 		return false
 	}
+	if r.LinkCommit && (!r.RenameStage || !r.Sealed || !r.Committing || r.Replace || r.ExpectedDigest == "" || r.ExpectedDigest != r.Digest) {
+		return false
+	}
 	if r.Published && (!r.Committing || !r.Sealed || r.Temp == "") {
 		return false
 	}

@@ -304,7 +304,7 @@ func (a *app) sendEdit(c *editCopy, name string, recheck bool) {
 			}
 			if err == nil {
 				request := transfer.Request{
-					Target: target, Upload: true, ExpectedDigest: digest,
+					Target: target, Upload: true, ExpectedDigest: digest, EditOriginal: r.Remote,
 					Source: snapshot, Destination: path.Join(path.Dir(r.Remote), name),
 					HostKey: r.HostKey, JumpKey: r.JumpKey,
 				}

@@ -309,6 +309,13 @@ func (fs filesystem) recoverCommit(ctx context.Context, r *record, persist func(
 		return true, nil
 	}
 
+	// Unlike rename, link leaves the staging name on success. After a
+	// lost reply neither its presence nor matching bytes prove ownership
+	// of a public name that could already have been moved or replaced.
+	if r.LinkCommit {
+		return false, errLinkUnconfirmed
+	}
+
 	st, err := fs.stat(r.Temp)
 	if err == nil {
 		if fs.client != nil {
@@ -638,7 +645,9 @@ func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, pu
 		return err
 	}
 	return dst.commit(ctx, r, func() error {
-		r.Phase = CheckPublished
+		if r.Published {
+			r.Phase = CheckPublished
+		}
 		return m.publicationBarrier(ctx, publish)()
 	}, publish)
 }

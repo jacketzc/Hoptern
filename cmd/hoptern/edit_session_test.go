@@ -141,6 +141,12 @@ func TestEditQueueAndRecovery(t *testing.T) {
 	wait(func() bool {
 		return len(a.queue.Snapshot()) == 2 && a.queue.Snapshot()[1].State == transfer.Conflict && c.warned
 	})
+	// Even if the original disappears, queue conflict actions must
+	// never turn a Save As approval into a write to its old name.
+	must(os.Rename(name, name+".moved"))
+	if err := a.queue.Action(c.taskID, "rename", path.Base(name), false); err == nil {
+		t.Fatal("queue accepted original edit name")
+	}
 	check(local, "not uploaded")
 	check(path.Join(peer.root, "file-edited.txt"), "another save")
 	restarted := &app{dir: a.dir}
