@@ -77,6 +77,7 @@ func (m *Manager) Relocate(id, name string) error {
 			r.Source = local
 		} else {
 			r.Destination = local
+			r.download = nil
 			// A finished child proves nothing about the new destination.
 			// Preserve the old digest, never the old staging identity.
 			if r.State != Canceled && r.SourceDir {

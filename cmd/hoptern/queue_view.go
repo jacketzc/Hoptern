@@ -1,15 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net"
-
 	"slices"
 	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
+	native "github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/transfer"
@@ -293,6 +294,32 @@ func (a *app) queueList(v *queueView, tasks func() []transfer.Task, size ui.Read
 	})
 }
 
+func downloadDragData(task transfer.Task) (native.Data, bool) {
+	name, ok := task.DragDownload()
+	if !ok {
+		return native.Data{}, false
+	}
+	data, err := native.FileData(name)
+	if err != nil {
+		return native.Data{}, false
+	}
+	paths, err := data.Files()
+	if err != nil || len(paths) != 1 || paths[0] != name {
+		return native.Data{}, false
+	}
+	// Native consumers may request the path well after
+	// drag start. Recheck before releasing either format.
+	offer := func(format native.Format) native.Representation {
+		return native.Lazy(format, func() ([]byte, error) {
+			if _, valid := task.DragDownload(); !valid {
+				return nil, errors.New("下载文件已变化 / Download changed during drag")
+			}
+			return data.Read(format)
+		})
+	}
+	return native.New(native.NewItem(offer(native.FileList), offer(native.URIList))), true
+}
+
 func queueName(task transfer.Task) string { return fileText(filePaths(!task.Upload).Base(task.Source)) }
 
 func (a *app) queueRow(v *queueView, row queueRow, live func() transfer.Task, size ui.Reader[ui.Size], global bool) {
@@ -310,6 +337,21 @@ func (a *app) queueRow(v *queueView, row queueRow, live func() transfer.Task, si
 			glyph, direction = "upload", a.tr("上传", "Upload")
 		}
 		icon(glyph, 14).Label(direction).Tooltip(direction)
+		ui.Show(func() bool { return live().CanDragDownload() }, func() {
+			ui.Text(a.tr("拖出", "Drag out")).Style(s.TextColor(accent), s.SingleLine(true), s.NoShrink(true)).
+				Tooltip(a.tr("拖动已下载的本地文件到其他应用", "Drag the downloaded file to another application")).
+				DragDataFrom(func() native.Data {
+					data, ok := downloadDragData(live())
+					if !ok {
+						a.notice.Set(failure(a.tr("下载文件已变化或无法访问，请重新下载", "Download changed or unavailable. Download again.")))
+					}
+					return data
+				}, native.DragOptions{Operations: native.Copy, Done: func(result native.Result) {
+					if result.Err != nil {
+						a.notice.Set(failure(fileText(result.Err.Error())))
+					}
+				}})
+		})
 		ui.Text(queueName(live())).TooltipTruncated().Style(s.Width(0), s.MinWidth(0), s.Grow(1), s.SingleLine(true))
 		if global {
 			ui.Show(func() bool { return size.Get().Width >= 645 }, func() {

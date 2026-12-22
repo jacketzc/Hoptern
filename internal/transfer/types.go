@@ -42,6 +42,7 @@ const (
 )
 
 type Task struct {
+	download          *downloadStamp
 	Phase             Phase `json:"-"`
 	InCommit          bool  `json:"-"`
 	CanClean          bool  `json:"-"`

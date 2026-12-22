@@ -513,6 +513,9 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 		return nil
 	}
 	err := m.execute(ctx, &r, publish)
+	if err == nil && !r.Upload && !r.Directory {
+		r.rememberDownload()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if r.Published {

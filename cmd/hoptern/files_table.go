@@ -330,7 +330,7 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 	list.DragLabel(func(rows []int) string {
 		name := fileText(p.rows.Peek()[rows[0]].Name())
 		if p.remote {
-			return a.tr("仅限双栏，拖出请用“下载”", "In-app only. Use Download to save locally") + " · " + name
+			return a.tr("仅限双栏，下载后可从队列拖出文件", "Download first, then drag files from Transfers") + " · " + name
 		}
 		return name
 	})
