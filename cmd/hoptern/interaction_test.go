@@ -135,6 +135,11 @@ func TestWorkspaceLocal(t *testing.T) {
 	}
 	first.view.Focus()
 	w.Frame()
+	w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
+	wait(func() bool { return w.Focused("Find in terminal") })
+	w.Type("needle")
+	w.Key(0, ui.KeyEscape)
+	wait(func() bool { return !first.find.Peek() && w.Focused("Terminal") })
 	w.Type("exit 6")
 	w.Key(0, ui.KeyEnter)
 	wait(func() bool { return first.failed.Peek() })
