@@ -34,7 +34,7 @@ Add-Type -Name IconCheck -Namespace HopternSmoke -MemberDefinition @'
 public static extern System.IntPtr GetClassLongPtr(System.IntPtr hwnd, int index);
 '@
 
-function Test-HopternLaunch([string]$Directory) {
+function Test-HopternLaunch([string]$Directory, [scriptblock]$WhileRunning) {
     foreach ($name in 'SHA256SUMS', 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt') {
         if ((Get-FileHash "$Directory/$name").Hash -ne (Get-FileHash "dist/$name").Hash) {
             throw "Unexpected packaged bytes for $name"
@@ -65,6 +65,10 @@ function Test-HopternLaunch([string]$Directory) {
             !(Test-Path "$homeDir\Local\Hoptern\Cache") -or !(Test-Path "$homeDir\Roaming\Hoptern")) {
             throw 'Hoptern did not use the bundled DLL and isolated user stores'
         }
+        if ($WhileRunning) {
+            & $WhileRunning $app
+            if ($app.HasExited) { throw 'Setup closed the running application' }
+        }
         if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
             throw 'Hoptern failed to exit cleanly'
         }
@@ -74,10 +78,52 @@ function Test-HopternLaunch([string]$Directory) {
     }
 }
 
-function Invoke-HopternInstaller([string]$Path, [string]$Options) {
-    $arguments = "/VERYSILENT /NORESTART /SUPPRESSMSGBOXES $Options"
-    $process = Start-Process $Path -ArgumentList $arguments -WorkingDirectory $root -Environment $stores -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "Installer failed with code $($process.ExitCode)" }
+function Invoke-HopternInstaller([string]$Path, [string]$Options, [string]$Mode, [string]$BlockedBy) {
+    # Exercise plain silent modes. /SUPPRESSMSGBOXES could hide a blocking prompt.
+    $log = Join-Path $root "$([guid]::NewGuid()).log"
+    $arguments = "$Mode /NORESTART /LOG=`"$log`" $Options"
+    $process = Start-Process $Path -ArgumentList $arguments -WorkingDirectory $root -Environment $stores -PassThru
+    try {
+        $timeout = if ($BlockedBy) { 30000 } else { 120000 }
+        if (!$process.WaitForExit($timeout)) {
+            $process.Kill($true)
+            throw "Setup timed out in $Mode"
+        }
+        if ($BlockedBy) {
+            Write-Host "Setup $Mode ($BlockedBy) exited with code $($process.ExitCode)"
+            if ($process.ExitCode -eq 0 -or
+                !(Select-String -LiteralPath $log -SimpleMatch "Hoptern preflight: $BlockedBy" -Quiet)) {
+                throw "Expected $Mode failure with diagnostic for $BlockedBy"
+            }
+        } elseif ($process.ExitCode -ne 0) {
+            throw "Setup $Mode failed with code $($process.ExitCode)"
+        }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Test-BlockedUpgrade([string]$Reason, [Diagnostics.Process]$RunningApp) {
+    $files = 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'SHA256SUMS'
+    $before = @{}
+    foreach ($name in $files) {
+        $before[$name] = (Get-Item -LiteralPath "$installed\$name").LastWriteTimeUtc
+    }
+    foreach ($mode in '/SILENT', '/VERYSILENT') {
+        Invoke-HopternInstaller $setup '/TASKS=desktopicon' $mode $Reason
+        if ($RunningApp -and $RunningApp.HasExited) { throw "Setup $mode stopped Hoptern" }
+        foreach ($name in $files) {
+            if ((Get-FileHash "$installed\$name").Hash -ne (Get-FileHash "dist\$name").Hash -or
+                (Get-Item -LiteralPath "$installed\$name").LastWriteTimeUtc -ne $before[$name]) {
+                throw "Blocked $mode upgrade modified $name"
+            }
+        }
+        $entry = Get-ItemProperty $key
+        if ($entry.DisplayVersion -cne '0.0.0-smoke' -or $entry.InstallLocation.TrimEnd('\') -ne $installed -or
+            !(Test-Path $shortcut) -or (Test-Path $desktop)) {
+            throw "Blocked $mode upgrade changed registration or shortcuts"
+        }
+    }
 }
 
 function Test-HopternData([string]$Action) {
@@ -86,8 +132,7 @@ function Test-HopternData([string]$Action) {
 }
 
 Expand-Archive -LiteralPath $archive -DestinationPath $portable
-Test-HopternLaunch $portable
-# Exercise a version change with the same app bytes and a disposable installer.
+# Older registration metadata only. A real 0.1.0 upgrade needs a disposable desktop.
 $fixture = Join-Path $root 'fixture.exe'
 python -c @'
 import sys
@@ -97,11 +142,35 @@ compile_installer(Path("dist").resolve(), Path(sys.argv[1]), "0.0.0-smoke", "0.0
 '@ $fixture
 if ($LASTEXITCODE -ne 0) { throw 'Installer fixture build failed' }
 
-Invoke-HopternInstaller $fixture "/DIR=`"$installed`""
+Test-HopternLaunch $portable {
+    Invoke-HopternInstaller $fixture "/DIR=`"$installed`"" '/VERYSILENT'
+}
 if ((Get-ItemProperty $key).DisplayVersion -ne '0.0.0-smoke') { throw 'Fixture registration failed' }
 Test-HopternData seed
 if (Test-Path $desktop) { throw 'Unexpected desktop shortcut by default' }
-Invoke-HopternInstaller $setup '/TASKS=desktopicon'
+# A rewrite from the same dist would normally preserve both bytes and timestamps.
+foreach ($name in 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'SHA256SUMS') {
+    [IO.File]::SetLastWriteTimeUtc("$installed\$name", [DateTime]::UnixEpoch.AddYears(40))
+}
+Test-HopternLaunch $installed {
+    param($RunningApp)
+    Test-BlockedUpgrade 'running' $RunningApp
+}
+$dll = [IO.File]::Open("$installed\ghostty-vt.dll", 'Open', 'Read', 'Read')
+try {
+    Test-BlockedUpgrade 'busy ghostty-vt.dll'
+} finally {
+    $dll.Dispose()
+}
+Test-HopternData check
+Test-HopternLaunch $portable {
+    Invoke-HopternInstaller $setup '' '/SILENT'
+}
+if ((Get-ItemProperty $key).DisplayVersion -cne $version) { throw 'Silent upgrade failed' }
+# Give /VERYSILENT an actual metadata upgrade as well as the initial install.
+Invoke-HopternInstaller $fixture '' '/VERYSILENT'
+if ((Get-ItemProperty $key).DisplayVersion -cne '0.0.0-smoke') { throw 'Fixture reset failed' }
+Invoke-HopternInstaller $setup '/TASKS=desktopicon' '/VERYSILENT'
 $entry = Get-ItemProperty $key
 if ($entry.DisplayVersion -cne $version -or $entry.InstallLocation.TrimEnd('\') -ne $installed -or
     !(Test-Path $shortcut) -or !(Test-Path $desktop)) {
@@ -115,7 +184,9 @@ foreach ($link in $shortcut, $desktop) {
 }
 Test-HopternData check
 Test-HopternLaunch $installed
-Invoke-HopternInstaller "$installed\unins000.exe" ''
+$uninstall = Start-Process "$installed\unins000.exe" -ArgumentList '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES' `
+    -WorkingDirectory $root -Environment $stores -Wait -PassThru
+if ($uninstall.ExitCode -ne 0) { throw "Uninstaller failed with code $($uninstall.ExitCode)" }
 if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path $desktop) -or (Test-Path "$installed\Hoptern.exe") -or
     (Test-Path "$installed\ghostty-vt.dll")) { throw 'Incomplete uninstall' }
 Test-HopternData check
