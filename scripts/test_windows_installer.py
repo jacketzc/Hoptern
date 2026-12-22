@@ -107,6 +107,9 @@ class InstallerTest(unittest.TestCase):
         self.assertNotIn("smoke competitor", source)
         self.assertIn('Type: dirifempty; Name: "{app}"; Check: CreatedAppDir', source.splitlines())
         self.assertIn("CreatedDir := CreateDir(AppDir)", source)
+        self.assertIn("Hoptern recovery file exists: ", source)
+        self.assertLess(source.index("if FileExists(Path + '.hoptern-rollback')"),
+                        source.index("Handle := OpenTarget(Path,"))
         self.assertIn("Log('Hoptern recovery required: ' + Recovery)", source)
         self.assertIn("if not WizardSilent then MsgBox(Recovery", source)
         for name in IMAGES:

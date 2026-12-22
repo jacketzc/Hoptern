@@ -123,6 +123,13 @@ begin
   Result := '';
   Name := Image.Name;
   Path := Image.Path;
+  if FileExists(Path + '.hoptern-rollback') then begin
+    Log('Hoptern recovery file exists: ' + Path + '.hoptern-rollback');
+    Result := Localized(
+      'Check the previous Setup log and resolve this recovery file before retrying:',
+      '请查看上次安装日志，处理以下恢复文件后重试：') + #13#10 + Path + '.hoptern-rollback';
+    Exit;
+  end;
   { GENERIC_WRITE | DELETE, no sharing, OPEN_EXISTING. A mapped image denies write
     access even when the loader has already closed its original file handle. }
   Handle := OpenTarget(Path, $40010000, 0, 0, 3, $00200000, 0); { OPEN_REPARSE_POINT }
