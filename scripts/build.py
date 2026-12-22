@@ -1,19 +1,17 @@
 """Build a portable amd64 candidate with the root module's terminal plugin."""
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import urllib.request
+
+import release
 
 
 def go(*args):
     return subprocess.check_output(["go", *args], text=True, encoding="utf-8").strip()
-
-
-def checksum(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def native(platform, mygo, out):
@@ -30,7 +28,7 @@ def native(platform, mygo, out):
     if (lib["source"] != f"https://github.com/ghostty-org/ghostty/tree/{rev}"
             or entry["name"] != name or entry["url"] != url):
         raise SystemExit("Unexpected terminal library or version")
-    if not dest.exists() or checksum(dest) != entry["sha256"]:
+    if not dest.exists() or release.checksum(dest) != entry["sha256"]:
         with urllib.request.urlopen(url, timeout=60) as stream:
             data = stream.read()
         if hashlib.sha256(data).hexdigest() != entry["sha256"]:
@@ -41,7 +39,10 @@ def native(platform, mygo, out):
     return dest
 
 
-def build(platform):
+def build(platform, package=False):
+    version = Path("VERSION").read_text(encoding="ascii").strip()
+    if package:
+        release.versions(version)
     os.environ.update(CGO_ENABLED="0", GOWORK="off")
     if platform not in ("linux", "windows") or go("env", "GOOS", "GOARCH").split() != [platform, "amd64"]:
         raise SystemExit("Expected native " + platform + "-amd64 Go toolchain")
@@ -62,12 +63,17 @@ def build(platform):
                 "Go": Path(go("env", "GOROOT")) / "LICENSE"}
     licenses.update({name: Path(root) / "LICENSE" for name, root in deps.items() if root})
     with notices.open("wb") as f:
+        f.write(f"Hoptern {version} | Third-party notices\n\n".encode("ascii"))
         for name, path in licenses.items():
             f.write(name.encode() + b"\n\n" + path.read_bytes() + b"\n\n")
-    with (out / "SHA256SUMS").open("w", encoding="ascii", newline="\n") as f:
-        for path in (exe, library, notices):
-            print(checksum(path), path.name, sep="  ", file=f)
+    (out / "SHA256SUMS").write_bytes(release.manifest([exe, library, notices]))
+
+    if package:
+        release.package(platform, version, out.resolve())
 
 
 if __name__ == "__main__":
-    build(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("platform", choices=("linux", "windows"))
+    parser.add_argument("--package", action="store_true", help="also build installers and archives")
+    build(**vars(parser.parse_args()))

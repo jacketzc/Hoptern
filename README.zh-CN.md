@@ -4,31 +4,31 @@
 
 Hoptern 是一款轻量级桌面 SSH 工作台，使用 Go、MyGo Native UI 和 libghostty-vt。当前 Linux 和 Windows x64 试用版支持连接分组与搜索、密码、私钥、SSH Agent 和交互认证、主机指纹确认、多标签终端、断线重连、TCP 端口映射、SFTP 传输、主题和缩放。
 
-## 下载候选
+## 安装 0.1.0-rc.1
 
-登录 GitHub，在 [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) 中打开所需提交的成功运行记录，下载 **Hoptern-windows-amd64** 或 **Hoptern-linux-amd64**。完整解压后即可使用，无需安装。压缩包中包含程序、终端原生库、第三方许可和 `SHA256SUMS`。
+候选版面向 Ubuntu 24.04 LTS 和 26.04 amd64（GTK 4.14 及以上）及 Windows 11 x64。登录 GitHub，选择 [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) 的成功运行记录，核对提交并解压 **Hoptern-packages**。首次打包工作流运行前，也可在 [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) 的成功作业中分别下载 **packages-linux** 和 **packages-windows**。校验清单对应 Actions 外层压缩包解压后得到的文件。
 
-### Windows 11 x64
+| 文件 | 用法 |
+| --- | --- |
+| `hoptern_0.1.0-rc.1_amd64.deb` | 运行 `sudo apt install ./hoptern_0.1.0-rc.1_amd64.deb`，从应用菜单或用 `hoptern` 命令启动。 |
+| `hoptern-0.1.0-rc.1-linux-amd64.tar.gz` | 运行 `tar -xzf hoptern-0.1.0-rc.1-linux-amd64.tar.gz`，进入解压目录后运行 `./hoptern`。 |
+| `Hoptern-0.1.0-rc.1-x64-Setup.exe` | 为当前用户安装，默认无需管理员权限。安装器创建开始菜单入口，可选桌面快捷方式。 |
+| `Hoptern-0.1.0-rc.1-windows-x64.zip` | 完整解压至新目录，运行 `Hoptern.exe`。 |
 
-将 `Hoptern.exe` 和 `ghostty-vt.dll` 放在同一目录，双击运行。自行构建需要 Go 1.27.5、Python 3 和 PowerShell，在仓库根目录运行以下命令。
+**安装或解压内层包前先校验**。在清单所在目录，Linux 运行 `sha256sum -c SHA256SUMS`，Windows 在 PowerShell 中运行以下命令。
 
 ```powershell
-.\scripts\build-windows.ps1
-.\dist\Hoptern.exe
+Get-Content SHA256SUMS | ForEach-Object {
+    $hash, $file = $_ -split '  ', 2
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash -ne $hash) { throw $file }
+}
 ```
 
-### Linux x86-64
+程序须与 `libghostty-vt.so` 或 `ghostty-vt.dll` 放在同一目录。内层 `SHA256SUMS` 核验程序、原生库和 `LICENSES.txt`。启动时程序会校验原生库。源码构建和第三方许可见[构建指南](docs/DEVELOPMENT.md#build)。当前无自动更新或代码签名步骤。
 
-在解压目录中运行 `sha256sum -c SHA256SUMS` 校验文件，再运行 `chmod +x hoptern` 和 `./hoptern`。运行需要 GTK 4 图形桌面。
+**升级与卸载**。先完整退出（包括托盘），再安装新版或切换便携目录。各版本共用[用户目录](docs/DEVELOPMENT.md#local-data)，请先备份。DEB 用 `sudo apt remove hoptern` 卸载，Windows 在设置 → 应用 → 已安装的应用中卸载，便携版只移除解压出的程序文件。卸载保留档案、主机信任、系统凭据、断点、日志和编辑副本。需要彻底清理时，请先另存 `edits` 中未上传的文件、处理未完成任务，在档案编辑器中清除保存的凭据。退出后核对上述目录，只手动移除确认不再需要的 Hoptern 文件。仅导出 JSON 无法恢复这些数据。
 
-使用 Linux x86-64 图形桌面，准备 GTK 4、Go 1.27.5、Bash、Python 3 和常用 Linux 命令行工具。首次构建会获取缺失的 Go 依赖和原生库。
-
-```sh
-bash scripts/build-linux.sh
-./dist/hoptern
-```
-
-移动程序时将 `libghostty-vt.so` 与可执行文件放在同一目录。构建脚本校验下载内容，程序启动时再次检查本地库。
+[工作台](docs/images/workspace-linux.png) · [端口映射](docs/images/mappings-linux.png)（Linux 候选版虚拟桌面截图，使用合成档案）
 
 ## 第一次连接
 

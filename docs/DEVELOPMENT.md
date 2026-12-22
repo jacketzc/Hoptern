@@ -2,9 +2,25 @@
 
 ## Build
 
-Run `bash scripts/build-linux.sh` on Linux amd64 or `.\scripts\build-windows.ps1` in PowerShell on Windows amd64. Both use Python 3, the root go.mod toolchain and mygo_noinspector. Linux needs GTK 4 at runtime. The Windows GUI executable uses ConPTY on Windows 11. Keep the whole `dist/` directory together. The build checks the plugin source revision, platform filename, URL and SHA-256 against the locked MyGo manifest. Update the runtime checks in `cmd/hoptern/platform_*.go` with the dependency. About and the status bar embed the root VERSION.
+Use Go 1.27.5 from the root module, Python 3.10+ and a native amd64 toolchain. The first build needs network access to uncached dependencies. Run `bash scripts/build-linux.sh` on Linux or `.\scripts\build-windows.ps1` in PowerShell on Windows. Both build with `mygo_noinspector`. About and the status bar embed [VERSION](../VERSION). Keep all four files in `dist/` together. The build checks the plugin source revision, platform filename, URL and SHA-256 against the locked MyGo manifest. Update the matching runtime checks in `cmd/hoptern/platform_*.go` with the dependency.
 
-The two jobs in [ci.yml](../.github/workflows/ci.yml) build, verify, vet and race-test native candidates for PRs and main. Artifacts include third-party notices from the dependency modules, Go, [Ghostty](../assets/Ghostty-LICENSE) and [Lucide](../assets/icons/LICENSE). GitHub artifact extraction can require `chmod +x hoptern`. Cross-compilation does not validate native execution.
+The internal `dist/SHA256SUMS` covers the executable, the adjacent VT library and `LICENSES.txt`. The notices include Go, the dependency modules, [Ghostty](../assets/Ghostty-LICENSE) and [Lucide](../assets/icons/LICENSE). Hoptern has no separate project license declaration. The raw `Hoptern-linux-amd64` CI artifact may need `chmod +x hoptern` after extraction. Use the tarball to preserve the executable bit.
+
+### Native packages
+
+- On Ubuntu amd64 with GNU tar and dpkg-deb, run `bash scripts/build-linux.sh --package`. Both Ubuntu 24.04 and 26.04 use the same files in `artifacts/linux/`. GTK 4.14+ is required at runtime. The desktop entry calls `/usr/bin/hoptern`, a link into `/usr/lib/hoptern/`.
+- On Windows x64 with Inno Setup 6.3+ on PATH or in its standard Program Files (x86) directory, run `.\scripts\build-windows.ps1 --package`. Find the ZIP and installer in `artifacts/windows/`. Keep `AppId=jacketzc.Hoptern` stable. The default install directory is `%LOCALAPPDATA%\Programs\Hoptern`. Runtime testing targets Windows 11 with ConPTY.
+- The filenames and visible product version use VERSION verbatim. For `0.1.0-rc.1`, dpkg compares `0.1.0~rc.1` below `0.1.0`. Inno uses numeric version `0.1.0.1`. RC revisions run from 1 to 65534. Final versions reserve revision 65535. Check changes with `python3 -m unittest discover -s scripts` and `python3 scripts/release.py check`.
+
+[Native candidates](../.github/workflows/ci.yml) builds, verifies, vets, race-tests and packages both native targets on PRs and main. [Package Hoptern](../.github/workflows/package.yml) runs only via Actions → Package Hoptern → Run workflow (select main once available there) or a version tag matching VERSION with an optional `v` prefix. Both jobs check out the same SHA. The aggregation job downloads **packages-linux** and **packages-windows** from that run and compares the extracted bytes with each native job’s checksums. It uploads **Hoptern-packages** with the four [named packages](../README.md#install-010-rc1) and a new `SHA256SUMS`. The outer Actions containers are excluded. No step tags, signs or publishes a release.
+
+To repeat aggregation locally, extract the two platform artifacts from one commit into empty `artifacts/linux/` and `artifacts/windows/` directories. At that commit run `python3 scripts/release.py combine` with no existing `artifacts/release/`, then `(cd artifacts/release && sha256sum --strict -c SHA256SUMS)`.
+
+### Package checks
+
+Run `bash scripts/smoke-linux.sh` after packaging with GTK, Xvfb, xauth, xfwm4, xdotool, x11-utils, desktop-file-utils, D-Bus and fakeroot. Its temporary dpkg database contains only Hoptern. CI also asks APT to simulate dependency resolution on Ubuntu. The Windows smoke script requires PowerShell 7.4+ on a clean GitHub-hosted runner because Inno modifies the current user’s registry and shortcuts. Both tests launch the installed and portable applications from unrelated working directories, check the loaded library and clean exit, and test upgrade from older installer metadata using the same application bytes. They check synthetic profiles, rules, a paused queue checkpoint and a pending edit through upgrade and uninstall.
+
+On disposable Ubuntu 24.04, 26.04 and Windows 11 desktops, repeat installation and removal with the same verified packages. Test the desktop launcher, a real earlier installation when available and retained data after reinstall. Check IME composition, TUI rendering, independent tabs, both languages, themes, scale, native drops, editor recovery and tray loss by hand. See [user instructions](../README.md#install-010-rc1) for explicit cleanup. A cross-build or a virtual display cannot establish desktop compatibility.
 
 ## Focused checks
 

@@ -1,0 +1,47 @@
+name: Package Hoptern
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+      - '[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - run: python3 scripts/release.py check
+
+  native:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  checksums:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: packages-linux
+          path: artifacts/linux
+      - uses: actions/download-artifact@v7
+        with:
+          name: packages-windows
+          path: artifacts/windows
+      - run: python3 scripts/release.py combine
+      - run: cd artifacts/release && sha256sum --strict -c SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Hoptern-packages
+          path: artifacts/release/
+          if-no-files-found: error
+          compression-level: 0

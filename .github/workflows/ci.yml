@@ -1,5 +1,6 @@
 name: Native candidates
 on:
+  workflow_call:
   pull_request:
     branches: [main]
   push:
@@ -10,7 +11,7 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -18,17 +19,33 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: bash scripts/build-linux.sh
+      - name: Prepare isolated keyring and desktop tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb xauth xfwm4 xdotool dbus-x11 desktop-file-utils fakeroot x11-utils gnome-keyring openssh-client openssh-sftp-server
+      - run: python3 -m unittest discover -s scripts
+      - run: bash scripts/build-linux.sh --package
       - run: cd dist && sha256sum -c SHA256SUMS
       - run: go vet -tags mygo_noinspector ./...
       - run: go test -race -count=1 -tags mygo_noinspector ./...
         env:
           MYGO_GHOSTTY_VT: ${{ github.workspace }}/dist/libghostty-vt.so
+          HOPTERN_TEST_KEYRING: "1"
       - uses: actions/upload-artifact@v6
         with:
           name: Hoptern-linux-amd64
           path: dist/
           if-no-files-found: error
+      - name: Check runtime dependencies and test Linux packages
+        run: |
+          apt-get -s install ./artifacts/linux/*.deb
+          bash scripts/smoke-linux.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: packages-linux
+          path: artifacts/linux/
+          if-no-files-found: error
+          compression-level: 0
   windows:
     runs-on: windows-latest
     steps:
@@ -38,7 +55,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: ./scripts/build-windows.ps1
+      - run: ./scripts/build-windows.ps1 --package
       - name: Prepare temporary loopback fixtures on the checkout drive
         run: |
           $temp = Join-Path $env:GITHUB_WORKSPACE '.build/fixtures'
@@ -61,3 +78,10 @@ jobs:
           name: Hoptern-windows-amd64
           path: dist/
           if-no-files-found: error
+      - run: ./scripts/smoke-windows.ps1 -Packages artifacts/windows
+      - uses: actions/upload-artifact@v6
+        with:
+          name: packages-windows
+          path: artifacts/windows/
+          if-no-files-found: error
+          compression-level: 0

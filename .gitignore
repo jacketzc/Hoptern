@@ -16,3 +16,6 @@
 # Private local app data, if redirected to the repository root
 /profiles.json
 /known_hosts
+
+# Python build helpers
+__pycache__/
