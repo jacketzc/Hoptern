@@ -189,35 +189,11 @@ func retire(d profile.Data, p profile.Profile) profile.Data {
 // Serialized by the configuration writer. Publish a new reference only after
 // its keyring item exists. Delete superseded items only after atomic rename.
 func persist(previous, d profile.Data, dir, id, input string, store vault) (profile.Data, error) {
-	var added profile.Retired
-	rollback := func(cause error) (profile.Data, error) {
-		if added.Ref != "" && store.Delete(context.Background(), added.ID, added.Binding, added.Ref) != nil {
-			previous.Retired = append(previous.Retired[:len(previous.Retired):len(previous.Retired)], added)
-			if err := previous.Save(dir); err != nil {
-				cause = errors.Join(cause, err)
-			}
-		}
-		return previous, cause
+	var j restoreJournal
+	if err := j.resume(dir, &previous); err != nil {
+		return previous, err
 	}
-	if id != "" {
-		p, ok := d.Find(id)
-		if !ok {
-			return d, profile.Invalid
-		}
-		binding := d.Binding(p)
-		ref, err := store.Put(context.Background(), id, binding, input)
-		added = profile.Retired{ID: id, Binding: binding, Ref: ref}
-		if err != nil {
-			return rollback(err)
-		}
-		d = retire(d, p)
-		p.CredentialRef, p.Binding = ref, binding
-		d = d.With(p, false)
-	}
-	if err := d.Save(dir); err != nil {
-		return rollback(err)
-	}
-	return d, nil
+	return j.commit(writeRequest{previous: previous, data: d, id: id, input: input}, dir, dir, store)
 }
 
 func cleanup(d profile.Data, store vault) []profile.Retired {
@@ -228,7 +204,7 @@ func cleanup(d profile.Data, store vault) []profile.Retired {
 	defer cancel()
 	var pending []profile.Retired
 	for _, v := range d.Retired {
-		if p, ok := d.Find(v.ID); ok && p.CredentialRef == v.Ref {
+		if p, ok := d.Find(v.ID); ok && sameCredential(p.CredentialRef, v.Ref) {
 			continue
 		}
 		if ctx.Err() != nil || store.Delete(ctx, v.ID, v.Binding, v.Ref) != nil {

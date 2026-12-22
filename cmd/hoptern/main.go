@@ -44,6 +44,8 @@ type app struct {
 	dir, dataDir                     string
 	data                             profile.Data
 	saves                            chan writeRequest
+	restore                          restoreJournal
+	startupSnapshot                  *profile.Data
 	jobs                             sync.WaitGroup
 	ssh                              *remote.Manager
 	c                                *ui.Context
@@ -126,6 +128,11 @@ func run() error {
 		}
 	}
 	a := &app{dir: dir, dataDir: dataDir, data: data, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
+	if err := a.restore.resume(dir, &a.data); err != nil {
+		return fmt.Errorf("cannot read restore journal: %w", err)
+	}
+	data = a.data
+	a.startupSnapshot = &data
 	_ = a.loadSSHConfig()
 	if err := a.initFiles(); err != nil {
 		return fmt.Errorf("cannot load transfers: %w", err)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
@@ -11,6 +12,10 @@ import (
 type writeRequest struct {
 	previous, data profile.Data
 	id, input      string
+	ctx            context.Context
+	secrets        map[string]string
+	keys           map[string][]byte
+	removeKey      string
 	complete       func(profile.Data, error)
 }
 
@@ -19,6 +24,10 @@ func (a *app) writer() {
 }
 
 func (a *app) writeLoop(store vault) {
+	if a.startupSnapshot != nil {
+		a.settleKeys(*a.startupSnapshot, "")
+		a.startupSnapshot = nil
+	}
 	// A snapshot can be queued while a slow deletion is in flight. A missing
 	// pending item cannot prove successful deletion on a later retry. Keep
 	// confirmed removals authoritative for normal writes and rollbacks.
@@ -31,8 +40,8 @@ func (a *app) writeLoop(store vault) {
 	for req := range a.saves {
 		filter(&req.previous)
 		filter(&req.data)
-		d, err := persist(req.previous, req.data, a.dir, req.id, req.input, store)
-		req.input = ""
+		d, err := a.restore.commit(req, a.dir, a.storageDir(), store)
+		req.input, req.secrets, req.keys = "", nil, nil
 		a.saveErr = err
 		if done := req.complete; done != nil {
 			snapshot := d
@@ -42,7 +51,10 @@ func (a *app) writeLoop(store vault) {
 				a.notice.Set(failure(a.tr("写入失败，改动尚未保存", "Write failed, changes unsaved")))
 			})
 		}
-		if err != nil || len(d.Retired) == 0 {
+		if err != nil {
+			continue
+		}
+		if !a.settleKeys(d, req.removeKey) || len(d.Retired) == 0 {
 			continue
 		}
 		pending := cleanup(d, store)
