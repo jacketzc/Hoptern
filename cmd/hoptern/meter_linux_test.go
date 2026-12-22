@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/transfer"
+	"github.com/pkg/sftp"
 )
 
 func TestFileTraffic(t *testing.T) {
@@ -103,5 +105,116 @@ func checkFileComparison(t *testing.T, dir string, peer *filePeer, req transfer.
 	}
 	if _, err := transfer.CompareSHA256(t.Context(), session.Client, local, remoteName+".absent"); err == nil {
 		t.Fatal("missing remote file must report failure")
+	}
+}
+
+func TestMoveTraffic(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		extensions []string
+		wantRead   int
+	}{
+		{"both", []string{"hardlink@openssh.com", "posix-rename@openssh.com"}, 0},
+		{"hardlink-only", []string{"hardlink@openssh.com"}, 4 * meterSize},
+		{"standard", []string{"posix-rename@openssh.com"}, 0},
+		{"OpenSSH", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.extensions != nil {
+				if err := sftp.SetSFTPExtensions(tc.extensions...); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := sftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com"); err != nil {
+						t.Error(err)
+					}
+				})
+			} else if _, err := os.Stat("/usr/lib/openssh/sftp-server"); err != nil {
+				t.Skip("needs OpenSSH sftp-server")
+			}
+			measureMove(t, tc.name == "OpenSSH", tc.name != "standard", tc.wantRead)
+		})
+	}
+}
+
+func measureMove(t *testing.T, openssh, links bool, wantRead int) {
+	dir := t.TempDir()
+	peer := loopbackFiles(t, dir)
+	peer.openSSH.Store(openssh)
+	meter := &fileMeter{}
+	peer.meter.Store(meter)
+	pool := remote.NewFilePool(dir)
+	defer pool.Close()
+	s, err := pool.Open(t.Context(), destination(profile.Data{}, peer.Profile), remote.Prompts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Release()
+	src := filepath.Join(peer.root, "source")
+	if err := os.WriteFile(src, make([]byte, meterSize), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if remote.SupportsHardlink(s.Client) != links {
+		t.Fatal("unexpected hard-link negotiation")
+	}
+	info, err := s.Client.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := moveFile(t.Context(), s.Client, fileEntry{info, src}, src+".new"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(peer.root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "source.new" {
+		t.Fatal("unexpected files after move", entries, err)
+	}
+	meter.Lock()
+	defer meter.Unlock()
+	t.Logf("move size=%d read=%d write=%d", meterSize, meter.payloadRead, meter.payloadWrite)
+	if meter.payloadRead != wantRead || meter.payloadWrite != 0 {
+		t.Fatal("unexpected validation traffic")
+	}
+}
+
+// A content comparison alone cannot distinguish a new inode containing
+// identical bytes. Swap the source between the two identity checks.
+func TestMoveProofRejectsCloneAfterClaim(t *testing.T) {
+	dir := t.TempDir()
+	c := browserSFTP(t, dir)
+	src, dst := filepath.Join(dir, "file"), filepath.Join(dir, "dest")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.WriteFile(src, []byte("same"), 0600))
+	must(os.Link(src, dst))
+	st, err := c.Lstat(src)
+	must(err)
+	e := fileEntry{st, src}
+	proof, err := newMoveProof(c, dir)
+	must(err)
+	if !proof.posix {
+		t.Fatal("identity checks not active")
+	}
+	must(proof.verify(t.Context(), e, dst))
+	must(os.Rename(src, src+".old"))
+	must(os.WriteFile(src, []byte("same"), 0600))
+	must(os.Chtimes(src, st.ModTime(), st.ModTime()))
+	replacement, err := os.Stat(src)
+	must(err)
+	if !errors.Is(proof.retireMoveSource(t.Context(), e, dst), errStaleEntry) {
+		t.Fatal("accepted identical replacement")
+	}
+	now, err := os.Stat(src)
+	must(err)
+	if !os.SameFile(replacement, now) {
+		t.Fatal("lost replacement")
+	}
+	final, err := os.Stat(dst)
+	must(err)
+	if os.SameFile(replacement, final) {
+		t.Fatal("overwrote destination")
 	}
 }

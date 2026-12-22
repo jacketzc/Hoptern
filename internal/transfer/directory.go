@@ -7,6 +7,30 @@ import (
 	"os"
 )
 
+const ChildFailed = "one or more child transfers failed"
+
+// A skipped relocated directory cannot finish its rescan. Its descendants
+// are blocked behind that scan, even if they are not themselves in conflict.
+// Walk in manifest order so cancellation reaches every nested child without
+// starting workers or touching files. Also repairs pre-fix checkpoints.
+func (m *Manager) cancelSkippedRescans() bool {
+	skipped := make(map[string]bool)
+	for _, j := range m.jobs {
+		if skipped[j.Parent] {
+			if !terminal(j.State) {
+				j.stop(Canceled, "parent directory canceled, partial file retained if present")
+			}
+		} else if j.State != Canceled || !j.RescanLocal {
+			continue
+		}
+		j.RescanLocal = false
+		if j.SourceDir {
+			skipped[j.ID] = true
+		}
+	}
+	return len(skipped) > 0
+}
+
 // Parents precede children, so one reverse pass resolves nested directories.
 // Scanned parents never occupy a connection while waiting for children.
 func (m *Manager) settleDirectories() {
@@ -20,7 +44,7 @@ func (m *Manager) settleDirectories() {
 				j.State, j.Reason = Completed, ""
 			case j.State == Paused || j.State == Disconnected:
 			case failed[j.ID]:
-				j.State, j.Reason = Failed, "one or more child transfers failed"
+				j.State, j.Reason = Failed, ChildFailed
 			default:
 				j.State, j.Reason = Running, ""
 			}

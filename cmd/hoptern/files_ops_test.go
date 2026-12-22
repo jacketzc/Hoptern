@@ -362,12 +362,20 @@ type moveRaceContext struct {
 
 func (c *moveRaceContext) Err() error {
 	c.calls++
-	if c.calls == 2 {
+	if c.calls == 3 {
 		c.swap()
 	}
 	return c.Context.Err()
 }
 func TestFilesMoveSwapDuringRead(t *testing.T) {
+	if err := sftp.SetSFTPExtensions("hardlink@openssh.com"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com"); err != nil {
+			t.Error(err)
+		}
+	})
 	dir := sftptest.Path(t.TempDir())
 	client := browserSFTP(t, dir)
 	src, dst := path.Join(dir, "src"), path.Join(dir, "dst")

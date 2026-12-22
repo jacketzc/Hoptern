@@ -5,19 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/storage"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 )
 
 func (a *app) queueStatus(t transfer.Task) string {
 	if t.State == transfer.Verifying {
 		switch t.Phase {
+		case transfer.Publish:
+			return a.tr("正在提交", "Publishing")
 		case transfer.CheckSource:
 			return a.tr("复核源文件", "Checking source")
 		case transfer.CheckStage:
@@ -31,6 +36,9 @@ func (a *app) queueStatus(t transfer.Task) string {
 		case transfer.CheckPrefix:
 			return a.tr("核对断点", "Checking checkpoint")
 		}
+	}
+	if t.State == transfer.Paused && t.Reason == transfer.MissingLocal {
+		return a.tr("新位置缺失 · 继续以补传", "Missing · resume to download")
 	}
 	if t.State == transfer.Canceled {
 		switch t.Reason {
@@ -151,7 +159,24 @@ func (a *app) queueTaskMenu(m *ui.Menu, id string) {
 		label = a.tr("处理冲突", "Resolve conflict")
 	}
 	m.Item(label).OnClick(func() { a.queueDetails(id) })
-	if task.Parent == "" && !task.InCommit && (task.State == transfer.Paused || task.State == transfer.Disconnected || task.State == transfer.Failed || task.State == transfer.Conflict) {
+	m.Item(a.tr("打开所在目录", "Open containing folder")).OnClick(func() {
+		if task.Upload {
+			if !a.currentRoute(task.Target) {
+				a.notice.Set(failure(a.tr("档案已变更，无法定位", "Profile changed. Cannot open folder.")))
+				return
+			}
+			p, _ := a.saved(task.Target.ID)
+			a.openFilesAt(p, filePaths(true).Dir(task.Destination))
+		} else if task.State == transfer.Completed {
+			a.revealLocal(task.Destination)
+		} else {
+			a.openLocalFolder(task.Destination)
+		}
+	})
+	m.Item(a.tr("复制目标路径", "Copy destination path")).OnClick(func() { a.c.WriteClipboard(task.Destination) })
+	m.Item(a.tr("复制源路径", "Copy source path")).OnClick(func() { a.c.WriteClipboard(task.Source) })
+	m.Item(a.tr("清除所有已完成记录", "Clear all completed records")).OnClick(a.clearFinished)
+	if task.Parent == "" && task.ExpectedDigest == "" && !task.InCommit && (task.State == transfer.Paused || task.State == transfer.Disconnected || task.State == transfer.Failed || task.State == transfer.Conflict) {
 		m.Item(a.tr("重新指定本机路径…", "Change local path…")).OnClick(func() {
 			a.fileInput(a.tr("本机绝对路径（含名称），保留原临时文件", "Absolute local path including name. Original partials are kept."), task.LocalPath(), func(name string) {
 				if err := a.queue.Relocate(id, name); err != nil {
@@ -161,7 +186,7 @@ func (a *app) queueTaskMenu(m *ui.Menu, id string) {
 			})
 		})
 	}
-	if task.State == transfer.Completed && !task.Directory {
+	if task.State == transfer.Completed && !task.Directory && task.ExpectedDigest == "" {
 		m.Item(a.tr("完整比对 SHA-256", "Compare SHA-256")).OnClick(func() { a.compareTask(task) })
 	}
 	m.Separator()
@@ -205,10 +230,7 @@ func (a *app) queueToolbar(v *queueView, tasks func() []transfer.Task, scope *re
 				m.Separator()
 			}
 			m.Item(a.tr("速率限制…", "Speed limit…")).OnClick(a.queueLimit)
-			m.Item(a.tr("清除所有已完成记录", "Clear all completed records")).OnClick(func() {
-				a.queue.Clear()
-				bump(a.fileRev)
-			})
+			m.Item(a.tr("清除所有已完成记录", "Clear all completed records")).OnClick(a.clearFinished)
 			switch {
 			case scope != nil:
 				host = scope.ID
@@ -396,6 +418,12 @@ func (a *app) queueDetails(id string) {
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 			ui.Button(a.tr("关闭", "Close")).OnClick(func() { a.finish() })
+			if task.State == transfer.Paused && task.Reason == transfer.MissingLocal {
+				ui.Button(a.tr("重新下载", "Download again")).OnClick(func() { a.finish(); a.queuePerform([]string{id}, "resume", false) })
+			}
+			if task.State == transfer.Failed {
+				ui.Button(a.tr("重试", "Retry")).OnClick(func() { a.finish(); a.queuePerform([]string{id}, "retry", false) })
+			}
 			if restart {
 				ui.Button(a.tr("另存并重新开始", "Restart as")).OnClick(func() { resolve("rename") })
 			}
@@ -449,5 +477,28 @@ func (a *app) compareTask(task transfer.Task) {
 				a.notice.Set(message{text: a.tr("SHA-256 相同", "SHA-256 matches") + " · " + name})
 			}
 		})
+	})
+}
+
+func (a *app) clearFinished() {
+	a.pollEdits(a.queue.Snapshot())
+	a.queue.Clear()
+	bump(a.fileRev)
+}
+
+func (a *app) openLocalFolder(dest string) {
+	dir := filepath.Dir(dest)
+	if !filepath.IsAbs(dir) || storage.ForeignPath(dir) {
+		a.notice.Set(failure(a.tr("请先指定本机路径", "Choose a local path first")))
+		return
+	}
+	a.jobs.Go(func() {
+		err := checkFileDir(nil, dir)
+		if err == nil {
+			err = mygo.Shell.OpenPath(dir)
+		}
+		if err != nil {
+			a.post(func() { a.notice.Set(failure(fileText(err.Error()))) })
+		}
 	})
 }

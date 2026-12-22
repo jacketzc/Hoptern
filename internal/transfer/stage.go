@@ -8,9 +8,11 @@ import (
 	"path"
 	"time"
 
+	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/pkg/sftp"
 )
 
+var errLinkUnconfirmed = errors.New("另存结果未知，请检查远程文件后取消任务 / Save As result unknown, check remote files and cancel this task")
 var errStage = errors.New("cannot prove ownership of staging file, choose a new name to restart")
 
 func remotePartial(dest, id string) string {
@@ -303,10 +305,27 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record, persist, prog
 		}
 		return err
 	}
-	// SSH_FXP_RENAME requires a missing destination in SFTP v3. Never
-	// substitute posix-rename, which explicitly permits replacement.
-	if err := fs.client.Rename(r.Temp, r.Destination); err != nil {
-		if !networkError(err) && ctx.Err() == nil {
+	// An editor snapshot must only create a new name. Prefer an
+	// exclusive link even on servers whose ordinary rename can race.
+	publish := fs.client.Rename
+	if r.ExpectedDigest != "" && r.RenameStage && remote.SupportsHardlink(fs.client) {
+		r.LinkCommit = true
+		if err := persist(); err != nil {
+			r.LinkCommit = false // no request was sent
+			return err
+		}
+		if err := fs.checkSealedName(r); err != nil {
+			r.LinkCommit = false
+			return err
+		}
+		publish = fs.client.Link
+	}
+	if err := publish(r.Temp, r.Destination); err != nil {
+		// A malformed or truncated reply can also hide a successful link.
+		var status *sftp.StatusError
+		rejected := errors.As(err, &status) || errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist)
+		if !networkError(err) && ctx.Err() == nil && (!r.LinkCommit || rejected) {
+			r.LinkCommit = false
 			if conflict := fs.conflict(ctx, r); errors.Is(conflict, errConflict) {
 				r.Committing = false
 				return conflict
@@ -360,7 +379,7 @@ func (fs filesystem) cleanStage(ctx context.Context, r *record) (err error) {
 		return err
 	}
 	var names []string
-	if !r.Replace && !r.RenameStage {
+	if !r.Replace && (!r.RenameStage || r.LinkCommit) {
 		names = append(names, r.Temp)
 	}
 	if r.Witness != "" {

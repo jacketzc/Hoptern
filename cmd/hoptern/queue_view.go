@@ -1,15 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net"
-
 	"slices"
 	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
+	native "github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/transfer"
@@ -91,6 +92,16 @@ func (a *app) transferQueue(t *tab, global bool) ui.Element {
 			if !global {
 				a.queueIcon("arrow-right", a.tr("打开全局传输", "Open global transfers"), a.openTransfers)
 			}
+			issues := ui.NewMemoFunc(func() []string { return queueIssues(scoped.Get(), v.host.Get()) }, slices.Equal)
+			ui.Show(func() bool { return len(issues.Get()) > 0 }, func() {
+				ui.Button(func() string { return fmt.Sprintf(a.tr("需要处理 · %d", "Review · %d"), len(issues.Get())) }).PopoverMenuButton(func(m *ui.Menu) {
+					for _, task := range scoped.Peek() {
+						if needsReview(task, v.host.Peek()) {
+							m.Item(a.queueStatus(task) + " · " + fileText(task.Destination)).OnClick(func() { a.queueDetails(task.ID) })
+						}
+					}
+				}, a.menuOptions())
+			})
 			a.queueToolbar(v, scoped.Peek, scope)
 		})
 		ui.Show(func() bool { return global || !v.collapsed.Get() }, func() {
@@ -263,7 +274,14 @@ func (a *app) queueList(v *queueView, tasks func() []transfer.Task, size ui.Read
 		}
 	})
 	rowTask := func(id string) transfer.Task { return byID.Get()[id] }
-	open := func(r queueRow) { a.queueDetails(r.id) }
+	open := func(r queueRow) {
+		task := rowTask(r.id)
+		if task.State == transfer.Completed && !task.Upload {
+			a.revealLocal(task.Destination)
+			return
+		}
+		a.queueDetails(r.id)
+	}
 	ui.List(rows, func(r queueRow) string { return r.id }, func(r queueRow, row ui.ListRow) {
 		task := ui.NewMemo(func() transfer.Task { return rowTask(r.id) })
 		a.queueRow(v, r, task.Get, size, global)
@@ -274,6 +292,32 @@ func (a *app) queueList(v *queueView, tasks func() []transfer.Task, size ui.Read
 	ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
 		ui.Text(a.tr("暂无传输任务", "No transfers")).Style(s.Padding(8), s.TextColor(muted), s.NoShrink(true))
 	})
+}
+
+func downloadDragData(task transfer.Task) (native.Data, bool) {
+	name, ok := task.DragDownload()
+	if !ok {
+		return native.Data{}, false
+	}
+	data, err := native.FileData(name)
+	if err != nil {
+		return native.Data{}, false
+	}
+	paths, err := data.Files()
+	if err != nil || len(paths) != 1 || paths[0] != name {
+		return native.Data{}, false
+	}
+	// Native consumers may request the path well after
+	// drag start. Recheck before releasing either format.
+	offer := func(format native.Format) native.Representation {
+		return native.Lazy(format, func() ([]byte, error) {
+			if _, valid := task.DragDownload(); !valid {
+				return nil, errors.New("下载文件已变化 / Download changed during drag")
+			}
+			return data.Read(format)
+		})
+	}
+	return native.New(native.NewItem(offer(native.FileList), offer(native.URIList))), true
 }
 
 func queueName(task transfer.Task) string { return fileText(filePaths(!task.Upload).Base(task.Source)) }
@@ -293,6 +337,21 @@ func (a *app) queueRow(v *queueView, row queueRow, live func() transfer.Task, si
 			glyph, direction = "upload", a.tr("上传", "Upload")
 		}
 		icon(glyph, 14).Label(direction).Tooltip(direction)
+		ui.Show(func() bool { return live().CanDragDownload() }, func() {
+			ui.Text(a.tr("拖出", "Drag out")).Style(s.TextColor(accent), s.SingleLine(true), s.NoShrink(true)).
+				Tooltip(a.tr("拖动已下载的本地文件到其他应用", "Drag the downloaded file to another application")).
+				DragDataFrom(func() native.Data {
+					data, ok := downloadDragData(live())
+					if !ok {
+						a.notice.Set(failure(a.tr("下载文件已变化或无法访问，请重新下载", "Download changed or unavailable. Download again.")))
+					}
+					return data
+				}, native.DragOptions{Operations: native.Copy, Done: func(result native.Result) {
+					if result.Err != nil {
+						a.notice.Set(failure(fileText(result.Err.Error())))
+					}
+				}})
+		})
 		ui.Text(queueName(live())).TooltipTruncated().Style(s.Width(0), s.MinWidth(0), s.Grow(1), s.SingleLine(true))
 		if global {
 			ui.Show(func() bool { return size.Get().Width >= 645 }, func() {
@@ -330,4 +389,24 @@ func queueProgress(task transfer.Task) float64 {
 		return 0
 	}
 	return float64(max(0, min(task.Offset, task.Size))) / float64(task.Size)
+}
+
+// Include collapsed descendants, preferring the actionable failure over a
+// parent that merely reports that one of its children failed.
+func queueIssues(tasks []transfer.Task, host string) []string {
+	var ids []string
+	for _, task := range tasks {
+		if needsReview(task, host) {
+			ids = append(ids, task.ID)
+		}
+	}
+	return ids
+}
+
+func needsReview(task transfer.Task, host string) bool {
+	if host != "" && task.Target.ID != host {
+		return false
+	}
+	return task.State == transfer.Conflict || task.State == transfer.Failed && task.Reason != transfer.ChildFailed ||
+		task.State == transfer.Paused && task.Reason == transfer.MissingLocal
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -43,9 +44,42 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 			a.transferEntries(t, p, entries)
 		}
 	})
+	if one && p.remote && entries[0].Mode().IsRegular() {
+		e := entries[0]
+		m.Item(a.tr("下载到…", "Download to…")).Disabled(!p.ready()).OnClick(func() {
+			if active() {
+				a.downloadTo(t, e)
+			}
+		})
+		for _, otherApp := range []bool{false, true} {
+			label := a.tr("编辑", "Edit")
+			if otherApp {
+				label = a.tr("使用其他程序编辑…", "Edit with…")
+			}
+			m.Item(label).Disabled(!p.ready()).OnClick(func() {
+				if active() {
+					a.startEdit(t, e, otherApp)
+				}
+			})
+		}
+	}
+	if one && !p.remote {
+		m.Item(a.tr("在文件管理器中定位", "Show in file manager")).OnClick(func() {
+			if active() {
+				a.revealLocal(entries[0].path)
+			}
+		})
+	}
+	if p.remote && one && entries[0].IsDir() {
+		m.Item(a.tr("打开新终端（登录目录）", "Open new terminal (login folder)")).OnClick(func() {
+			if active() {
+				a.fileTerminal(t, entries[0].path)
+			}
+		})
+	}
 	m.Separator()
 	item(a.tr("新建文件", "New file"), "touch", false)
-	item(a.tr("新建文件夹", "New folder")+"    F7", "mkdir", false)
+	item(a.tr("新建文件夹", "New folder")+"    Ctrl+Shift+N", "mkdir", false)
 	item(a.tr("重命名", "Rename")+"    F2", "rename", !one)
 	item(a.tr("移动到…", "Move to…")+"    F6", "move", none)
 	if p.remote {
@@ -341,4 +375,36 @@ func copyRemoteFiles(ctx context.Context, l transfer.Lease, dir, dest string, en
 		}
 	}
 	return nil
+}
+
+// Keep the native save dialog separate from the transfer's own conflict
+// decision. Selecting an existing path grants no overwrite permission.
+func (a *app) downloadTo(t *tab, e fileEntry) {
+	f, p := t.files, t.files.remote
+	ctx, rev := f.ctx, p.rev
+	name := e.Name()
+	if !filePaths(false).ValidName(name) {
+		name = ""
+	}
+	opts := mygo.SaveDialogOptions{Parent: a.w, Title: a.tr("下载到", "Download to"), DefaultPath: filepath.Join(f.local.dir, name)}
+	a.jobs.Go(func() {
+		dest, err := mygo.Dialog.Save(opts)
+		a.post(func() {
+			if ctx.Err() != nil || a.current.Peek() != t || !a.currentRoute(t.actual) || !f.online {
+				return
+			}
+			if err != nil {
+				a.notice.Set(failure(fileText(err.Error())))
+				return
+			}
+			if dest == "" {
+				return
+			}
+			if p.rev != rev || !p.ready() {
+				a.notice.Set(failure(a.tr("请重新选择源文件", "Select the source file again")))
+				return
+			}
+			a.enqueueBatch(t, []transfer.Request{{Target: t.actual, Source: e.path, Destination: dest, HostKey: f.lease.HostKey, JumpKey: f.lease.JumpKey}})
+		})
+	})
 }

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	native "github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/sftptest"
@@ -105,6 +107,9 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 									r.Reply(false, nil)
 									return
 								}
+								if meter := p.meter.Load(); meter != nil {
+									ch = &meterChannel{Channel: ch, meter: meter}
+								}
 								if p.openSSH.Load() {
 									cmd := exec.CommandContext(t.Context(), "/usr/lib/openssh/sftp-server")
 									cmd.Dir = p.root
@@ -112,9 +117,6 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 									r.Reply(true, nil)
 									cmd.Run()
 									return
-								}
-								if meter := p.meter.Load(); meter != nil {
-									ch = &meterChannel{Channel: ch, meter: meter}
 								}
 								srv, err := sftptest.New(ch, p.root)
 								if err != nil {
@@ -183,7 +185,21 @@ func TestFileTabLifetime(t *testing.T) {
 	a.open(peer.Profile, nil)
 	term := a.current.Peek()
 	wait(func() bool { return term.term != nil })
-	a.openFiles(term.p)
+	child := path.Join(peer.root, "child")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	term.term.Feed([]byte("\x1b]7;file://localhost" + child + "\x07"))
+	a.filesFromTerminal(term)
+	wait(func() bool { return page.files.remote.ready() && page.files.remote.dir == child })
+	term.term.Feed([]byte("\x1b]7;file://localhost" + child + "/missing\x07"))
+	a.filesFromTerminal(term)
+	wait(func() bool {
+		return page.files.remote.ready() && page.files.remote.dir == child && page.files.remote.status.Peek() != ""
+	})
+	term.term.Feed([]byte("\x1b]7;file://localhost" + peer.root + "\x07"))
+	a.filesFromTerminal(term)
+	wait(func() bool { return page.files.remote.ready() && page.files.remote.dir == peer.root })
 	w.Frame()
 	if a.current.Peek() != page || len(a.tabs) != 2 {
 		t.Fatal("did not reuse matching file tab")
@@ -221,10 +237,36 @@ func TestFileTabLifetime(t *testing.T) {
 		tasks := a.queue.Snapshot()
 		return len(tasks) == 2 && tasks[1].State == transfer.Completed
 	})
+	tasks := a.queue.Snapshot()
+	if _, ok := downloadDragData(tasks[0]); ok {
+		t.Fatal("exported upload")
+	}
+	a.openTransfers()
+	wait(func() bool { return w.HasText("Drag out") })
+	box, ok := w.Find("Drag out")
+	if !ok {
+		t.Fatal("missing drag handle")
+	}
+	w.Drag(ui.Point{X: box.X + 5, Y: box.Y + 5}, ui.Point{X: box.X + 85, Y: box.Y + 5})
+	drag := w.DataDrag()
+	if drag == nil || drag.Options.Operations != native.Copy {
+		t.Fatal("missing copy-only native drag")
+	}
+	names, err := drag.Data.Files()
+	if err != nil || len(names) != 1 || names[0] != filepath.Join(dst, "data") {
+		t.Fatal("invalid native file offer", names, err)
+	}
 	got, err = os.ReadFile(filepath.Join(dst, "data"))
 	if err != nil || sha256.Sum256(got) != sha256.Sum256(payload) {
 		t.Fatal("download digest mismatch")
 	}
+	if err := os.Rename(names[0], names[0]+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := drag.Data.Read(native.URIList); err == nil {
+		t.Fatal("offered missing path mid-drag")
+	}
+	w.FinishDataDrag(native.Result{Canceled: true})
 	a.closeTab(page)
 	w.Frame()
 }

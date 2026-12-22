@@ -24,6 +24,17 @@ func (a *app) terminalMenu(t *tab) {
 			})
 		}},
 	})
+	if t.local == nil {
+		if _, ok := a.saved(t.p.ID); ok {
+			menu.Append(mygo.Separator(), &mygo.MenuItem{Label: a.tr("打开文件管理", "Open file manager"), Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.post(func() {
+					if a.current.Peek() == t && !a.modal.Peek() {
+						a.filesFromTerminal(t)
+					}
+				})
+			}})
+		}
+	}
 	t.view.ContextMenu(func(*ui.Menu) {
 		a.post(func() {
 			if a.current.Peek() != t || a.modal.Peek() {

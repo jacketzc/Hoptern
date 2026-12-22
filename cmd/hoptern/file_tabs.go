@@ -14,12 +14,16 @@ import (
 )
 
 func (a *app) initFiles() error {
+	if err := a.initEdits(); err != nil {
+		return err
+	}
 	a.filePool = remote.NewFilePool(a.dir)
 	var err error
 	a.queue, err = transfer.New(a.storageDir(), a.acquireFiles)
 	if err == nil {
 		a.fileRoutes = a.savedRoutes()
 		a.queue.RestoreTargets(a.fileRoutes)
+		a.recoverEditTasks(a.queue.Snapshot())
 	}
 	return err
 }
@@ -63,10 +67,17 @@ func (a *app) watchQueue() {
 				return
 			case <-tick.C:
 				next := a.queue.Snapshot()
-				if !slices.Equal(next, last) {
-					last = next
-					a.post(func() { bump(a.fileRev) })
-				}
+				changed := !slices.Equal(next, last)
+				last = next
+				a.post(func() {
+					if changed {
+						bump(a.fileRev)
+					}
+					a.pollEdits(next)
+					if t := a.current.Peek(); t != nil && t.files != nil {
+						a.refreshTaskSnapshot(t, next)
+					}
+				})
 			}
 		}
 	})
@@ -101,7 +112,9 @@ func (a *app) acquireFiles(ctx context.Context, target remote.Target) (transfer.
 	}
 }
 
-func (a *app) openFiles(p profile.Profile) {
+func (a *app) openFiles(p profile.Profile) { a.openFilesAt(p, "") }
+
+func (a *app) openFilesAt(p profile.Profile, dir string) {
 	if a.closing || a.queue == nil {
 		return
 	}
@@ -114,7 +127,14 @@ func (a *app) openFiles(p profile.Profile) {
 		if t.files != nil && t.actual == target {
 			a.current.Set(t)
 			if t.failed.Peek() {
+				t.files.requestedDir = dir
 				a.reconnectFiles(t)
+			} else if dir != "" {
+				if t.files.online && t.files.remote.loaded {
+					a.readPreferredFiles(t, t.files.remote, dir, t.files.remote.dir)
+				} else {
+					t.files.requestedDir = dir
+				}
 			}
 			return
 		}
@@ -125,6 +145,7 @@ func (a *app) openFiles(p profile.Profile) {
 	t.ordinal = 1
 	t.queueView = &queueView{}
 	t.files = a.newFilePage(t)
+	t.files.requestedDir = dir
 	a.reconnectFiles(t)
 }
 
@@ -173,9 +194,14 @@ func (a *app) enqueueTyped(t *tab, upload bool, sources []string, destDir string
 		request.SetDestination(destDir, name)
 		batch = append(batch, request)
 	}
+	a.enqueueBatch(t, batch)
+}
+
+func (a *app) enqueueBatch(t *tab, batch []transfer.Request) {
 	if err := a.queue.Enqueue(batch); err != nil {
 		a.notice.Set(failure(err.Error()))
 	} else {
+		t.files.trackTransfers(a.queue.Snapshot())
 		bump(a.fileRev)
 		a.notice.Set(message{text: fmt.Sprintf(a.tr("已加入队列 · %d", "Queued · %d"), len(batch))})
 	}
@@ -221,6 +247,7 @@ func (a *app) stopFiles(id string) {
 		return
 	}
 	// Revoke dispatch and mark interruptions before a channel can return an I/O error.
+	a.stopEdits(id)
 	a.queue.Disconnect(id)
 	cleanup := a.filePool.Block(id)
 	for _, t := range a.tabs {
@@ -232,6 +259,7 @@ func (a *app) stopFiles(id string) {
 }
 
 func (a *app) closeFiles() {
+	a.stopEdits("")
 	if a.queue == nil {
 		return
 	}

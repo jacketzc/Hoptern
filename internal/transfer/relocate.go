@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path"
@@ -52,6 +53,9 @@ func (m *Manager) Relocate(id, name string) error {
 		if !child && (j.Parent != "" || terminal(j.State)) || j.cancel != nil || !terminal(j.State) && (j.Committing || j.Published || active(j.State) && !j.Scanned) {
 			return errors.New("pause the tree and finish pending commits first")
 		}
+		if j.ExpectedDigest != "" {
+			return errors.New("cannot relocate an approved editor snapshot")
+		}
 		r := j.record
 		local := name
 		if child {
@@ -73,9 +77,18 @@ func (m *Manager) Relocate(id, name string) error {
 			r.Source = local
 		} else {
 			r.Destination = local
-			// Terminal children are retained to prevent replay. Their old
-			// partials are not checkpoints for the newly selected directory.
-			r.Temp, r.Digest, r.Offset, r.Committing = "", "", 0, false
+			r.download = nil
+			// A finished child proves nothing about the new destination.
+			// Preserve the old digest, never the old staging identity.
+			if r.State != Canceled && r.SourceDir {
+				r.Scanned, r.RescanLocal, r.State = false, true, Paused
+			} else if r.State == Completed || r.Reason == MissingLocal {
+				r.RecheckLocal, r.State = true, Paused
+			}
+			if !r.RecheckLocal {
+				r.Digest = ""
+			}
+			r.Temp, r.Offset, r.Committing = "", 0, false
 			r.Replace, r.Existing, r.Owner = false, nil, objectID{}
 			if !child {
 				r.NameConflict = false
@@ -102,4 +115,47 @@ func (m *Manager) Relocate(id, name string) error {
 	}
 	m.changed()
 	return nil
+}
+
+const MissingLocal = "新目录缺少已完成文件，选择此项继续以重新下载 / Missing in new folder. Resume this item to download again."
+
+var errMissingLocal = errors.New(MissingLocal)
+
+// Run outside the manager lock on explicit resume, after checking the route,
+// host keys, parent directories and case aliases. Older manifests may lack
+// the digest, in which case compare the actual source.
+func checkRelocated(ctx context.Context, r *record, src, dst filesystem) (bool, error) {
+	st, err := dst.stat(r.Destination)
+	if errors.Is(err, os.ErrNotExist) {
+		r.RecheckLocal, r.Digest = false, ""
+		return false, errMissingLocal
+	}
+	if err != nil {
+		return false, err
+	}
+	if st.Mode().IsRegular() && st.Size() == r.Size {
+		want := r.Digest
+		if want == "" {
+			want, err = src.checksum(ctx, r.Source)
+			if err != nil {
+				return false, err
+			}
+		}
+		got, err := dst.checksum(ctx, r.Destination)
+		if err != nil {
+			return false, err
+		}
+		if got == want {
+			r.Offset, r.Digest, r.RecheckLocal = r.Size, want, false
+			return true, nil
+		}
+	}
+	err = dst.conflict(ctx, r)
+	if err == nil {
+		err = errMissingLocal
+	}
+	if errors.Is(err, errConflict) || errors.Is(err, errMissingLocal) {
+		r.RecheckLocal, r.Digest = false, ""
+	}
+	return false, err
 }

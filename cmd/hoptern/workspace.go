@@ -469,13 +469,7 @@ func (a *app) tabMenu(m *ui.Menu, t *tab) {
 	}
 	if t.local == nil {
 		if _, ok := a.saved(t.p.ID); ok {
-			m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() {
-				if !a.currentRoute(t.actual) {
-					a.notice.Set(failure(a.tr("连接设置已变更，请从连接树打开", "Connection settings changed. Open from Connections.")))
-					return
-				}
-				a.openFiles(t.p)
-			})
+			m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() { a.filesFromTerminal(t) })
 		} else if t.temporary {
 			m.Item(a.tr("文件管理 · 请先保存档案", "Files · save profile first")).OnClick(func() { a.saveTemporary(t) })
 		}

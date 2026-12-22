@@ -24,12 +24,15 @@ type Request struct {
 	SourceDir           bool   `json:",omitempty"`
 	Source, Destination string // absolute paths including final name
 	HostKey, JumpKey    string
+	ExpectedDigest      string `json:",omitempty"` // approved editor snapshot
+	EditOriginal        string `json:",omitempty"` // excluded from Save As, including retries
 }
 
 // Phase is transient. A recovered worker always starts fresh verification.
 type Phase string
 
 const (
+	Publish        Phase = "publish"
 	CheckPrefix    Phase = "prefix"
 	CheckSource    Phase = "source"
 	CheckStage     Phase = "staging"
@@ -39,6 +42,7 @@ const (
 )
 
 type Task struct {
+	download          *downloadStamp
 	Phase             Phase `json:"-"`
 	InCommit          bool  `json:"-"`
 	CanClean          bool  `json:"-"`

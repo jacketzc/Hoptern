@@ -13,7 +13,9 @@ import (
 )
 
 type filePage struct {
-	completed     map[string]bool
+	requestedDir  string
+	completed     map[string]string
+	started       map[string]fileViewStamp
 	lease         transfer.Lease
 	online        bool
 	ctx           context.Context
@@ -37,8 +39,13 @@ type filePane struct {
 	rev, viewRev                     int
 	cancel                           context.CancelFunc
 	loading, busy, stale, projecting bool
-	hoverSeq, hoverRev               int
+	hoverSeq, hoverRev, hoverView    int
 	hovering                         bool
+	refreshing                       bool
+	interaction                      int
+	highlights                       *ui.Set[string]
+	endHighlight                     func()
+	list                             *ui.ListElement[fileEntry, string]
 
 	all                          []fileEntry
 	visible                      map[string]fileEntry
@@ -59,18 +66,29 @@ type fileEntry struct {
 func (a *app) newFilePage(t *tab) *filePage {
 	pane := func(remote bool) *filePane {
 		return &filePane{
-			remote:   remote,
-			address:  ui.NewSignal(""),
-			filter:   ui.NewSignal(""),
-			status:   ui.NewSignal(""),
-			sort:     ui.NewSignal(ui.SortOrder{Column: "name"}),
-			columns:  ui.NewSignal(fileColumns{}),
-			rows:     ui.NewSignalFunc[[]fileEntry](nil, nil),
-			selected: ui.NewSet[string](),
+			remote:     remote,
+			address:    ui.NewSignal(""),
+			filter:     ui.NewSignal(""),
+			status:     ui.NewSignal(""),
+			sort:       ui.NewSignal(ui.SortOrder{Column: "name"}),
+			columns:    ui.NewSignal(fileColumns{}),
+			rows:       ui.NewSignalFunc[[]fileEntry](nil, nil),
+			selected:   ui.NewSet[string](),
+			highlights: ui.NewSet[string](),
+		}
+	}
+	// A first listing already includes entries published before the tab opened.
+	completed := make(map[string]string)
+	if a.queue != nil {
+		for _, task := range a.queue.Snapshot() {
+			if task.Target == t.actual && task.State == transfer.Completed {
+				completed[task.ID] = task.Destination
+			}
 		}
 	}
 	return &filePage{
-		completed: make(map[string]bool),
+		completed: completed,
+		started:   make(map[string]fileViewStamp),
 		maximized: ui.NewSignal[*filePane](nil),
 		local:     pane(false), remote: pane(true),
 		split: ui.NewSignal(float32(50)),
@@ -89,6 +107,7 @@ func (a *app) stopBrowser(t *tab) {
 	f.lease = transfer.Lease{}
 	for _, p := range []*filePane{f.local, f.remote} {
 		p.rev++
+		p.refreshing = false
 		p.loading, p.busy, p.stale, p.projecting = false, false, true, false
 		p.selected.Clear()
 		p.status.Set(a.tr("目录已过期", "Stale listing"))
@@ -216,6 +235,11 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 		dir, err = remoteDirectory(ctx, client, dir)
 	} else {
 		dir, err = filepath.EvalSymlinks(dir)
+		// A bare UNC share and the parent of an entry in that share
+		// must use the same root spelling.
+		if err == nil && filepath.Separator == '\\' && dir == filepath.VolumeName(dir) {
+			dir += string(filepath.Separator)
+		}
 	}
 	if err != nil {
 		return "", nil, err
@@ -272,6 +296,20 @@ func (a *app) readFiles(t *tab, p *filePane, dir string) {
 }
 
 func (a *app) navigateFiles(t *tab, p *filePane, dir string, step int) {
+	a.loadDirectory(t, p, dir, step, nil)
+}
+
+// A terminal's last reported directory might have disappeared. Fall back
+// to the browser's last location before trying the server home and root.
+func (a *app) readPreferredFiles(t *tab, p *filePane, requested, previous string) {
+	if requested == "" || requested == previous {
+		a.readFiles(t, p, previous)
+		return
+	}
+	a.loadDirectory(t, p, requested, 0, []string{previous})
+}
+
+func (a *app) loadDirectory(t *tab, p *filePane, dir string, step int, alternatives []string) {
 	f := t.files
 	if p.busy || f.ctx == nil || f.ctx.Err() != nil || p.remote && !f.online {
 		return
@@ -282,6 +320,7 @@ func (a *app) navigateFiles(t *tab, p *filePane, dir string, step int) {
 	ctx, cancel := context.WithCancel(f.ctx)
 	p.cancel = cancel
 	p.rev++
+	p.highlights.Clear()
 	p.loading = true
 	p.status.Set(a.tr("正在读取…", "Loading…"))
 	var client *sftp.Client
@@ -294,7 +333,7 @@ func (a *app) navigateFiles(t *tab, p *filePane, dir string, step int) {
 		sep := paths.Separator()
 		dir = strings.TrimSuffix(p.dir, sep) + sep + dir
 	}
-	fallback := p.dir == "" || dir == p.dir
+	fallback := p.dir == "" || dir == p.dir || len(alternatives) > 0
 	a.jobs.Go(func() {
 		resolved, entries, err := listFiles(ctx, client, dir)
 		var warning string
@@ -304,7 +343,7 @@ func (a *app) navigateFiles(t *tab, p *filePane, dir string, step int) {
 			if !p.remote {
 				root = filepath.VolumeName(dir) + string(os.PathSeparator)
 			}
-			for _, next := range []string{"", root} {
+			for _, next := range append(alternatives, "", root) {
 				if next == dir {
 					continue
 				}
@@ -395,45 +434,4 @@ func (a *app) sendFiles(t *tab, p *filePane, sources []string, dest string) {
 		dirs[source] = e.IsDir()
 	}
 	a.enqueueTyped(t, !p.remote, sources, dest, dirs)
-}
-
-// A completed file may appear while the file tab is hidden. Refresh its
-// directory on the next visible queue tick, coalescing files from one batch.
-// Never interrupt navigation, path editing, a dialog or a native drop.
-func (a *app) refreshCompleted(t *tab) {
-	f := t.files
-	if a.current.Peek() != t || !f.online || a.modal.Peek() || a.openMenus > 0 {
-		return
-	}
-	var local, remote bool
-	for _, task := range a.queue.Snapshot() {
-		if task.State != transfer.Completed || task.Target != t.actual || f.completed[task.ID] {
-			continue
-		}
-		p := f.local
-		if task.Upload {
-			p = f.remote
-		}
-		if p.loading {
-			continue
-		}
-		paths := filePaths(task.Upload)
-		if paths.Key(paths.Dir(task.Destination)) == paths.Key(p.dir) {
-			if !p.ready() || p.hovering || p.addressBox.FocusWithin() || p.address.Peek() != p.dir {
-				continue
-			}
-			if task.Upload {
-				remote = true
-			} else {
-				local = true
-			}
-		}
-		f.completed[task.ID] = true
-	}
-	if local {
-		a.readFiles(t, f.local, f.local.dir)
-	}
-	if remote {
-		a.readFiles(t, f.remote, f.remote.dir)
-	}
 }
