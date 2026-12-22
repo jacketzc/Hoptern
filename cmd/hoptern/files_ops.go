@@ -266,7 +266,7 @@ func moveFile(ctx context.Context, c *sftp.Client, e fileEntry, to string) error
 	}
 	// RENAME alone can clobber a competing destination on a replacing
 	// server. SFTP v3 has no inode comparison or conditional unlink, so
-	// retain both content checks when exclusive linking is available.
+	// retain both identity checks when exclusive linking is available.
 	// Link creates the destination exclusively in a single server operation.
 	if err := c.Link(e.path, to); err != nil {
 		if _, statErr := c.Lstat(to); statErr == nil {
@@ -278,13 +278,25 @@ func moveFile(ctx context.Context, c *sftp.Client, e fileEntry, to string) error
 	// Recheck both names against the selection before unlinking the source.
 	err := checkFileEntry(c, fileEntry{FileInfo: e.FileInfo, path: to})
 	if err == nil {
-		err = verifyMove(ctx, c, e, to)
+		err = checkFileEntry(c, e)
 	}
 	if err == nil {
 		err = ctx.Err()
 	}
 	if err == nil {
-		err = retireMoveSource(ctx, c, e, to)
+		var proof *moveProof
+		proof, err = newMoveProof(c, path.Dir(e.path))
+		if err == nil {
+			if err = proof.verify(ctx, e, to); err == nil {
+				err = proof.retireMoveSource(ctx, e, to)
+			}
+			// Never recurse. A retained claim prevents directory removal.
+			if cleanup := c.RemoveDirectory(proof.dir); cleanup != nil {
+				err = errors.Join(err, fmt.Errorf("inspect %q: %w", proof.dir, cleanup))
+			}
+		} else if stale := verifyMove(ctx, c, e, to); stale != nil {
+			err = errors.Join(err, stale)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("link created at %q, check both names: %w", to, err)
@@ -295,32 +307,26 @@ func moveFile(ctx context.Context, c *sftp.Client, e fileEntry, to string) error
 // Never unlink the public source after a long comparison. Claim the
 // entry in a new private directory, then compare that exact object again.
 // If it changed, restore only via no-replace Link and keep the claim.
-func retireMoveSource(ctx context.Context, c *sftp.Client, e fileEntry, to string) error {
-	dir := path.Join(path.Dir(e.path), ".hoptern-move-"+rand.Text())
-	if err := c.Mkdir(dir); err != nil {
+func (p *moveProof) retireMoveSource(ctx context.Context, e fileEntry, to string) error {
+	c := p.client
+	claimed := path.Join(p.dir, rand.Text())
+	if err := p.checkDir(); err != nil {
 		return err
 	}
-	if err := c.Chmod(dir, 0700); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	info, err := c.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode().Perm() != 0700 {
-		return errStaleEntry
-	}
-	claimed := path.Join(dir, rand.Text())
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if err = c.Rename(e.path, claimed); err != nil {
+	if err := c.Rename(e.path, claimed); err != nil {
 		return fmt.Errorf("check %q: %w", claimed, err)
 	}
 	previous := e.path
 	e.path = claimed
-	if err = checkFileEntry(c, e); err == nil {
-		err = verifyMove(ctx, c, e, to)
+	err := checkFileEntry(c, e)
+	if err == nil {
+		err = p.verify(ctx, e, to)
+	}
+	if err == nil {
+		err = ctx.Err()
 	}
 	if err != nil {
 		if st, statErr := c.Lstat(claimed); statErr == nil && st.Mode().IsRegular() {
@@ -331,7 +337,7 @@ func retireMoveSource(ctx context.Context, c *sftp.Client, e fileEntry, to strin
 	if err = c.Remove(claimed); err != nil {
 		return fmt.Errorf("check %q: %w", claimed, err)
 	}
-	return c.RemoveDirectory(dir)
+	return nil
 }
 
 func removeSFTPEntry(ctx context.Context, c *sftp.Client, e fileEntry) error {

@@ -105,6 +105,9 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 									r.Reply(false, nil)
 									return
 								}
+								if meter := p.meter.Load(); meter != nil {
+									ch = &meterChannel{Channel: ch, meter: meter}
+								}
 								if p.openSSH.Load() {
 									cmd := exec.CommandContext(t.Context(), "/usr/lib/openssh/sftp-server")
 									cmd.Dir = p.root
@@ -112,9 +115,6 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 									r.Reply(true, nil)
 									cmd.Run()
 									return
-								}
-								if meter := p.meter.Load(); meter != nil {
-									ch = &meterChannel{Channel: ch, meter: meter}
 								}
 								srv, err := sftptest.New(ch, p.root)
 								if err != nil {
