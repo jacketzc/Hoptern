@@ -86,7 +86,8 @@ func TestImportWindowsVaultLoopback(t *testing.T) {
 	for _, method := range []string{"password", "key"} {
 		p := profile.Profile{ID: method, Name: method, Auth: method, User: method, Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port}
 		if method == "key" {
-			p.KeyPath = filepath.Join(dir, "absent")
+			// The archive contains the key. Its old path is not absolute on Windows.
+			p.KeyPath = "/keys/absent"
 		}
 		data = data.With(p, false)
 	}
@@ -129,6 +130,9 @@ func TestImportWindowsVaultLoopback(t *testing.T) {
 			t.Fatal("missing new binding")
 		}
 		if p.Method() == "key" {
+			if filepath.Dir(p.KeyPath) != filepath.Join(root, "keys") {
+				t.Fatal("expected a managed Windows key path")
+			}
 			restored, err := os.ReadFile(p.KeyPath)
 			check(err)
 			if !bytes.Equal(raw, restored) {

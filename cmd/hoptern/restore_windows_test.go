@@ -9,6 +9,26 @@ import (
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
 
+func TestRestoreWindowsEmbeddedPath(t *testing.T) {
+	dir, root := t.TempDir(), t.TempDir()
+	req := restoreRequest(t, dir)
+	req.data.Profiles[1].KeyPath = "/keys/absent"
+	external := req
+	external.keys = nil
+	if !errors.Is(external.validate(), profile.Invalid) {
+		t.Fatal("accepted a passphrase for an unresolved external path")
+	}
+	var j restoreJournal
+	d, err := j.commit(req, dir, root, &restoreVault{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(d.Profiles[1].KeyPath) != filepath.Join(root, "keys") ||
+		d.Binding(d.Profiles[0]) != d.Profiles[0].Binding || req.data.Profiles[1].KeyPath != "/keys/absent" {
+		t.Fatal("expected local key and final jump binding without changing the import plan")
+	}
+}
+
 func TestRestoreWin32IntermediateDot(t *testing.T) {
 	dir, root := t.TempDir(), t.TempDir()
 	var j restoreJournal

@@ -267,6 +267,11 @@ func (req writeRequest) validate() error {
 		if !key && !secret {
 			continue
 		}
+		if key {
+			// Stage replaces the source path before binding or publication.
+			// Preserve the inferred method while validating this local copy.
+			p.Auth, p.KeyPath = p.Method(), ""
+		}
 		if p.Prepare() != nil || !req.data.ValidJump(p) {
 			return profile.Invalid
 		}
