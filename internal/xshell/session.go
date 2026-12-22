@@ -101,8 +101,8 @@ func routeSetting(key, value string) bool {
 	if value == "" {
 		return false
 	}
-	if strings.HasPrefix(key, "use") || strings.HasPrefix(key, "enable") || strings.HasSuffix(key, "enabled") ||
-		strings.HasSuffix(key, "type") || key == "proxy" || key == "startup" {
+	switch key {
+	case "useproxy", "enableproxy", "proxyenabled", "useproxyjump", "usejumphost", "enabled":
 		switch strings.ToLower(value) {
 		case "0", "false", "off", "none", "no":
 			return false

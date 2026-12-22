@@ -3,6 +3,7 @@ package xshell
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,6 +105,70 @@ func TestUnsafeArchive(t *testing.T) {
 		reject(t, first, fixture(t, root, "corrupt.xts", raw))
 	}
 	reject(t, first, fixture(t, root, "archive.xsh", zipData))
+}
+
+func TestZIPConflictingNames(t *testing.T) {
+	root := t.TempDir()
+	first := fixture(t, root, "first.xsh", []byte(session7))
+	for _, tc := range []struct{ central, local string }{
+		{"ok/a.xsh", "../a.xsh"},
+		{"ok/a.xsh", "ok/b.xsh"},
+		{"ok/a.txt", "../a.txt"},
+	} {
+		t.Run(tc.local, func(t *testing.T) {
+			raw := container(t, member{tc.central, session8, 0}, member{"valid.xsh", session7, 0})
+			// Only the local header changes. The central name, sizes and CRC stay valid.
+			copy(raw[30:], tc.local)
+			reject(t, first, fixture(t, root, "mismatch.xts", raw))
+		})
+	}
+}
+
+func TestZIPReparsePoint(t *testing.T) {
+	root := t.TempDir()
+	for _, creator := range []byte{11, 10, 0, 14} {
+		for _, item := range []member{{"link.xsh", session7, 0}, {"link/", "", os.ModeDir}} {
+			raw := container(t, item, member{"valid.xsh", session8, 0})
+			central := bytes.Index(raw, []byte("PK\x01\x02"))
+			raw[central+5] = creator
+			attrs := raw[central+38:]
+			binary.LittleEndian.PutUint32(attrs, 0x400|uint32(attrs[0]))
+			reject(t, fixture(t, root, "reparse.xts", raw))
+		}
+	}
+}
+
+func TestZIPDirectoryBudget(t *testing.T) {
+	raw := container(t, member{"a.xsh", session7, 0}, member{"b.xsh", session8, 0})
+	le := binary.LittleEndian
+	end := len(raw) - 22
+	// A normal ZIP comment is outside the directory.
+	le.PutUint16(raw[end+20:], 4)
+	raw = append(raw, "note"...)
+	if !validZIPDirectory(raw, 2) || validZIPDirectory(raw, 1) {
+		t.Fatal("directory preflight ignored the remaining selection budget")
+	}
+	start := int(le.Uint32(raw[end+16:]))
+	for name, modify := range map[string]func([]byte){
+		"underreported count": func(b []byte) {
+			le.PutUint16(b[end+8:], 1)
+			le.PutUint16(b[end+10:], 1)
+		},
+		"truncated header": func(b []byte) { le.PutUint16(b[start+32:], 0xffff) },
+		"local offset":     func(b []byte) { le.PutUint32(b[start+42:], uint32(start-1)) },
+		"local length":     func(b []byte) { le.PutUint16(b[26:], 0xffff) },
+		"local encryption": func(b []byte) { b[6] |= 1 },
+		"local method":     func(b []byte) { b[8] ^= 1 },
+		"directory size":   func(b []byte) { le.PutUint32(b[end+12:], 0xffffffff) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := bytes.Clone(raw)
+			modify(bad)
+			if validZIPDirectory(bad, maxEntries) {
+				t.Fatal("invalid metadata passed preflight")
+			}
+		})
+	}
 }
 
 func TestBatchLimits(t *testing.T) {

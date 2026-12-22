@@ -117,6 +117,26 @@ func TestIndependentRemediation(t *testing.T) {
 	}
 }
 
+func TestAmbiguousProxyReferences(t *testing.T) {
+	root := t.TempDir()
+	for _, value := range []string{"0", "off", "FALSE", "none", "no"} {
+		for _, prefix := range []string{session7, session8} {
+			for _, section := range []string{"", "[CONNECTION:PROXY]\n"} {
+				data := prefix + "User=test\nMethod=Agent\nUseProxy=0\n" + section + "Proxy=" + value
+				f := fixture(t, root, "proxy.xsh", []byte(data))
+				rows, err := Read([]string{f})
+				if err != nil || len(rows) != 1 {
+					t.Fatal("expected one remediable record")
+				}
+				r := rows[0]
+				if r.Problem != "" || !r.NeedsJump || r.Profile.JumpID != "" || r.NeedsAuth || r.Profile.Auth != "agent" {
+					t.Fatalf("Proxy=%s must require an explicit route and preserve agent auth", value)
+				}
+			}
+		}
+	}
+}
+
 func TestBrokenRecordsAreLocal(t *testing.T) {
 	for _, tc := range []struct{ text, code string }{
 		{"\xff", "encoding"},

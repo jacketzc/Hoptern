@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"hash/crc32"
 	"io"
@@ -137,11 +138,13 @@ func validName(name string) bool {
 }
 
 func (b *batch) archive(f *os.File, size int64) bool {
-	var magic [4]byte
-	if _, err := f.ReadAt(magic[:], 0); err != nil || string(magic[:]) != "PK\x03\x04" {
+	// The input size was checked in visit. Validate and decode the same
+	// snapshot so a file change cannot invalidate the directory checks.
+	raw := make([]byte, size)
+	if _, err := io.ReadFull(f, raw); err != nil || !validZIPDirectory(raw, maxEntries-b.entries) {
 		return false
 	}
-	z, err := zip.NewReader(io.NewSectionReader(f, 0, size), size)
+	z, err := zip.NewReader(bytes.NewReader(raw), size)
 	if err != nil || len(z.File) > maxEntries-b.entries {
 		return false
 	}
@@ -193,6 +196,62 @@ func (b *batch) archive(f *os.File, size int64) bool {
 		}
 	}
 	return len(b.records) > start
+}
+
+// archive/zip allocates records until it encounters a non-directory header,
+// even when the declared count is small. Walk the exact directory first,
+// accepting only single-disk, classic ZIP within the selection budget.
+func validZIPDirectory(raw []byte, budget int) bool {
+	const endLen, centralLen, localLen = 22, 46, 30
+	if len(raw) < endLen || !bytes.HasPrefix(raw, []byte("PK\x03\x04")) {
+		return false
+	}
+	end := bytes.LastIndex(raw[:len(raw)-endLen+4], []byte("PK\x05\x06"))
+	if end < 0 {
+		return false
+	}
+	footer := raw[end:]
+	le := binary.LittleEndian
+	count := int(le.Uint16(footer[10:]))
+	start := int(le.Uint32(footer[16:]))
+	if le.Uint32(footer[4:]) != 0 || int(le.Uint16(footer[8:])) != count || count == 0 || count > budget ||
+		start < 0 || start > end || uint32(end-start) != le.Uint32(footer[12:]) ||
+		endLen+int(le.Uint16(footer[20:])) != len(footer) {
+		return false
+	}
+	dir := raw[start:end]
+	for range count {
+		if len(dir) < centralLen || string(dir[:4]) != "PK\x01\x02" || le.Uint16(dir[34:]) != 0 {
+			return false
+		}
+		nameLen := int(le.Uint16(dir[28:]))
+		length := centralLen + nameLen + int(le.Uint16(dir[30:])) + int(le.Uint16(dir[32:]))
+		if nameLen == 0 || nameLen > 4096 || length > len(dir) {
+			return false
+		}
+		// FileHeader.Mode omits the Windows FILE_ATTRIBUTE_REPARSE_POINT
+		// bit, including for directory entries.
+		if le.Uint32(dir[38:])&0x400 != 0 {
+			return false
+		}
+		// archive/zip uses the local name's length but trusts the central
+		// name. Require matching flags, compression method and raw filename
+		// even for ignored entries.
+		offset := int(le.Uint32(dir[42:]))
+		if offset < 0 || offset > start-localLen {
+			return false
+		}
+		local := raw[offset:start]
+		body := localLen + nameLen + int(le.Uint16(local[28:]))
+		if string(local[:4]) != "PK\x03\x04" || !bytes.Equal(local[6:10], dir[8:12]) ||
+			int(le.Uint16(local[26:])) != nameLen || body > len(local) ||
+			le.Uint32(dir[20:]) > uint32(len(local)-body) ||
+			!bytes.Equal(local[localLen:localLen+nameLen], dir[centralLen:centralLen+nameLen]) {
+			return false
+		}
+		dir = dir[length:]
+	}
+	return len(dir) == 0
 }
 
 func (b *batch) session(r io.Reader, group, base string, entry *zip.File) bool {

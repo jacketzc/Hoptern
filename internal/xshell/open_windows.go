@@ -18,11 +18,14 @@ func openSource(name string) (*os.File, error) {
 		return nil, err
 	}
 	var info windows.ByHandleFileInformation
-	if windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info) != nil ||
-		info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
-		info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 && info.NumberOfLinks != 1 {
+	if windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info) != nil || !validSourceInfo(info) {
 		f.Close()
 		return nil, os.ErrInvalid
 	}
 	return f, nil
+}
+
+func validSourceInfo(info windows.ByHandleFileInformation) bool {
+	return info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 &&
+		(info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 || info.NumberOfLinks == 1)
 }
