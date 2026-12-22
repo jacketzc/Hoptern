@@ -3,6 +3,7 @@ package transfer
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -18,7 +19,7 @@ func TestWindowsPaths(t *testing.T) {
 			t.Fatal(name)
 		}
 	}
-	for _, name := range []string{"CON", "aux.txt", "LPT1", "a:stream", "a?b", "a.", "a ", `a\b`, "a\n"} {
+	for _, name := range []string{"CON", strings.Repeat("📁", 128), "aux.txt", "LPT1", "a:stream", "a?b", "a.", "a ", `a\b`, "a\n"} {
 		if local.ValidName(name) || !remote.ValidName(name) {
 			t.Fatal(name)
 		}

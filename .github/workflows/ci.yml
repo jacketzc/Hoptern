@@ -12,8 +12,10 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - run: bash scripts/build-linux.sh
@@ -22,7 +24,7 @@ jobs:
       - run: go test -race -count=1 -tags mygo_noinspector ./...
         env:
           MYGO_GHOSTTY_VT: ${{ github.workspace }}/dist/libghostty-vt.so
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Hoptern-linux-amd64
           path: dist/
@@ -30,8 +32,10 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - run: ./scripts/build-windows.ps1
@@ -52,7 +56,7 @@ jobs:
         env:
           MYGO_GHOSTTY_VT: ${{ github.workspace }}/dist/ghostty-vt.dll
           HOPTERN_TEST_KEYRING: "1"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Hoptern-windows-amd64
           path: dist/

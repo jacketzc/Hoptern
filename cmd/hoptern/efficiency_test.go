@@ -48,10 +48,14 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	a, w := fixtureWindow(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("PROMPT", "$G")
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("ENV", "")
 	t.Setenv("HISTFILE", os.DevNull)
 	a.data.Settings.LocalShell = testShell()
+	if os.PathSeparator == '\\' {
+		a.data.Settings.LocalArgs = []string{"/D"}
+	}
 	a.localTerminal()
 	wait := func(ok func() bool) {
 		t.Helper()
@@ -83,9 +87,10 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	w.Frame()
 	a.current.Set(tab)
 	w.Frame()
-	term.Feed([]byte("ALPHA\r\n" + strings.Repeat("padding\r\n", 90) + "alpha\r\n"))
-	if len(exactRows(term, "ALPHA")) != 1 {
-		t.Fatal("exact case history")
+	// Start in column one regardless of the prompt and test directory length.
+	term.Feed([]byte("\r\nALPHA\r\n" + strings.Repeat("padding\r\n", 90) + "alpha\r\n"))
+	if rows := exactRows(term, "ALPHA"); len(rows) != 1 {
+		t.Fatalf("exact case history: %v, viewport %+v", rows, term.Viewport())
 	}
 	w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
 	wait(func() bool { return tab.find.Peek() })

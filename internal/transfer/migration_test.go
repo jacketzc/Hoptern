@@ -82,3 +82,35 @@ func TestMigrationFailure(t *testing.T) {
 		t.Fatal("incomplete migration published")
 	}
 }
+
+func TestRelocatePartiallyCompletedTree(t *testing.T) {
+	req := request(t, false, []byte("fixture"))
+	req.SourceDir = true
+	root := newJob(req, newID(), "", fingerprint(req.Target))
+	root.Directory, root.Scanned, root.State = true, true, Paused
+	child := func(name string) *job {
+		r := req
+		r.SourceDir = false
+		r.Source = Paths(true).Join(req.Source, name)
+		r.Destination = filepath.Join(req.Destination, name)
+		return newJob(r, root.Batch, root.ID, root.Route)
+	}
+	done, pending := child("one"), child("two")
+	done.Destination = filepath.Join(req.Destination, "已改名")
+	done.Temp = Paths(false).partial(done.Destination, newID())
+	done.Size, done.Offset, done.State = 10, 10, Completed
+	done.Committing, done.Digest = true, fingerprint("fixture")
+	pending.State, pending.NameConflict = Paused, true
+	m := Manager{jobs: []*job{root, done, pending}}
+	dir := t.TempDir()
+	pending.Committing = true
+	if m.Relocate(root.ID, dir) == nil || root.Destination != req.Destination {
+		t.Fatal("partially relocated during commit")
+	}
+	pending.Committing = false
+	must(t, m.Relocate(root.ID, dir))
+	if done.State != Completed || done.Destination != filepath.Join(dir, "已改名") || done.Temp != "" ||
+		pending.State != Paused || !pending.NameConflict || !m.snapshotForDisk().validRecords() {
+		t.Fatal("relocation lost completed name, conflict or checkpoint consistency")
+	}
+}

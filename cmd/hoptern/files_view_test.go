@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path"
 	"path/filepath"
@@ -178,6 +179,11 @@ func TestFilesPlaces(t *testing.T) {
 		t.Fatal("home fallback")
 	}
 	bookmark := t.TempDir()
+	foreign := `D:\旧位置`
+	if os.PathSeparator == '\\' {
+		foreign = "/old/位置"
+	}
+	p.foreignFavorites = []string{foreign}
 	p.favorites = []string{bookmark}
 	a.readFiles(v, p, bookmark)
 	awaitFiles(t, w, p)
@@ -193,6 +199,12 @@ func TestFilesPlaces(t *testing.T) {
 	}
 	got.dir = filepath.Join(home, "missing")
 	a.savePlaces(got)
+	a.jobs.Wait()
+	var saved filePlaces
+	b, err := os.ReadFile(got.storage)
+	if err != nil || json.Unmarshal(b, &saved) != nil || len(saved.Favorites) != 2 || saved.Favorites[1] != foreign {
+		t.Fatal("foreign bookmark lost on save")
+	}
 	fallback := a.newFilePage(v).local
 	a.loadPlaces(v, fallback)
 	awaitFiles(t, w, fallback)

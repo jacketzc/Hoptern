@@ -122,6 +122,10 @@ func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 		if !p.ready() || p.rev != rev || ctx.Err() != nil || a.current.Peek() != t {
 			return
 		}
+		if (op == "touch" || op == "mkdir" || op == "rename") && !filePaths(p.remote).ValidName(value) {
+			a.notice.Set(failure(a.tr("名称无效，请改名或跳过", "Invalid name. Rename or skip this item.")))
+			return
+		}
 		p.busy = true
 		p.status.Set(a.tr("正在处理…", "Working…"))
 		a.jobs.Go(func() {
@@ -137,7 +141,11 @@ func (a *app) actOnFiles(t *tab, p *filePane, entries []fileEntry, op string) {
 				}
 				p.busy = false
 				if err != nil && a.current.Peek() == t {
-					a.notice.Set(failure(fileText(err.Error())))
+					message := fileText(err.Error())
+					if errors.Is(err, os.ErrExist) {
+						message = a.tr("目标重名，请改名或跳过", "Destination exists. Rename or skip this item.") + " · " + message
+					}
+					a.notice.Set(failure(message))
 				}
 				a.readFiles(t, p, dir)
 			})

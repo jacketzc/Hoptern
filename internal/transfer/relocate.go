@@ -55,12 +55,14 @@ func (m *Manager) Relocate(id, name string) error {
 		r := j.record
 		local := name
 		if child {
-			component := path.Base(r.Source)
-			if r.Upload {
-				component = path.Base(r.Destination)
-			}
-			if !storage.ForeignPath(r.LocalPath()) {
-				component = filepath.Base(r.LocalPath())
+			component := filepath.Base(r.LocalPath())
+			if storage.ForeignPath(r.LocalPath()) {
+				// A previous conflict may already have been renamed locally.
+				if strings.HasPrefix(r.LocalPath(), "/") {
+					component = path.Base(r.LocalPath())
+				} else {
+					component = r.LocalPath()[strings.LastIndex(r.LocalPath(), `\`)+1:]
+				}
 			}
 			if !Paths(false).ValidName(component) {
 				return errors.New("invalid child name, select the tree again")
@@ -71,10 +73,12 @@ func (m *Manager) Relocate(id, name string) error {
 			r.Source = local
 		} else {
 			r.Destination = local
-			if !terminal(r.State) {
-				r.Temp, r.Digest, r.Offset = "", "", 0
-				r.Replace, r.NameConflict, r.Existing = false, false, nil
-				r.Owner = objectID{}
+			// Terminal children are retained to prevent replay. Their old
+			// partials are not checkpoints for the newly selected directory.
+			r.Temp, r.Digest, r.Offset, r.Committing = "", "", 0, false
+			r.Replace, r.Existing, r.Owner = false, nil, objectID{}
+			if !child {
+				r.NameConflict = false
 			}
 		}
 		if !terminal(r.State) {

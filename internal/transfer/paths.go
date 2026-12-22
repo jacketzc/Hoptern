@@ -5,6 +5,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -61,6 +62,13 @@ func (remote Paths) ValidName(name string) bool {
 		return true
 	}
 	if filepath.Separator == '\\' {
+		units := 0
+		for _, r := range name {
+			units += utf16.RuneLen(r)
+			if units > 255 {
+				return false
+			}
+		}
 		stem, _, _ := strings.Cut(name, ".")
 		stem = strings.TrimRight(stem, " ")
 		if stem != "" && stem != "." && stem != ".." && !filepath.IsLocal(stem) {

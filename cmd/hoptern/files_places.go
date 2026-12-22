@@ -84,6 +84,8 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 				for _, dir := range places.Favorites {
 					if p.validPlace(dir) {
 						p.favorites = append(p.favorites, dir)
+					} else if !p.remote && storage.ForeignPath(dir) {
+						p.foreignFavorites = append(p.foreignFavorites, dir)
 					}
 				}
 				if !p.validPlace(places.Directory) {
@@ -104,7 +106,7 @@ func (a *app) savePlaces(p *filePane) {
 	if name == "" || !p.validPlace(p.dir) {
 		return
 	}
-	snapshot := filePlaces{p.dir, slices.Clone(p.favorites)}
+	snapshot := filePlaces{p.dir, slices.Concat(p.favorites, p.foreignFavorites)}
 	a.placesJob(func() {
 		if err := writePlaces(name, snapshot); err != nil {
 			a.post(func() {

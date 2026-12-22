@@ -27,6 +27,7 @@ type filePane struct {
 	remote             bool
 	dir                string
 	history, favorites []string
+	foreignFavorites   []string
 	index              int
 	storage            string
 	loaded             bool
