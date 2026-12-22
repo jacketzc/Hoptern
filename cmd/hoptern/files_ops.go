@@ -26,7 +26,7 @@ func fileLink(c *sftp.Client, name string) (string, error) {
 
 func fileLstat(c *sftp.Client, name string) (os.FileInfo, error) {
 	if c == nil {
-		return os.Lstat(name)
+		return localEntryInfo(name)
 	}
 	return c.Lstat(name)
 }
@@ -382,7 +382,7 @@ func copyLocalEntry(ctx context.Context, e fileEntry, dest string) error {
 	if err != nil {
 		return err
 	}
-	identity, err := os.Lstat(temp)
+	identity, err := localEntryInfo(temp)
 	if err != nil {
 		return err
 	}
@@ -440,7 +440,7 @@ func (s *copyStage) publish(ctx context.Context, dir *os.File, name, final strin
 }
 
 func (s *copyStage) inPlace() bool {
-	now, err := os.Lstat(s.root.Name())
+	now, err := localEntryInfo(s.root.Name())
 	return err == nil && os.SameFile(s.identity, now)
 }
 

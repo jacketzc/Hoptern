@@ -16,6 +16,25 @@ var (
 	errLink            = errors.New("unsafe link")
 )
 
+// Read metadata and identity from the same handle. os.Lstat may defer
+// opening the name until os.SameFile, when it can refer to a replacement
+// or conflict with a concurrent reader. Inspect the link itself.
+func localEntryInfo(name string) (os.FileInfo, error) {
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	const share = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	const flags = windows.FILE_FLAG_BACKUP_SEMANTICS | windows.FILE_FLAG_OPEN_REPARSE_POINT
+	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, share, nil, windows.OPEN_EXISTING, flags, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "lstat", Path: name, Err: err}
+	}
+	f := os.NewFile(uintptr(h), name)
+	defer f.Close()
+	return f.Stat()
+}
+
 func openLocalEntry(name string, directory bool) (*os.File, error) {
 	options := uint32(windows.FILE_NON_DIRECTORY_FILE)
 	if directory {

@@ -249,10 +249,17 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 		if !paths.ValidName(name) || seen[name] {
 			return "", nil, os.ErrInvalid
 		}
-		// Some Windows volumes resolve os.SameFile lazily. Capture the ID
-		// while listing, before the name could be replaced.
+		// NTFS directory enumeration can cache an earlier write time.
+		// Use the same handle-based snapshot as the later action check.
+		// On volumes with lazy IDs also pin file identity before selection.
 		if client == nil && filepath.Separator == '\\' {
-			os.SameFile(info, info)
+			if info.IsDir() {
+				if current, err := localEntryInfo(paths.Join(dir, name)); err == nil && os.SameFile(info, current) {
+					info = current
+				}
+			} else {
+				os.SameFile(info, info)
+			}
 		}
 		seen[name] = true
 		entries = append(entries, fileEntry{info, paths.Join(dir, name)})

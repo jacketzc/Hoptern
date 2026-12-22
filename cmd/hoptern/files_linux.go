@@ -13,6 +13,10 @@ const (
 	errLink            = unix.ELOOP
 )
 
+func localEntryInfo(name string) (os.FileInfo, error) {
+	return os.Lstat(name)
+}
+
 func openLocalEntry(name string, directory bool) (*os.File, error) {
 	// A substituted FIFO must not block before the caller checks its identity.
 	flags := os.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOFOLLOW
