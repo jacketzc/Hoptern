@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/archive"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
@@ -125,4 +126,77 @@ func TestImportExplicitRoute(t *testing.T) {
 	if err != nil || len(b.Profiles) != 1 || b.Profiles[0].JumpID != "" || v.jump.Peek() != "" {
 		t.Fatal("explicit route was not scoped to this batch", err)
 	}
+}
+
+func TestImportBatchUI(t *testing.T) {
+	a, w := fixtureWindow(t)
+	src := fromXshell([]xshell.Record{{Version: "8", Profile: profile.Profile{ID: "x", Group: "g", Name: "test", Auth: "agent", Host: "example.invalid", Port: 22}}})
+	a.previewImport(src, nil)
+	w.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := w.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+	}
+	click("Import")
+	if a.writing || len(a.data.Profiles) > 0 || !a.modal.Peek() {
+		t.Fatal("accepted missing user")
+	}
+	click("Batch edit")
+	label, ok := w.Find("User")
+	if !ok {
+		t.Fatal("missing user field")
+	}
+	w.ClickAt(ui.Point{X: label.X + label.W + 40, Y: label.Center().Y})
+	w.Type("tester")
+	click("Select all")
+	click("Apply to checked rows below")
+	click("Merge preview")
+	if !w.HasText("tester@example.invalid") {
+		t.Fatal("preview did not show the updated account")
+	}
+	click("Cancel")
+	if a.modal.Peek() || len(a.data.Profiles) > 0 {
+		t.Fatal("cancel published batch edits")
+	}
+}
+
+func TestImportEncryptedPreview(t *testing.T) {
+	a, w := fixtureWindow(t)
+	b := importFixture().Backup(profile.BackupParts{Profiles: true})
+	pass := "test-only-phrase"
+	raw, err := archive.Encode(archive.Payload{Backup: b}, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.unlockBackup(raw)
+	w.Frame()
+	label, ok := w.Find("Password")
+	if !ok {
+		t.Fatal("missing password field")
+	}
+	w.ClickAt(ui.Point{X: label.X + label.W + 40, Y: label.Center().Y})
+	w.Type(pass)
+	if err := w.Click("Unlock"); err != nil {
+		t.Fatal(err)
+	}
+	for until := time.Now().Add(30 * time.Second); time.Now().Before(until); time.Sleep(15 * time.Millisecond) {
+		w.Frame()
+		if w.HasText("Merge preview") {
+			if len(a.data.Profiles) != 0 {
+				t.Fatal("decryption committed without consent")
+			}
+			if err := w.Click("Cancel"); err != nil {
+				t.Fatal(err)
+			}
+			w.Frame()
+			if a.modal.Peek() || len(a.data.Profiles) != 0 {
+				t.Fatal("cancel failed")
+			}
+			return
+		}
+	}
+	t.Fatal("did not reach preview")
 }
