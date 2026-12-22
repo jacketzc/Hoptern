@@ -2,11 +2,13 @@
 
 ## Build
 
-From the repository root on Linux amd64, run `bash scripts/build-linux.sh`. Output goes to `dist/`. Run `./dist/hoptern` with a graphical session. The root VERSION file is embedded for the About dialog and status bar. Keep the version checks in the build script and library loader consistent when changing the terminal dependency. Preserve the icon attribution in `assets/icons/LICENSE`.
+Run `bash scripts/build-linux.sh` on Linux amd64 or `.\scripts\build-windows.ps1` in PowerShell on Windows amd64. Both use Python 3, the root go.mod toolchain and mygo_noinspector. Linux needs GTK 4 at runtime. The Windows GUI executable uses ConPTY on Windows 11. Keep the whole `dist/` directory together. The build checks the plugin source revision, platform filename, URL and SHA-256 against the locked MyGo manifest. Update the runtime checks in `cmd/hoptern/platform_*.go` with the dependency. About and the status bar embed the root VERSION.
+
+The two jobs in [ci.yml](../.github/workflows/ci.yml) build, verify, vet and race-test native candidates for PRs and main. Artifacts include third-party notices from the dependency modules, Go, [Ghostty](../assets/Ghostty-LICENSE) and [Lucide](../assets/icons/LICENSE). GitHub artifact extraction can require `chmod +x hoptern`. Cross-compilation does not validate native execution.
 
 ## Focused checks
 
-For changes to application logic, use the relevant packages. A full check of the current application packages is available with a Go race detector toolchain and C compiler on Linux.
+For changes to application logic, use the relevant packages. A full check of the current application packages is available with a Go race detector toolchain and C compiler on the target OS. The Windows race detector needs a compatible MinGW-w64 C compiler.
 
 ```sh
 go test -race -count=1 -tags mygo_noinspector ./cmd/hoptern ./internal/...
@@ -15,15 +17,21 @@ go vet -tags mygo_noinspector ./cmd/hoptern ./internal/...
 
 Use isolated local fixtures and throwaway identities. For UI changes, inspect the affected interactions in the running application. Avoid image-difference tests for styling. Documentation-only changes need link and diff checks.
 
-For the VT integration cases, build first and set `MYGO_GHOSTTY_VT="$PWD/dist/libghostty-vt.so"` to the verified library. Set `HOPTERN_TEST_KEYRING=1` to include the private D-Bus and GNOME Keyring fixtures. The tests create their own bus, isolated home, temporary Agent and loopback keys. They require dbus-daemon, gnome-keyring-daemon, ssh-agent and ssh-add. Keep any desktop smoke test on a temporary home and configuration.
+For the VT integration cases, build first and set `MYGO_GHOSTTY_VT="$PWD/dist/libghostty-vt.so"` to the verified library. In PowerShell use `$env:MYGO_GHOSTTY_VT = (Resolve-Path dist/ghostty-vt.dll).Path`. Keep TEMP on the checkout drive for the Windows loopback POSIX fixture. Windows tests use a random local Agent pipe and in-memory identities. `HOPTERN_TEST_KEYRING=1` on Windows adds creation, retrieval and deletion of randomly named synthetic credentials. On Linux set `HOPTERN_TEST_KEYRING=1` to include the private D-Bus and GNOME Keyring fixtures. The tests create their own bus, isolated home, temporary Agent and loopback keys. They require dbus-daemon, gnome-keyring-daemon, ssh-agent and ssh-add. Keep any desktop smoke test on a temporary home and configuration.
 
 ## Local data
 
-On Linux the default is `~/.config/hoptern/` or `$XDG_CONFIG_HOME/hoptern/`. The current app stores profile data and preferences in `profiles.json`, host trust in `known_hosts` and uses a configuration lock. Passwords and private-key passphrases default to session input. Explicitly saved credentials use Linux Secret Service via github.com/godbus/dbus/v5 v5.2.2 (BSD-2-Clause). The profile may store a key path. Never include configuration files, terminal output, real hostnames, network addresses or credentials in public examples or screenshots.
+| Purpose | Linux (XDG base with default) | Windows |
+| --- | --- | --- |
+| Profiles, preferences and trust | `$XDG_CONFIG_HOME/hoptern` or `~/.config/hoptern` | `%APPDATA%\Hoptern` |
+| Transfer manifests and places | `$XDG_DATA_HOME/hoptern` or `~/.local/share/hoptern` | `%LOCALAPPDATA%\Hoptern` |
+| Cache | `$XDG_CACHE_HOME/hoptern` or `~/.cache/hoptern` | `%LOCALAPPDATA%\Hoptern\Cache` |
+
+The first launch copies legacy transfers and missing places from the configuration root under exclusive locks. Both original manifests remain there. Once present, the data directory's transfers folder is authoritative. An unreadable store stops startup. Back up both roots together. Re-select unavailable shell, starting directory and key paths before use. Credentials remain in the original OS vault. The profile retains the bound reference, never the secret. Use session input if needed. Linux uses Secret Service via godbus/dbus/v5. Windows uses non-roaming generic credentials in the current user's Credential Manager and the local OpenSSH Agent pipe. Avoid logging profiles, terminal content and credentials.
 
 ## File tests and storage
 
-The profile lock also protects `transfers/tasks.json`, its recovery copy and per-profile `places-*.json` files. These contain private paths and connection metadata. Keep them out of version control and reports. Transfer payloads stay on the source and destination filesystems. The Linux implementation uses openat2 and renameat2. SFTP uses github.com/pkg/sftp v1.13.9 (BSD-2-Clause) and github.com/kr/fs v0.1.0 (BSD-3-Clause). Include their license notices with packaged binaries.
+The data lock protects `transfers/tasks.json`, its recovery copy and per-profile `places-*.json` files. These contain private paths and connection metadata. Keep them out of version control and reports. Transfer payloads stay on the source and destination filesystems. Linux uses openat2 and renameat2. Windows uses native file handles and reparse checks. Windows local permission changes only affect the read-only attribute. SFTP uses github.com/pkg/sftp v1.13.9 (BSD-2-Clause) and github.com/kr/fs v0.1.0 (BSD-3-Clause). Include their license notices with packaged binaries.
 
 Run the loopback interruption and restart checks with the normal build tag. The file tab test needs the verified terminal library. The server-side copy tests use a local OpenSSH sftp-server executable when installed.
 
@@ -32,6 +40,14 @@ MYGO_GHOSTTY_VT="$PWD/dist/libghostty-vt.so" go test -race -count=1 -tags mygo_n
 ```
 
 TestFileTraffic counts SFTP DATA and WRITE bytes separately from the private marker. Its 2 MiB fixture expects one payload pass. The acceptance digest and explicit SHA-256 comparison run outside that interval. TestFileResume checks transport loss, clean shutdown and crash recovery in both directions, including the first resumed write and a single destination publication.
+
+## Windows 11 first launch
+
+1. Use an isolated test account and fresh application directories. Extract the matching x64 artifact, compare `Get-FileHash` results with SHA256SUMS and launch from another working directory. Check the bundled DLL loads and About matches VERSION.
+2. Switch languages and type Chinese text in the editor and a local terminal. Check composition and selection. Open two ConPTY tabs, resize one, start a child process, close that tab and check the other remains usable.
+3. Connect to a disposable loopback SSH/SFTP fixture. Verify the host fingerprint, try session-only input and exercise all three forwarding modes on loopback. Stop them and disconnect.
+4. Browse a drive and a controlled UNC share, transfer Chinese filenames, resolve a case collision and verify a paused transfer survives restart. Verify a second process cannot open the same configuration.
+5. Check 100%, 125% and 150% display scaling, app zoom, theme and keyboard shortcuts while retaining a live tab. Inspect the compact mapping editor manually.
 
 ## Repository hygiene
 
