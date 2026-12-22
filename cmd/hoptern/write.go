@@ -15,7 +15,7 @@ type writeRequest struct {
 	ctx            context.Context
 	secrets        map[string]string
 	keys           map[string][]byte
-	removeKey      string
+	choice         keyDecision
 	complete       func(profile.Data, error)
 }
 
@@ -25,7 +25,7 @@ func (a *app) writer() {
 
 func (a *app) writeLoop(store vault) {
 	if a.startupSnapshot != nil {
-		a.settleKeys(*a.startupSnapshot, "")
+		a.settleKeys(*a.startupSnapshot, keyDecision{})
 		a.startupSnapshot = nil
 	}
 	// A snapshot can be queued while a slow deletion is in flight. A missing
@@ -54,7 +54,7 @@ func (a *app) writeLoop(store vault) {
 		if err != nil {
 			continue
 		}
-		if !a.settleKeys(d, req.removeKey) || len(d.Retired) == 0 {
+		if !a.settleKeys(d, req.choice) || len(d.Retired) == 0 {
 			continue
 		}
 		pending := cleanup(d, store)

@@ -32,18 +32,10 @@ func (r Record) Path(root string) string {
 	return filepath.Join(root, "keys", r.Name)
 }
 
-// Alias checks for an alternate local name before cleanup. Never resolve a
-// foreign or UNC profile path to decide whether to retire a local key.
-func (r Record) Alias(root, path string) bool {
-	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.VolumeName(path), filepath.VolumeName(root)) || strings.HasPrefix(path, `\\`) {
-		return false
-	}
-	a, err := os.Lstat(r.Path(root))
-	if err != nil {
-		return false
-	}
-	b, err := os.Stat(path)
-	return err == nil && os.SameFile(a, b)
+// Matches is safe on the UI thread. The writer also checks file identity
+// before treating a differently spelled path as an unrelated key.
+func (r Record) Matches(root, path string) bool {
+	return strings.EqualFold(r.Path(root), localName(path))
 }
 
 // Create journals ownership of the empty file before writing any private
@@ -82,8 +74,8 @@ func Create(root string, data []byte, journal func(Record) error) (Record, error
 }
 
 // Check the recorded file before reuse, or remove just this object. Only
-// uncommitted creations may have stopped partway through writing the key.
-func (r Record) Check(root string, remove, staged bool) error {
+// interrupted creations may have stopped partway through writing the key.
+func (r Record) Check(root string, remove, partial bool) error {
 	if !r.Valid() || !filepath.IsAbs(root) {
 		return os.ErrInvalid
 	}
@@ -95,6 +87,16 @@ func (r Record) Check(root string, remove, staged bool) error {
 		return err
 	}
 	defer f.Close()
+	if err := r.verify(f, partial && remove); err != nil {
+		return err
+	}
+	if remove {
+		return unlink(f)
+	}
+	return nil
+}
+
+func (r Record) verify(f *os.File, partial bool) error {
 	id, err := identity(f)
 	if err != nil {
 		return err
@@ -107,11 +109,27 @@ func (r Record) Check(root string, remove, staged bool) error {
 	if err != nil {
 		return err
 	}
-	if !(staged && remove && n < r.Size) && (n != r.Size || hex.EncodeToString(h.Sum(nil)) != r.Digest) {
+	if !(partial && n < r.Size) && (n != r.Size || hex.EncodeToString(h.Sum(nil)) != r.Digest) {
 		return os.ErrInvalid
 	}
-	if remove {
-		return unlink(f)
-	}
 	return nil
+}
+
+// Publish verifies every distinct staged or reused object after the vault
+// calls. Release all handles before the caller attempts compensation.
+func Publish(root string, keys []Record, save func() error) error {
+	for _, r := range keys {
+		if !r.Valid() || !filepath.IsAbs(root) {
+			return os.ErrInvalid
+		}
+		f, release, err := pin(r.Path(root))
+		if err != nil {
+			return err
+		}
+		defer release()
+		if err := r.verify(f, false); err != nil {
+			return err
+		}
+	}
+	return save()
 }

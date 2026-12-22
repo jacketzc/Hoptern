@@ -62,7 +62,8 @@ func TestRestoreReusedKeyRollback(t *testing.T) {
 	dir, root := t.TempDir(), t.TempDir()
 	req := restoreRequest(t, dir)
 	var j restoreJournal
-	path, err := j.stage(dir, root, req.keys["local-jump"])
+	key, err := j.stage(dir, root, req.keys["local-jump"])
+	path := key.Path(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,8 @@ func TestRestoreReusedKeyRollback(t *testing.T) {
 	if err = os.WriteFile(path, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = j.settle(dir, root, req.previous, j.Keys[0].Name); err == nil {
+	j.Keys[0].State = promptKey
+	if _, err = j.settle(dir, root, req.previous, keyDecision{name: j.Keys[0].Name, remove: true}); err == nil {
 		t.Fatal("removed changed key")
 	}
 	var restart restoreJournal
@@ -90,7 +92,7 @@ func TestRestoreReusedKeyRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.data.Profiles[1].KeyPath = path
-	if _, err = restart.settle(dir, root, req.data, ""); err != nil || len(restart.Keys) != 1 || restart.Keys[0].State != activeKey {
+	if _, err = restart.settle(dir, root, req.data, keyDecision{}); err != nil || len(restart.Keys) != 1 || restart.Keys[0].State != activeKey {
 		t.Fatal("stale deletion after restart", err)
 	}
 }
@@ -164,7 +166,7 @@ func TestRestoreCommitAndRestart(t *testing.T) {
 	if err = resumed.resume(dir, &loaded); err != nil {
 		t.Fatal(err)
 	}
-	prompts, err := resumed.settle(dir, root, loaded, "")
+	prompts, err := resumed.settle(dir, root, loaded, keyDecision{})
 	if err != nil || len(prompts) != 0 || len(resumed.Keys) != 1 || resumed.Keys[0].State != activeKey || len(loaded.Retired) != 1 {
 		t.Fatal("committed restore lost", err)
 	}
@@ -252,7 +254,8 @@ func TestRestoreInterruptedBeforeCommit(t *testing.T) {
 	dir, root := t.TempDir(), t.TempDir()
 	req := restoreRequest(t, dir)
 	var j restoreJournal
-	path, err := j.stage(dir, root, []byte("synthetic-key"))
+	key, err := j.stage(dir, root, []byte("synthetic-key"))
+	path := key.Path(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +269,7 @@ func TestRestoreInterruptedBeforeCommit(t *testing.T) {
 	if err = restart.resume(dir, &d); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = restart.settle(dir, root, d, ""); err != nil {
+	if _, err = restart.settle(dir, root, d, keyDecision{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -275,6 +278,119 @@ func TestRestoreInterruptedBeforeCommit(t *testing.T) {
 	v := &testVault{}
 	if len(cleanup(d, v)) != 0 || !slices.Equal(v.deleted, []string{"new"}) {
 		t.Fatal("active credential retired")
+	}
+}
+
+func TestRestoreChangedDuringVaultWrite(t *testing.T) {
+	for _, mode := range []string{"missing", "replaced", "modified", "truncated", "reused"} {
+		t.Run(mode, func(t *testing.T) {
+			dir, root := t.TempDir(), t.TempDir()
+			req := restoreRequest(t, dir)
+			var j restoreJournal
+			raw := req.keys["local-jump"]
+			if mode == "reused" {
+				if _, err := j.stage(dir, root, raw); err != nil {
+					t.Fatal(err)
+				}
+				j.Keys[0].State = keptKey
+				j.dirty = true
+			}
+			var path string
+			v := &restoreVault{}
+			v.afterPut = func() {
+				if len(v.put) != 2 {
+					return
+				}
+				if len(j.Keys) != 1 {
+					t.Fatal("expected one managed file")
+				}
+				path = j.Keys[0].Path(root)
+				switch mode {
+				case "missing":
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				case "truncated":
+					if err := os.Truncate(path, 1); err != nil {
+						t.Fatal(err)
+					}
+				case "replaced":
+					if err := os.Rename(path, path+".moved"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, raw, 0600); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					if err := os.WriteFile(path, bytes.Repeat([]byte("x"), len(raw)), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			d, err := j.commit(req, dir, root, v)
+			if path == "" || err == nil || !slices.Equal(d.Profiles, req.previous.Profiles) || len(d.Retired) != 0 {
+				t.Fatal("published with changed key")
+			}
+			if !slices.Equal(v.deleted, []string{v.put[0].Ref, v.put[1].Ref}) {
+				t.Fatal("incorrect compensation")
+			}
+			loaded, f, err := profile.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if !slices.Equal(loaded.Profiles, req.previous.Profiles) {
+				t.Fatal("previous snapshot lost")
+			}
+			if mode != "missing" {
+				if _, err = os.Stat(path); err != nil {
+					t.Fatal("removed changed file", err)
+				}
+			}
+		})
+	}
+}
+
+func TestRestorePromptRestart(t *testing.T) {
+	dir, root := t.TempDir(), t.TempDir()
+	var j restoreJournal
+	key, err := j.stage(dir, root, []byte("synthetic"))
+	path := key.Path(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := profile.Data{Profiles: []profile.Profile{{ID: "one", KeyPath: path}}}
+	if _, err = j.settle(dir, root, d, keyDecision{}); err != nil {
+		t.Fatal(err)
+	}
+	d = d.Drop(d.Profiles[0])
+	// Simulate shutdown after the writer posts the question but before the
+	// UI handles it. Further saves must not queue a duplicate.
+	if prompts, err := j.settle(dir, root, d, keyDecision{}); err != nil || len(prompts) != 1 {
+		t.Fatal("missing prompt", err)
+	}
+	if prompts, err := j.settle(dir, root, d, keyDecision{}); err != nil || len(prompts) != 0 {
+		t.Fatal("duplicate prompt", err)
+	}
+	var restart restoreJournal
+	if err = restart.resume(dir, &d); err != nil {
+		t.Fatal(err)
+	}
+	if prompts, err := restart.settle(dir, root, d, keyDecision{}); err != nil || len(prompts) != 1 {
+		t.Fatal("lost unanswered prompt", err)
+	}
+	if _, err = restart.settle(dir, root, d, keyDecision{name: key.Name}); err != nil {
+		t.Fatal(err)
+	}
+	var kept restoreJournal
+	if err = kept.resume(dir, &d); err != nil {
+		t.Fatal(err)
+	}
+	if prompts, err := kept.settle(dir, root, d, keyDecision{}); err != nil || len(prompts) != 0 || len(kept.Keys) != 1 || kept.Keys[0].State != keptKey {
+		t.Fatal("explicit keep was not preserved", err)
+	}
+	if _, err = os.Stat(path); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -330,7 +446,7 @@ func TestRestoreLastReference(t *testing.T) {
 	if err = w.Click("Keep private key"); err != nil {
 		t.Fatal(err)
 	}
-	w.Frame()
+	wait(func() bool { return !a.writing && !a.modal.Peek() })
 	save(a.data.With(p, false))
 	if _, err = os.Stat(path); err != nil {
 		t.Fatal(err)

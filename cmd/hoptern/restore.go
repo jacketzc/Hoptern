@@ -18,12 +18,15 @@ import (
 // compensation metadata. Never infer ownership by scanning paths or files.
 type managedKey struct {
 	managedkeys.Record
-	State string
+	State   string
+	offered bool // Process-local only. An unanswered question survives restart.
 }
 
 const (
+	writingKey  = "writing"
 	stagedKey   = "staged"
 	activeKey   = "active"
+	promptKey   = "prompt"
 	keptKey     = "kept"
 	deletingKey = "deleting"
 )
@@ -122,7 +125,7 @@ func (j *restoreJournal) resume(dir string, d *profile.Data) error {
 		}
 		seen[key.Name] = true
 		switch key.State {
-		case activeKey, keptKey, stagedKey, deletingKey:
+		case activeKey, promptKey, keptKey, writingKey, stagedKey, deletingKey:
 		default:
 			return profile.Invalid
 		}
@@ -141,37 +144,73 @@ func (j *restoreJournal) resume(dir string, d *profile.Data) error {
 }
 
 func usedKey(root string, r managedkeys.Record, d profile.Data) bool {
-	name := r.Path(root)
 	for _, p := range d.Profiles {
-		if strings.EqualFold(filepath.Clean(p.KeyPath), name) {
+		if r.Matches(root, p.KeyPath) {
 			return true
 		}
 	}
 	return false
 }
 
+type keyDecision struct {
+	name   string
+	remove bool
+}
+
+func referencedKey(root string, r managedkeys.Record, d profile.Data) (bool, error) {
+	if usedKey(root, r, d) {
+		return true, nil
+	}
+	var unresolved error
+	for _, p := range d.Profiles {
+		if p.KeyPath == "" {
+			continue
+		}
+		alias, err := r.Alias(root, p.KeyPath)
+		if err != nil {
+			unresolved = err
+			continue
+		}
+		if alias {
+			return true, nil
+		}
+	}
+	return false, unresolved
+}
+
 // A kept key can be used again. Only a transition away from the last
 // reference offers deletion. Consent is recorded before attempting removal.
-func (j *restoreJournal) settle(dir, root string, d profile.Data, remove string) ([]managedkeys.Record, error) {
+func (j *restoreJournal) settle(dir, root string, d profile.Data, choice keyDecision) ([]managedkeys.Record, error) {
 	var prompts []managedkeys.Record
+	var problem error
+	eligible := make(map[string]bool)
 	for i, k := range j.Keys {
 		state := k.State
-		// Check aliases on the worker only, when a file may lose its
-		// last reference or be removed. Never probe paths in the UI.
-		used := usedKey(root, k.Record, d)
-		if !used && (state != keptKey || k.Name == remove) {
-			used = slices.ContainsFunc(d.Profiles, func(p profile.Profile) bool {
-				return k.Alias(root, p.KeyPath)
-			})
+		used, err := referencedKey(root, k.Record, d)
+		if err != nil {
+			// Even a previously confirmed deletion must wait until every
+			// remaining profile can be ruled out.
+			problem = err
+			continue
 		}
 		switch {
 		case used:
 			state = activeKey
+			j.Keys[i].offered = false
 		case state == activeKey:
+			state = promptKey
+		case state == promptKey && k.Name == choice.name:
 			state = keptKey
+			if choice.remove {
+				state = deletingKey
+			}
+		}
+		if state == promptKey && !k.offered {
+			j.Keys[i].offered = true
 			prompts = append(prompts, k.Record)
-		case state == keptKey && k.Name == remove:
-			state = deletingKey
+		}
+		if state == writingKey || state == stagedKey || state == deletingKey {
+			eligible[k.Name] = true
 		}
 		if state != k.State {
 			j.Keys[i].State = state
@@ -181,12 +220,11 @@ func (j *restoreJournal) settle(dir, root string, d profile.Data, remove string)
 	if err := j.flush(dir); err != nil {
 		return prompts, err
 	}
-	var problem error
 	j.Keys = slices.DeleteFunc(j.Keys, func(k managedKey) bool {
-		if k.State != stagedKey && k.State != deletingKey {
+		if !eligible[k.Name] {
 			return false
 		}
-		if err := k.Check(root, true, k.State == stagedKey); err != nil {
+		if err := k.Check(root, true, k.State == writingKey); err != nil {
 			problem = err
 			return false
 		}
@@ -196,22 +234,25 @@ func (j *restoreJournal) settle(dir, root string, d profile.Data, remove string)
 	return prompts, errors.Join(problem, j.flush(dir))
 }
 
-func (j *restoreJournal) stage(dir, root string, raw []byte) (string, error) {
+func (j *restoreJournal) stage(dir, root string, raw []byte) (managedkeys.Record, error) {
 	digest := managedkeys.Digest(raw)
 	for _, k := range j.Keys {
 		if k.Digest == digest && k.Check(root, false, false) == nil {
-			return k.Path(root), nil
+			return k.Record, nil
 		}
 	}
-	k, err := managedkeys.Create(root, raw, func(r managedkeys.Record) error {
-		j.Keys = append(j.Keys, managedKey{Record: r, State: stagedKey})
+	key, err := managedkeys.Create(root, raw, func(r managedkeys.Record) error {
+		j.Keys = append(j.Keys, managedKey{Record: r, State: writingKey})
 		j.dirty = true
 		return j.flush(dir)
 	})
-	if err != nil {
-		return "", err
+	if err == nil {
+		// Only an interrupted Create may leave a short file. Once staging
+		// completes, rollback must also verify the full content digest.
+		j.Keys[len(j.Keys)-1].State = stagedKey
+		j.dirty = true
 	}
-	return k.Path(root), nil
+	return key, err
 }
 
 func (req writeRequest) validate() error {
@@ -315,7 +356,7 @@ func (j *restoreJournal) commit(req writeRequest, dir, root string, store vault)
 			}
 		}
 		remaining := slices.DeleteFunc(j.Keys[first:], func(k managedKey) bool {
-			if err := k.Check(root, true, true); err != nil {
+			if err := k.Check(root, true, k.State == writingKey); err != nil {
 				cause = errors.Join(cause, err)
 				return false
 			}
@@ -326,17 +367,24 @@ func (j *restoreJournal) commit(req writeRequest, dir, root string, store vault)
 		return previous, errors.Join(cause, j.flush(dir))
 	}
 	d.Profiles = slices.Clone(d.Profiles)
+	var required []managedkeys.Record
 	for i, p := range d.Profiles {
 		if raw, ok := req.keys[p.ID]; ok {
 			if err := ctx.Err(); err != nil {
 				return rollback(err)
 			}
-			path, err := j.stage(dir, root, raw)
+			key, err := j.stage(dir, root, raw)
 			if err != nil {
 				return rollback(err)
 			}
-			d.Profiles[i].KeyPath = path
+			d.Profiles[i].KeyPath = key.Path(root)
+			if !slices.Contains(required, key) {
+				required = append(required, key)
+			}
 		}
+	}
+	if err := j.flush(dir); err != nil {
+		return rollback(err)
 	}
 	// Reconcile only once all final paths are known, including the jump.
 	d = d.Reconcile()
@@ -361,7 +409,7 @@ func (j *restoreJournal) commit(req writeRequest, dir, root string, store vault)
 			queueRetirement(&d, profile.Retired{ID: p.ID, Binding: p.Binding, Ref: p.CredentialRef})
 		}
 	}
-	if err := publish(); err != nil {
+	if err := managedkeys.Publish(root, required, publish); err != nil {
 		return rollback(err)
 	}
 	return d, nil

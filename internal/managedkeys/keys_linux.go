@@ -1,12 +1,42 @@
 package managedkeys
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
+
+func localName(path string) string { return filepath.Clean(path) }
+
+func (r Record) Alias(root, path string) (bool, error) {
+	if !filepath.IsAbs(path) {
+		return false, nil
+	}
+	a, err := os.Lstat(r.Path(root))
+	if err != nil {
+		return false, err
+	}
+	b, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && os.SameFile(a, b), err
+}
+
+func pin(path string) (*os.File, func(), error) {
+	f, err := openKey(path, false, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, func() { f.Close() }, nil
+}
 
 func open(name string, flags int, mode uint64) (*os.File, error) {
 	fd, err := unix.Openat2(unix.AT_FDCWD, name, &unix.OpenHow{Flags: uint64(flags | unix.O_CLOEXEC | unix.O_NONBLOCK), Mode: mode, Resolve: unix.RESOLVE_NO_SYMLINKS})
