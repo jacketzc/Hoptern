@@ -3,6 +3,8 @@ import ctypes
 import os
 from pathlib import Path
 import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,11 +16,45 @@ SCRIPT = Path(__file__).resolve().parents[1] / "packaging/windows/Hoptern.iss"
 IMAGES = ("Hoptern.exe", "ghostty-vt.dll")
 
 
+def compile_failure_fixture(dist, output, version, numeric):
+    """Build a disposable variant that can deterministically hit the two race windows."""
+    source = SCRIPT.read_text("utf-8-sig")
+
+    def inject(marker, code, *, after=False):
+        nonlocal source
+        if source.count(marker) != 1:
+            raise ValueError(f"Installer fixture needs a unique insertion point: {marker}")
+        source = source.replace(marker, marker + "\n" + code if after else code + "\n" + marker)
+
+    # Keep fault switches entirely out of the shipping installer.
+    inject("  Blocked, CreatedDir: Boolean;", "  TestLock: THandle;")
+    inject("      Blocked := not TargetsReady;", """
+      if ExpandConstant('{param:Fault|}') = 'exe' then
+        TestLock := OpenTarget(AppImage.Path, $80000000, 1, 0, 3, 0, 0);
+      if ExpandConstant('{param:Fault|}') = 'dll' then
+        TestLock := OpenTarget(LibraryImage.Path, $80000000, 1, 0, 3, 0, 0);
+""")
+    inject("procedure DeinitializeSetup;\nbegin", "  ReleaseHandle(TestLock, False);", after=True)
+    # A real no-replace collision after the first publication and both backups.
+    inject("  if not RenameLocked(Image.Staged, Image.Path)", """
+  if (Image.Name = 'ghostty-vt.dll') and (ExpandConstant('{param:Fault|}') = 'collision') then
+    if not RenameLocked(Image.Staged, AppImage.Path) then
+      RaiseException('smoke publication collision');
+""")
+    fixture = output.with_suffix(".iss")
+    icon = SCRIPT.parents[2] / "assets/brand/hoptern.ico"
+    fixture.write_text(source.replace(r"..\..\assets\brand\hoptern.ico", str(icon)), "utf-8-sig")
+    compiler = shutil.which("ISCC.exe") or Path(os.environ["ProgramFiles(x86)"]) / "Inno Setup 6/ISCC.exe"
+    subprocess.run([compiler, "/Q", f"/DPayloadDir={dist}", f"/DAppVersion={version}",
+                    f"/DNumericVersion={numeric}", f"/O{output.parent}", f"/F{output.stem}",
+                    fixture], check=True)
+
+
 class InstallerTest(unittest.TestCase):
     def test_preflight_policy(self):
         source = SCRIPT.read_text(encoding="utf-8-sig")
         for directive in ("AppId=jacketzc.Hoptern", "PrivilegesRequired=lowest",
-                          "CloseApplications=no", "RestartApplications=no"):
+                          "CloseApplications=no", "RestartApplications=no", "SetupLogging=yes"):
             self.assertIn(directive, source.splitlines())
         for forbidden in ("restartreplace", "RmShutdown", "RmRestart", "TerminateProcess"):
             self.assertNotIn(forbidden.lower(), source.lower())
@@ -26,26 +62,39 @@ class InstallerTest(unittest.TestCase):
         self.assertIn("请关闭正在运行的 Hoptern", source)
         self.assertIn("Please close Hoptern before installing", source)
         loop = source.split("function TargetsReady", 1)[1].split("function PrepareToInstall", 1)[0]
-        for name in IMAGES:
-            self.assertLess(loop.index("repeat"), loop.index(f"CheckTarget('{name}')"))
-            self.assertLess(loop.index(f"CheckTarget('{name}')"), loop.index("WizardSilent"))
-            self.assertIn(f'GetSHA256OfFile(PayloadDir + "\\{name}")', source)
+        for target in ("AppImage", "LibraryImage"):
+            self.assertLess(loop.index("repeat"), loop.index(f"LockTarget({target})"))
+            self.assertLess(loop.index(f"ReleaseHandle({target}.Original"), loop.index("WizardSilent"))
         self.assertLess(loop.index("WizardSilent"), loop.index("MsgBox("))
         self.assertIn("MB_RETRYCANCEL", loop)
         self.assertIn("IDRETRY", loop)
-        self.assertIn("function GetCustomSetupExitCode", source)
+        self.assertNotIn("{#GetSHA256OfFile", source)
+        self.assertNotIn("GetSHA256OfStream", source)
+        self.assertNotIn("WizardForm.Close", source)
+        self.assertNotIn("GetCustomSetupExitCode", source)
+        self.assertNotIn("param:Fault", source)
+        for name in IMAGES:
+            self.assertIn(f'Source: "{{#PayloadDir}}\\{name}"; Flags: dontcopy', source)
+            self.assertIn(f'Type: files; Name: "{{app}}\\{name}"', source)
+        step = source.split("procedure CurStepChanged", 1)[1]
+        order = ["ssInstall", "TargetsReady", "StageImage(AppImage)", "StageImage(LibraryImage)",
+                 "PublishImage(AppImage)", "PublishImage(LibraryImage)", "except",
+                 "FinishImages(False)", "if Blocked then Abort", "ssPostInstall", "FinishImages(True)"]
+        offset = 0
+        for marker in order:
+            offset = step.index(marker, offset) + len(marker)
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows image sections")
     def test_mapped_target_and_retry(self):
-        # Exercise CheckTarget's exact OPEN_EXISTING probe against an image with
+        # Exercise LockTarget's exact OPEN_EXISTING probe against an image with
         # no application window, process name, or explicit open file handle.
-        self.assertIn("OpenTarget(Path, $40000000, 0, 0, 3, 0, 0)", SCRIPT.read_text("utf-8-sig"))
+        self.assertIn("OpenTarget(Path, $40010000, 0, 0, 3, $00200000, 0)", SCRIPT.read_text("utf-8-sig"))
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateFileW.restype = kernel.LoadLibraryExW.restype = ctypes.c_void_p
         kernel.CloseHandle.argtypes = kernel.FreeLibrary.argtypes = [ctypes.c_void_p]
 
         def probe(path):
-            handle = kernel.CreateFileW(str(path), 0x40000000, 0, None, 3, 0, None)
+            handle = kernel.CreateFileW(str(path), 0x40010000, 0, None, 3, 0x00200000, None)
             if handle == ctypes.c_void_p(-1).value:
                 return ctypes.get_last_error()
             self.assertTrue(kernel.CloseHandle(handle))
@@ -74,6 +123,56 @@ class InstallerTest(unittest.TestCase):
                     self.assertEqual(probe(target), 0)
                     self.assertEqual(target.read_bytes(), Path(sys.executable).read_bytes())
 
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows handle renames")
+    def test_exclusive_rename_and_rollback(self):
+        # Exercise the Windows primitives independently of the Inno event hooks.
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        handles = []
+
+        def lock(path):
+            handle = kernel.CreateFileW(str(path), 0x40010000, 0, None, 3, 0x00200000, None)
+            if handle == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            handles.append(ctypes.c_void_p(handle))
+            return handles[-1]
+
+        def rename(handle, path):
+            name = str(path).encode("utf-16le")
+            # Match the host Python's native pointer width.
+            info = struct.pack("@IPI", 0, 0, len(name)) + name + b"\0\0"
+            return kernel.SetFileInformationByHandle(handle, 3, info, len(info))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "安装 测试")
+            root.mkdir()
+            targets = [root / name for name in IMAGES]
+            stages = [root / (name + ".new") for name in IMAGES]
+            for path in targets + stages:
+                path.write_bytes(path.name.encode())
+            original_ids = [path.stat().st_ino for path in targets]
+            try:
+                originals = list(map(lock, targets))
+                staged = list(map(lock, stages))
+                for i, path in enumerate(targets):
+                    with self.assertRaises(OSError) as error:
+                        lock(path)
+                    self.assertEqual(error.exception.winerror, 32)
+                    self.assertTrue(rename(originals[i], path.with_suffix(".old")))
+                    # Collision on the second rename cannot overwrite the first.
+                    self.assertEqual(bool(rename(staged[i], targets[0])), i == 0)
+                for i in (1, 0):
+                    self.assertTrue(kernel.SetFileInformationByHandle(staged[i], 4, b"\1", 1))
+                    self.assertTrue(kernel.CloseHandle(handles.pop()))
+                    self.assertTrue(rename(originals[i], targets[i]))
+            finally:
+                for handle in handles:
+                    kernel.CloseHandle(handle)
+            self.assertCountEqual(root.iterdir(), targets)
+            self.assertEqual([path.stat().st_ino for path in targets], original_ids)
+            for target in targets:
+                self.assertEqual(target.read_bytes(), target.name.encode())
+
     @unittest.skipUnless(shutil.which("ISCC.exe") or
                          (Path(os.getenv("ProgramFiles(x86)", "")) / "Inno Setup 6/ISCC.exe").is_file(),
                          "requires Inno Setup")
@@ -84,3 +183,4 @@ class InstallerTest(unittest.TestCase):
             for name in (*IMAGES, "LICENSES.txt", "SHA256SUMS"):
                 (dist / name).write_bytes(name.encode("ascii"))
             compile_installer(dist, Path(tmp, "fixture.exe"), "0.0.0-smoke", "0.0.0.0")
+            compile_failure_fixture(dist, Path(tmp, "faults.exe"), "0.0.1", "0.0.1.65535")

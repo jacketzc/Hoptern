@@ -79,10 +79,11 @@ function Test-HopternLaunch([string]$Directory, [scriptblock]$WhileRunning) {
 }
 
 function Invoke-HopternInstaller([string]$Path, [string]$Options, [string]$Mode, [string]$BlockedBy) {
-    # Exercise plain silent modes. /SUPPRESSMSGBOXES could hide a blocking prompt.
-    $log = Join-Path $root "$([guid]::NewGuid()).log"
-    $arguments = "$Mode /NORESTART /LOG=`"$log`" $Options"
-    $process = Start-Process $Path -ArgumentList $arguments -WorkingDirectory $root -Environment $stores -PassThru
+    # Neither suppress dialogs nor enable logging on behalf of plain silent callers.
+    $tempDir = (New-Item -ItemType Directory -Path (Join-Path $root ([guid]::NewGuid()))).FullName
+    $environment = $stores + @{ TEMP = $tempDir; TMP = $tempDir }
+    $arguments = "$Mode /NORESTART $Options"
+    $process = Start-Process $Path -ArgumentList $arguments -WorkingDirectory $root -Environment $environment -PassThru
     try {
         $timeout = if ($BlockedBy) { 30000 } else { 120000 }
         if (!$process.WaitForExit($timeout)) {
@@ -91,8 +92,9 @@ function Invoke-HopternInstaller([string]$Path, [string]$Options, [string]$Mode,
         }
         if ($BlockedBy) {
             Write-Host "Setup $Mode ($BlockedBy) exited with code $($process.ExitCode)"
-            if ($process.ExitCode -eq 0 -or
-                !(Select-String -LiteralPath $log -SimpleMatch "Hoptern preflight: $BlockedBy" -Quiet)) {
+            $logs = @(Get-ChildItem -LiteralPath $tempDir -File -Filter '*.txt')
+            if ($process.ExitCode -eq 0 -or $logs.Count -ne 1 -or
+                !(Select-String -LiteralPath $logs[0].FullName -SimpleMatch $BlockedBy -Quiet)) {
                 throw "Expected $Mode failure with diagnostic for $BlockedBy"
             }
         } elseif ($process.ExitCode -ne 0) {
@@ -103,15 +105,23 @@ function Invoke-HopternInstaller([string]$Path, [string]$Options, [string]$Mode,
     }
 }
 
-function Test-BlockedUpgrade([string]$Reason, [Diagnostics.Process]$RunningApp) {
+function Test-BlockedUpgrade([string]$Reason, [Diagnostics.Process]$RunningApp, [string]$Fault) {
     $files = 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'SHA256SUMS'
     $before = @{}
     foreach ($name in $files) {
         $before[$name] = (Get-Item -LiteralPath "$installed\$name").LastWriteTimeUtc
     }
+    $entries = @(Get-ChildItem -LiteralPath $installed -Force -Name)
     foreach ($mode in '/SILENT', '/VERYSILENT') {
-        Invoke-HopternInstaller $setup '/TASKS=desktopicon' $mode $Reason
+        if ($Fault) {
+            Invoke-HopternInstaller $faultSetup "/TASKS=desktopicon /NOCANCEL /Fault=$Fault" $mode $Reason
+        } else {
+            Invoke-HopternInstaller $setup '/TASKS=desktopicon' $mode $Reason
+        }
         if ($RunningApp -and $RunningApp.HasExited) { throw "Setup $mode stopped Hoptern" }
+        if (Compare-Object $entries @(Get-ChildItem -LiteralPath $installed -Force -Name)) {
+            throw "Blocked $mode upgrade left unexpected files"
+        }
         foreach ($name in $files) {
             if ((Get-FileHash "$installed\$name").Hash -ne (Get-FileHash "dist\$name").Hash -or
                 (Get-Item -LiteralPath "$installed\$name").LastWriteTimeUtc -ne $before[$name]) {
@@ -134,12 +144,16 @@ function Test-HopternData([string]$Action) {
 Expand-Archive -LiteralPath $archive -DestinationPath $portable
 # Older registration metadata only. A real 0.1.0 upgrade needs a disposable desktop.
 $fixture = Join-Path $root 'fixture.exe'
+$faultSetup = Join-Path $root 'faults.exe'
 python -c @'
 import sys
 from pathlib import Path
-from scripts.package_windows import compile_installer
+sys.path.insert(0, "scripts")
+from package_windows import compile_installer
+from test_windows_installer import compile_failure_fixture
 compile_installer(Path("dist").resolve(), Path(sys.argv[1]), "0.0.0-smoke", "0.0.0.0")
-'@ $fixture
+compile_failure_fixture(Path("dist").resolve(), Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+'@ $fixture $faultSetup $version $expected
 if ($LASTEXITCODE -ne 0) { throw 'Installer fixture build failed' }
 
 Test-HopternLaunch $portable {
@@ -154,14 +168,17 @@ foreach ($name in 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'SHA256SUMS')
 }
 Test-HopternLaunch $installed {
     param($RunningApp)
-    Test-BlockedUpgrade 'running' $RunningApp
+    Test-BlockedUpgrade 'Hoptern preflight: running' $RunningApp
 }
 $dll = [IO.File]::Open("$installed\ghostty-vt.dll", 'Open', 'Read', 'Read')
 try {
-    Test-BlockedUpgrade 'busy ghostty-vt.dll'
+    Test-BlockedUpgrade 'Hoptern preflight: busy ghostty-vt.dll'
 } finally {
     $dll.Dispose()
 }
+Test-BlockedUpgrade 'Hoptern preflight: busy Hoptern.exe' -Fault exe
+Test-BlockedUpgrade 'Hoptern preflight: busy ghostty-vt.dll' -Fault dll
+Test-BlockedUpgrade 'smoke publication collision' -Fault collision
 Test-HopternData check
 Test-HopternLaunch $portable {
     Invoke-HopternInstaller $setup '' '/SILENT'

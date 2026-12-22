@@ -18,6 +18,7 @@ UninstallDisplayIcon={app}\Hoptern.exe
 DisableProgramGroupPage=yes
 CloseApplications=no
 RestartApplications=no
+SetupLogging=yes
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -26,18 +27,37 @@ SolidCompression=yes
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#PayloadDir}\Hoptern.exe"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: ExeInstalled
-Source: "{#PayloadDir}\ghostty-vt.dll"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: DllInstalled
-Source: "{#PayloadDir}\LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: CheckPayload
+; Publish the two images together at ssInstall, outside Inno's skippable copy dialogs.
+Source: "{#PayloadDir}\Hoptern.exe"; Flags: dontcopy
+Source: "{#PayloadDir}\ghostty-vt.dll"; Flags: dontcopy
+Source: "{#PayloadDir}\LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\SHA256SUMS"; DestDir: "{app}"; Flags: ignoreversion
+
+[UninstallDelete]
+Type: files; Name: "{app}\Hoptern.exe"
+Type: files; Name: "{app}\ghostty-vt.dll"
+Type: dirifempty; Name: "{app}"
 
 [Icons]
 Name: "{userprograms}\Hoptern"; Filename: "{app}\Hoptern.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\Hoptern"; Filename: "{app}\Hoptern.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Code]
+type
+  TImageFile = record
+    Name, Path, Backup: String;
+    Original, Staged: THandle;
+    Saved: Boolean;
+  end;
+  { FILE_RENAME_INFO for the 32-bit Inno 6 process, including x64 install mode. }
+  TRenameInfo = record
+    Flags, RootDirectory, NameBytes: DWORD;
+    FileName: array[0..1023] of Word;
+  end;
+
 var
-  Blocked, ExeCopied, DllCopied, PayloadVerified: Boolean;
+  AppImage, LibraryImage: TImageFile;
+  Blocked, CreatedDir: Boolean;
 
 function GetUserDefaultUILanguage: Word;
   external 'GetUserDefaultUILanguage@kernel32.dll stdcall';
@@ -45,6 +65,12 @@ function OpenTarget(Name: String; Access, Share, Security, Creation, Flags, Temp
   external 'CreateFileW@kernel32.dll stdcall';
 function CloseTarget(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+function SetRenameInfo(Handle: THandle; Kind: DWORD; var Info: TRenameInfo; Size: DWORD): Boolean;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function SetDisposition(Handle: THandle; Kind: DWORD; var Discard: Byte; Size: DWORD): Boolean;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
+function FlushTarget(Handle: THandle): Boolean;
+  external 'FlushFileBuffers@kernel32.dll stdcall';
 
 function Localized(English, Chinese: String): String;
 begin
@@ -83,19 +109,20 @@ begin
   end;
 end;
 
-function CheckTarget(Name: String): String;
+function LockTarget(var Image: TImageFile): String;
 var
-  Path, Reason: String;
+  Name, Path, Reason: String;
   Handle: THandle;
   Error: DWORD;
 begin
   Result := '';
-  Path := ExpandConstant('{app}\') + Name;
-  { GENERIC_WRITE, no sharing, OPEN_EXISTING. A mapped image denies write
+  Name := Image.Name;
+  Path := Image.Path;
+  { GENERIC_WRITE | DELETE, no sharing, OPEN_EXISTING. A mapped image denies write
     access even when the loader has already closed its original file handle. }
-  Handle := OpenTarget(Path, $40000000, 0, 0, 3, 0, 0);
+  Handle := OpenTarget(Path, $40010000, 0, 0, 3, $00200000, 0); { OPEN_REPARSE_POINT }
   if Handle <> THandle(-1) then begin
-    CloseTarget(Handle);
+    Image.Original := Handle;
     Exit;
   end;
   Error := DLLGetLastError;
@@ -123,15 +150,32 @@ begin
     Result := Result + #13#10 + SysErrorMessage(Error);
 end;
 
+procedure ReleaseHandle(var Handle: THandle; Discard: Boolean);
+var
+  DeleteOnClose: Byte;
+begin
+  if Handle = 0 then Exit;
+  { FileDispositionInfo deletes only the object we actually hold. }
+  DeleteOnClose := 1;
+  if Discard then
+    if not SetDisposition(Handle, 4, DeleteOnClose, 1) then
+      Log('Hoptern cleanup failed: ' + SysErrorMessage(DLLGetLastError));
+  CloseTarget(Handle);
+  Handle := 0;
+end;
+
 function TargetsReady: Boolean;
 var
   Problem: String;
 begin
   repeat
-    Problem := CheckTarget('Hoptern.exe');
-    if Problem = '' then Problem := CheckTarget('ghostty-vt.dll');
+    Problem := LockTarget(AppImage);
+    if Problem = '' then Problem := LockTarget(LibraryImage);
     Result := Problem = '';
-    if Result or WizardSilent then Exit;
+    if Result then Exit;
+    ReleaseHandle(AppImage.Original, False);
+    ReleaseHandle(LibraryImage.Original, False);
+    if WizardSilent then Exit;
     { Native buttons follow Windows, including on Chinese desktops. }
   until MsgBox(Problem, mbError, MB_RETRYCANCEL) <> IDRETRY;
 end;
@@ -140,67 +184,132 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   { Returning an error here can show Inno's own message box on /SILENT
     without /SUPPRESSMSGBOXES. Abort at ssInstall, before Setup writes. }
+  AppImage.Name := 'Hoptern.exe';
+  LibraryImage.Name := 'ghostty-vt.dll';
+  AppImage.Path := ExpandConstant('{app}\') + AppImage.Name;
+  LibraryImage.Path := ExpandConstant('{app}\') + LibraryImage.Name;
   Blocked := not TargetsReady;
+  ReleaseHandle(AppImage.Original, False);
+  ReleaseHandle(LibraryImage.Original, False);
   Result := '';
+end;
+
+procedure StageImage(var Image: TImageFile);
+var
+  Source: TFileStream;
+  Dest: THandleStream;
+  Buffer: AnsiString;
+  Count: Integer;
+  Handle: THandle;
+  Prefix: String;
+begin
+  { Stage beside the destination. CREATE_NEW never overwrites a stale file. }
+  Prefix := Image.Path + '.' + ExtractFileName(ExpandConstant('{tmp}'));
+  Image.Backup := Prefix + '.old';
+  Handle := OpenTarget(Prefix, $40010000, 0, 0, 1, 0, 0);
+  if Handle = THandle(-1) then RaiseException(SysErrorMessage(DLLGetLastError));
+  Image.Staged := Handle;
+  Dest := THandleStream.Create(Handle);
+  try
+    Source := TFileStream.Create(ExpandConstant('{tmp}\') + Image.Name, fmOpenRead or fmShareDenyWrite);
+    try
+      { ReadBuffer and WriteBuffer fail on short I/O, including on Inno 6.3. }
+      SetLength(Buffer, 65536);
+      while Source.Position < Source.Size do begin
+        Count := Source.Size - Source.Position;
+        if Count > Length(Buffer) then Count := Length(Buffer);
+        Source.ReadBuffer(Buffer, Count);
+        Dest.WriteBuffer(Buffer, Count);
+      end;
+      if (Dest.Size <> Source.Size) or not FlushTarget(Handle) then
+        RaiseException('Could not flush ' + Image.Name);
+    finally
+      Source.Free;
+    end;
+  finally
+    Dest.Free; { THandleStream does not own the handle }
+  end;
+end;
+
+function RenameLocked(Handle: THandle; Path: String): Boolean;
+var
+  Info: TRenameInfo;
+  I: Integer;
+begin
+  { No replace. A new occupant of an absent name must win the race. }
+  if Length(Path) >= 1024 then RaiseException('Installation path too long');
+  Info.Flags := 0;
+  Info.RootDirectory := 0;
+  Info.NameBytes := Length(Path) * 2;
+  for I := 1 to Length(Path) do Info.FileName[I - 1] := Ord(Path[I]);
+  Info.FileName[Length(Path)] := 0;
+  Result := SetRenameInfo(Handle, 3, Info, 12 + Info.NameBytes + 2);
+end;
+
+procedure PublishImage(var Image: TImageFile);
+begin
+  if Image.Original <> 0 then begin
+    if not RenameLocked(Image.Original, Image.Backup) then
+      RaiseException(SysErrorMessage(DLLGetLastError));
+    Image.Saved := True;
+  end;
+  if not RenameLocked(Image.Staged, Image.Path) then
+    RaiseException(SysErrorMessage(DLLGetLastError));
+end;
+
+procedure FinishImage(var Image: TImageFile; Commit: Boolean);
+begin
+  ReleaseHandle(Image.Staged, not Commit);
+  if Image.Saved and not Commit then
+    if not RenameLocked(Image.Original, Image.Path) then
+      Log('Hoptern rollback failed. Original retained at ' + Image.Backup);
+  ReleaseHandle(Image.Original, Commit and Image.Saved);
+  Image.Saved := False;
+end;
+
+procedure FinishImages(Commit: Boolean);
+begin
+  { Release the executable last, after the DLL is in its final state. }
+  FinishImage(LibraryImage, Commit);
+  FinishImage(AppImage, Commit);
+  if CreatedDir and not Commit then RemoveDir(ExpandConstant('{app}'));
+  CreatedDir := False;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
     if Blocked then Abort;
-    if not TargetsReady then Abort;
-  end;
+    try
+      ExtractTemporaryFile(AppImage.Name);
+      ExtractTemporaryFile(LibraryImage.Name);
+      CreatedDir := not DirExists(ExpandConstant('{app}'));
+      if CreatedDir and not ForceDirectories(ExpandConstant('{app}')) then
+        RaiseException('Cannot create application directory');
+      { Any lock acquired after preparation is now detected before either
+        original moves. Hold both old and new files through registration. }
+      Blocked := not TargetsReady;
+      if not Blocked then begin
+        StageImage(AppImage);
+        StageImage(LibraryImage);
+        PublishImage(AppImage);
+        PublishImage(LibraryImage);
+      end;
+    except
+      Log('Hoptern payload failed: ' + GetExceptionMessage);
+      Blocked := True;
+      FinishImages(False);
+      if not WizardSilent then
+        MsgBox(Localized('Hoptern could not be updated. Check the setup log and run Setup again.',
+          '无法更新 Hoptern。请检查安装日志后重新运行安装程序。'), mbError, MB_OK);
+    end;
+    if Blocked then Abort;
+  end else if CurStep = ssPostInstall then
+    FinishImages(True);
 end;
 
-procedure ExeInstalled;
+procedure DeinitializeSetup;
 begin
-  ExeCopied := True;
-end;
-
-procedure DllInstalled;
-begin
-  DllCopied := True;
-end;
-
-procedure CheckPayload;
-begin
-  { An application can start between the last probe and the native copy.
-    Verify both writes before proceeding to shortcuts and registration, even
-    if the user selected Ignore in a native file error dialog. }
-  try
-    PayloadVerified := ExeCopied and DllCopied and
-      (CompareText(GetSHA256OfFile(ExpandConstant('{app}\Hoptern.exe')),
-        '{#GetSHA256OfFile(PayloadDir + "\Hoptern.exe")}') = 0) and
-      (CompareText(GetSHA256OfFile(ExpandConstant('{app}\ghostty-vt.dll')),
-        '{#GetSHA256OfFile(PayloadDir + "\ghostty-vt.dll")}') = 0);
-  except
-    PayloadVerified := False;
-  end;
-  if not PayloadVerified then begin
-    Log('Hoptern installation failed: missing or mismatched payload');
-    if not WizardSilent then
-      MsgBox(Localized('Hoptern could not be updated. Close the application and run Setup again.',
-        '无法更新 Hoptern。请退出程序后重新运行安装程序。'), mbError, MB_OK);
-    Blocked := True;
-    WizardForm.Close;
-  end;
-end;
-
-procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
-begin
-  if Blocked then begin
-    Cancel := True;
-    Confirm := False;
-  end;
-end;
-
-{ Even when cancellation is disabled, never report a skipped copy as success. }
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := (PageID = wpFinished) and not PayloadVerified;
-end;
-
-function GetCustomSetupExitCode: Integer;
-begin
-  if PayloadVerified then Result := 0 else Result := 4;
+  { Also restore the pair if Setup is cancelled before ssPostInstall. }
+  FinishImages(False);
 end;
