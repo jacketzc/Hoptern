@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,13 +159,7 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 	page, problem := ui.NewSignal(0), ui.NewSignal(message{})
 	policies := []string{a.tr("跳过", "Skip"), a.tr("重命名副本", "Rename copies"), a.tr("覆盖", "Overwrite")}
 	policy := ui.NewSignal(policies[0])
-	trust, overwrite, expose := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
-	var public []string
-	for _, r := range b.Mappings {
-		if !net.ParseIP(r.ListenIP).IsLoopback() {
-			public = append(public, r.Listen())
-		}
-	}
+	trust, overwrite := ui.NewSignal(false), ui.NewSignal(false)
 	usePrefs := ui.NewSignal(b.Preferences != nil)
 	fields := map[backupPath]*ui.Signal[string]{}
 	for _, p := range missing {
@@ -209,10 +202,16 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 					ui.Checkbox(overwrite, a.tr("确认覆盖重复项。身份变更将解除原凭据绑定。", "Overwrite duplicates and retire credentials if identity changes."))
 				}
 			})
-			if len(public) > 0 {
-				ui.Text(strings.Join(public, ", ")).Style(s.Width(s.Fill))
-				ui.Checkbox(expose, a.tr("允许以上地址启动时对其他设备开放", "Allow these listeners to be reachable by other devices when started"))
-			}
+			ui.Dynamic(func() {
+				required := view.required.Get()
+				if required.listeners != "" {
+					ui.Text(required.listeners).Style(s.Width(s.Fill))
+					ui.Checkbox(view.expose, a.tr("允许以上地址启动时对其他设备开放", "Allow these listeners to be reachable by other devices when started"))
+				}
+				if required.keys {
+					ui.Checkbox(view.keyConsent, a.tr("我了解未加口令的私钥恢复后仅由本机文件权限保护", "I understand that unencrypted keys will rely on local file permissions"))
+				}
+			})
 			if p := b.Preferences; p != nil {
 				ui.Checkbox(usePrefs, a.tr("替换本机偏好设置", "Replace local preferences"))
 				ui.Dynamic(func() {
@@ -238,7 +237,7 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 			a.cancelButton()
 			primaryAction(a.tr("导入", "Import")).OnClick(func() {
 				mode := profile.DuplicatePolicy(slices.Index(policies, policy.Peek()))
-				if mode == profile.Overwrite && !overwrite.Peek() || len(public) > 0 && !expose.Peek() || usePrefs.Peek() && !trust.Peek() {
+				if mode == profile.Overwrite && !overwrite.Peek() || usePrefs.Peek() && !trust.Peek() {
 					problem.Set(failure(a.tr("请先确认上方选项", "Confirm the options above first")))
 					return
 				}
@@ -249,10 +248,6 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 				candidate := view.snapshot()
 				if candidate.invalid {
 					problem.Set(failure(a.tr("请检查用户名、跳板、路径和所选连接", "Check user, jump, paths and selection")))
-					return
-				}
-				if len(view.src.Keys) > 0 && !view.configOnly.Peek() && !view.keyConsent.Peek() {
-					problem.Set(failure(a.tr("请先确认私钥保护方式", "Confirm key protection first")))
 					return
 				}
 				if !usePrefs.Peek() {
@@ -393,8 +388,15 @@ func (a *app) applyBackup(sel importSelection, mode profile.DuplicatePolicy, pat
 			err = validateImport(next)
 		}
 		secrets, keys := req.resolve(plan, base)
+		required := approvals(plan, base, keys)
 		guard := guardRestore(next, secrets, keys)
 		a.post(func() {
+			if err == nil && (required.keys && !req.confirmed.keys || required.listeners != "" && required.listeners != req.confirmed.listeners) {
+				a.writing = false
+				a.save()
+				problem.Set(failure(a.tr("请在预览中确认私钥保护或对外监听地址", "Confirm key protection or public listeners in the preview")))
+				return
+			}
 			if err != nil || !sameImportBase(base, a.data) || a.importBusy(guard) {
 				a.writing = false
 				a.save() // Flush any recent connections queued during validation.

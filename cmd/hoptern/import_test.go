@@ -200,3 +200,44 @@ func TestImportEncryptedPreview(t *testing.T) {
 	}
 	t.Fatal("did not reach preview")
 }
+
+func TestImportJumpBatchInvalidation(t *testing.T) {
+	for _, resupply := range []bool{false, true} {
+		v := newImportView(fromXshell([]xshell.Record{
+			{Profile: profile.Profile{ID: "jump", User: "old", Auth: "password"}},
+			{Profile: profile.Profile{ID: "target", User: "new", Auth: "password"}},
+		}))
+		v.src.Backup.Profiles[1].JumpID = "jump"
+		v.src.Auth["target"] = archive.Secret{Password: "previous"}
+		v.batch["jump"].Set(true)
+		v.batch["target"].Set(true)
+		v.user.Set("new")
+		if resupply {
+			v.method.Set("password")
+			v.secret.Set("replacement")
+		}
+		if err := v.editBatch(); err != nil {
+			t.Fatal(err)
+		}
+		got := v.src.Auth["target"].Password
+		if resupply && got != "replacement" || !resupply && got != "" {
+			t.Fatal("stale jump credential")
+		}
+	}
+}
+
+func TestImportEffectiveApprovals(t *testing.T) {
+	d := importFixture()
+	d.Mappings[0].ListenIP = "0.0.0.0"
+	plan := profile.ImportPlan{Data: d, IDs: map[string]string{"source": "fixture"}}
+	r := importCredentials{auth: map[string]archive.Secret{"source": {KeyID: "key"}}, keys: map[string][]byte{"key": {1}}}
+	_, keys := r.resolve(plan, d)
+	if approvals(plan, d, keys) != (importApprovals{}) {
+		t.Fatal("unchanged mapping or excluded key needs approval")
+	}
+	_, keys = r.resolve(plan, profile.Data{})
+	a := approvals(plan, profile.Data{}, keys)
+	if !a.keys || a.listeners == "" {
+		t.Fatal("missing consent for new key or public listener")
+	}
+}

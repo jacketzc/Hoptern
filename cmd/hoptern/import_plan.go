@@ -2,6 +2,7 @@ package main
 
 import (
 	"maps"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,7 +15,25 @@ import (
 // Xshell IDs are locally generated. The route override is never a profile ID.
 const directImport = ":direct:"
 
+type importApprovals struct {
+	listeners string
+	keys      bool
+}
+
+func approvals(plan profile.ImportPlan, base profile.Data, keys map[string][]byte) importApprovals {
+	var public []string
+	for _, rule := range plan.Data.Mappings {
+		if !net.ParseIP(rule.ListenIP).IsLoopback() && !slices.Contains(base.Mappings, rule) {
+			public = append(public, rule.Listen())
+		}
+	}
+	slices.Sort(public)
+	return importApprovals{listeners: strings.Join(public, ", "), keys: len(keys) > 0}
+}
+
 type importView struct {
+	required                                     *ui.Signal[importApprovals]
+	expose                                       *ui.Signal[bool]
 	src                                          importSource
 	previewBusy                                  bool
 	pendingPreview                               func()
@@ -31,6 +50,7 @@ func newImportView(src importSource) *importView {
 		prefix = "Xshell"
 	}
 	v := &importView{
+		required: ui.NewSignal(importApprovals{}), expose: ui.NewSignal(false),
 		src: src, checked: map[string]*ui.Signal[bool]{}, batch: map[string]*ui.Signal[bool]{},
 		prefix: ui.NewSignal(prefix), flat: ui.NewSignal(false), revision: ui.NewSignal(0),
 		replaceSecrets: ui.NewSignal(false), configOnly: ui.NewSignal(false), keyConsent: ui.NewSignal(false),
@@ -149,7 +169,8 @@ func (v *importView) editBatch() error {
 		}
 	}
 	for _, p := range v.src.Backup.Profiles {
-		if changed[p.JumpID] && !v.batch[p.ID].Peek() {
+		supplied := v.batch[p.ID].Peek() && v.secret.Peek() != "" && (auth == "password" || auth == "key")
+		if changed[p.JumpID] && !supplied {
 			delete(v.src.Auth, p.ID)
 		}
 	}
@@ -166,6 +187,7 @@ func (v *importView) editBatch() error {
 }
 
 type importCredentials struct {
+	confirmed     importApprovals
 	auth          map[string]archive.Secret
 	keys          map[string][]byte
 	replace       bool
@@ -175,6 +197,10 @@ type importCredentials struct {
 func (v *importView) request() importCredentials {
 	r := importCredentials{failed: len(v.src.failed), replace: v.replaceSecrets.Peek()}
 	r.total = len(v.checked)
+	if v.expose.Peek() {
+		r.confirmed.listeners = v.required.Peek().listeners
+	}
+	r.confirmed.keys = v.keyConsent.Peek()
 	if !v.configOnly.Peek() {
 		r.auth = maps.Clone(v.src.Auth)
 		r.keys = v.src.Keys

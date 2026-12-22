@@ -16,9 +16,6 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 	if v.src.xshell || len(v.src.Auth) > 0 {
 		ui.Checkbox(v.configOnly, a.tr("仅恢复配置，忽略密码、私钥内容和口令", "Configuration only, omit secrets and key contents"))
 	}
-	if len(v.src.Keys) > 0 {
-		ui.Checkbox(v.keyConsent, a.tr("我了解未加口令的私钥恢复后仅由本机文件权限保护", "I understand that unencrypted keys will rely on local file permissions"))
-	}
 	if len(v.checked) > 0 {
 		a.importChecks(v.checked)
 	}
@@ -30,6 +27,9 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			c.Get()
 		}
 		mode := profile.DuplicatePolicy(slices.Index(policies, policy.Get()))
+		v.configOnly.Get()
+		v.replaceSecrets.Get()
+		req := v.request()
 		sel := v.snapshot()
 		base := a.data
 		summary := ui.NewSignal(a.tr("正在计算…", "Calculating…"))
@@ -44,12 +44,19 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				if err == nil {
 					plan, err = b.Plan(base, mode)
 				}
+				_, keys := req.resolve(plan, base)
+				required := approvals(plan, base, keys)
 				a.post(func() {
 					v.previewBusy = false
 					if next := v.pendingPreview; next != nil {
 						v.pendingPreview = nil
 						next()
 						return
+					}
+					if required != v.required.Peek() {
+						v.expose.Set(false)
+						v.keyConsent.Set(false)
+						v.required.Set(required)
 					}
 					if err != nil {
 						summary.Set(a.tr("请补齐用户名和跳板，检查冲突或取消勾选。", "Supply users and jumps, check conflicts or deselect rows."))
