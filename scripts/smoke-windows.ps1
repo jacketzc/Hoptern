@@ -17,8 +17,12 @@ if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path $desktop) -or
 $version = (Get-Content VERSION -Raw).Trim()
 $setup = (Resolve-Path "$Packages/Hoptern-$version-x64-Setup.exe").Path
 $archive = (Resolve-Path "$Packages/Hoptern-$version-windows-x64.zip").Path
-if ((Get-Item $setup).VersionInfo.ProductVersion -cne $version) {
-    throw 'Incorrect installer product version'
+# Inno writes the text into a space-padded version resource.
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo($setup)
+$numeric = $info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart, $info.ProductPrivatePart -join '.'
+$expected = python -c 'from scripts.release import versions; import sys; print(versions(sys.argv[1])[1])' $version
+if ($LASTEXITCODE -ne 0 -or $info.ProductVersion.TrimEnd(' ') -cne $version -or $numeric -cne $expected) {
+    throw "Expected $version ($expected), found '$($info.ProductVersion)' ($numeric)"
 }
 $root = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))).FullName
 $portable = Join-Path $root 'Portable'
