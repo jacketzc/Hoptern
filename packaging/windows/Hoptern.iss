@@ -2,6 +2,7 @@
 ; Stable across upgrades. Keep installed files separate from both user stores.
 AppId=jacketzc.Hoptern
 AppName=Hoptern
+SetupIconFile=..\..\assets\brand\hoptern.ico
 AppVersion={#AppVersion}
 AppPublisher=Hoptern
 AppPublisherURL=https://github.com/jacketzc/Hoptern
