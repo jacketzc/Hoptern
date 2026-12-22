@@ -1,0 +1,166 @@
+package xshell
+
+import (
+	"archive/zip"
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type member struct {
+	name string
+	body string
+	mode os.FileMode
+}
+
+func container(t *testing.T, entries ...member) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for _, entry := range entries {
+		h := &zip.FileHeader{Name: entry.name, Method: zip.Deflate}
+		h.SetMode(entry.mode)
+		dst, err := w.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dst.Write([]byte(entry.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestZIPPreview(t *testing.T) {
+	raw := container(t,
+		member{"Sessions/", "", os.ModeDir},
+		member{"Sessions/研发/测试/甲.XSH", session7 + "User=dev\nAuth=password", 0},
+		member{"Sessions/研发/测试/乙.xsh", session8, 0},
+		member{"Sessions/bad.xsh", "broken", 0},
+		member{"Keys/ignored", session7, 0},
+	)
+	file := fixture(t, t.TempDir(), "export.XTS", raw)
+	rows, err := Read([]string{file})
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("Read: %v, %d rows", err, len(rows))
+	}
+	if rows[0].Profile.Name != "甲" || rows[0].Profile.Group != "研发/测试" || rows[0].Version != "7.0" ||
+		rows[1].Profile.Name != "乙" || rows[1].Profile.Group != "研发/测试" || rows[1].Version != "8.0.1" ||
+		rows[0].Problem != "" || rows[1].Problem != "" || rows[2].Problem != "malformed" {
+		t.Fatal("unexpected ZIP preview")
+	}
+	files, err := os.ReadDir(filepath.Dir(file))
+	if err != nil || len(files) != 1 {
+		t.Fatal("unexpected extracted data")
+	}
+}
+
+func reject(t *testing.T, paths ...string) {
+	t.Helper()
+	if rows, err := Read(paths); err != errSource || rows != nil {
+		t.Fatal("expected a generic source error with no partial result")
+	}
+}
+
+func TestUnsafeArchive(t *testing.T) {
+	root := t.TempDir()
+	first := fixture(t, root, "valid.xsh", []byte(session7))
+	valid := member{"Sessions/ok.xsh", session8, 0}
+	for _, entry := range []member{
+		{"../bad.xsh", session7, 0},
+		{"bad/../file.txt", "", 0},
+		{"..\\bad.xsh", "", 0},
+		{"/abs.xsh", "", 0},
+		{"C:\\outside.xsh", "", 0},
+		{"\\\\host\\share\\bad.xsh", "", 0},
+		{"file:stream.xsh", "", 0},
+		{"name\x00.xsh", "", 0},
+		{strings.Repeat("a/", maxDepth) + "bad.xsh", "", 0},
+		{"link", "ok.xsh", os.ModeSymlink},
+		{"pipe.xsh", "", os.ModeNamedPipe},
+		{"more.ZIP", "", 0},
+		{"nested.XTS", "", 0},
+		{"hidden.xsh", string(container(t, valid)), 0},
+		{"big.xsh", strings.Repeat("x", maxSession+1), 0},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			bad := fixture(t, root, "bad.xts", container(t, valid, entry))
+			reject(t, first, bad)
+		})
+	}
+	zipData := container(t, valid)
+	corrupt := bytes.Clone(zipData)
+	central := bytes.Index(corrupt, []byte("PK\x01\x02"))
+	corrupt[central+16] ^= 1 // central directory CRC
+	for _, raw := range [][]byte{
+		[]byte(session8), []byte("PK\x03\x04"), container(t, member{"not-a-session.txt", session7, 0}),
+		zipData[:len(zipData)-1], corrupt,
+	} {
+		reject(t, first, fixture(t, root, "corrupt.xts", raw))
+	}
+	reject(t, first, fixture(t, root, "archive.xsh", zipData))
+}
+
+func TestBatchLimits(t *testing.T) {
+	dir := t.TempDir()
+	block := strings.Repeat("a", maxSession)
+	reject(t, fixture(t, dir, "large.xsh", []byte(block+"a")))
+	many := make([]member, maxEntries+1)
+	for i := range many {
+		many[i] = member{"file.xsh", session7, 0}
+	}
+	reject(t, fixture(t, dir, "count.xts", container(t, many...)))
+	// Small compressed input, with the same expansion budget shared across
+	// separately selected archives and individual files.
+	full := make([]member, maxTotal/maxSession)
+	for i := range full {
+		full[i] = member{"file.xsh", block, 0}
+	}
+	file := fixture(t, dir, "full.xts", container(t, full...))
+	reject(t, file, fixture(t, dir, "more.xsh", []byte(session8)))
+	// Enforce actual bytes even in the absence of size metadata.
+	var b batch
+	b.decoded = maxTotal - 1
+	if b.session(strings.NewReader("ab"), "", "more.xsh", nil) {
+		t.Fatal("read past remaining decompression budget")
+	}
+}
+
+func TestSourceSelection(t *testing.T) {
+	dir := t.TempDir()
+	reject(t)
+	reject(t, "")
+	reject(t, dir)
+	reject(t, fixture(t, dir, "file.txt", []byte(session7)))
+	reject(t, filepath.Join(dir, "missing.xsh"))
+}
+
+func TestRejectHardLinks(t *testing.T) {
+	root := t.TempDir()
+	file := fixture(t, root, "source.txt", []byte(session7))
+	link := filepath.Join(root, "linked.xsh")
+	if err := os.Link(file, link); err != nil {
+		t.Skipf("hard link unavailable: %v", err)
+	}
+	reject(t, link)
+	reject(t, root)
+}
+
+func TestRejectLinks(t *testing.T) {
+	outside := t.TempDir()
+	fixture(t, outside, "file.xsh", []byte(session8))
+	dir := t.TempDir()
+	fixture(t, dir, "ok.xsh", []byte(session7))
+	link := filepath.Join(dir, "linked")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	reject(t, dir)
+	reject(t, link)
+	reject(t, filepath.Join(link, "file.xsh"))
+}
