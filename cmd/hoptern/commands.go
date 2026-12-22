@@ -6,7 +6,6 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/jacketzc/Hoptern"
 	"github.com/jacketzc/Hoptern/assets"
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
@@ -43,10 +42,13 @@ func (a *app) menus() {
 		menu(a.tr("文件", "File"), func(m *ui.Menu) {
 			a.newMenu(m)
 			m.Separator()
+			m.Item(a.tr("导出配置…", "Export backup…")).OnClick(a.exportBackup)
+			m.Item(a.tr("导入配置…", "Import backup…")).OnClick(a.importBackup)
+			m.Separator()
 			if t := a.current.Peek(); t != nil {
 				m.Item(a.tr("关闭标签", "Close tab")).OnClick(func() { a.closeTab(t) })
 			}
-			m.Item(a.tr("退出", "Quit")).OnClick(a.w.Close)
+			m.Item(a.tr("退出", "Quit")).OnClick(a.requestQuit)
 		})
 		menu(a.tr("编辑", "Edit"), func(m *ui.Menu) {
 			m.Item(a.tr("查找连接", "Find connection")).OnClick(a.find)
@@ -75,16 +77,7 @@ func (a *app) menus() {
 			})
 		})
 		menu(a.tr("工具", "Tools"), func(m *ui.Menu) { m.Item(a.tr("设置", "Settings")).OnClick(a.settings) })
-		menu(a.tr("帮助", "Help"), func(m *ui.Menu) {
-			m.Item(a.tr("关于 Hoptern", "About Hoptern")).OnClick(func() {
-				a.show(&dialog{build: func() {
-					icon("hoptern", 40)
-					ui.Text("Hoptern   v" + hoptern.Version() + "\nLightweight SSH Workspace")
-					ui.Text(a.tr("复制 / 粘贴", "Copy / paste") + "  Ctrl+Shift+C / V")
-					ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
-				}})
-			})
-		})
+		menu(a.tr("帮助", "Help"), a.helpMenu)
 	})
 }
 

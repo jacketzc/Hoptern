@@ -53,11 +53,15 @@ func (a *app) startEdit(t *tab, e fileEntry, other bool) {
 	})
 }
 
+func validEditor(exe string) bool {
+	return filepath.IsAbs(exe) && filepath.Clean(exe) == exe && (filepath.Separator != '\\' || strings.EqualFold(filepath.Ext(exe), ".exe"))
+}
+
 func (a *app) launchEdit(c *editCopy, other bool) {
 	name, ctx := c.record.filename(c.dir), c.ctx
+	exe := a.data.Settings.Editor
 	opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("选择可信编辑程序", "Select a trusted editor executable")}
 	a.jobs.Go(func() {
-		var exe string
 		var err error
 		if other {
 			files, e := mygo.Dialog.Open(opts)
@@ -68,10 +72,10 @@ func (a *app) launchEdit(c *editCopy, other bool) {
 				err = e
 			} else {
 				exe = files[0]
-				if !filepath.IsAbs(exe) || filepath.Clean(exe) != exe || filepath.Separator == '\\' && !strings.EqualFold(filepath.Ext(exe), ".exe") {
-					err = os.ErrInvalid
-				}
 			}
+		}
+		if exe != "" && !validEditor(exe) {
+			err = os.ErrInvalid
 		}
 		if ctx.Err() != nil {
 			return
@@ -87,10 +91,10 @@ func (a *app) launchEdit(c *editCopy, other bool) {
 				}
 			}
 		}
-		if err == nil && !other {
+		if err == nil && exe == "" {
 			err = mygo.Shell.OpenPath(name)
 		}
-		if err == nil && other {
+		if err == nil && exe != "" {
 			// No shell, command line interpolation or remote arguments.
 			cmd := exec.Command(exe, name)
 			if err = cmd.Start(); err == nil {

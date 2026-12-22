@@ -126,6 +126,10 @@ func fontSizes() []string {
 func (a *app) preferences() {
 	p := a.data.Settings
 	a.language.Set(p.Language)
+	a.applyTransferSettings()
+	if a.w != nil {
+		a.syncTray()
+	}
 	a.applyTheme(p.Theme)
 	a.c.SetZoom(float32(p.Zoom) / 100)
 	for _, t := range a.tabs {

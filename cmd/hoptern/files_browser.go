@@ -66,7 +66,7 @@ type fileEntry struct {
 func (a *app) newFilePage(t *tab) *filePage {
 	pane := func(remote bool) *filePane {
 		return &filePane{
-			remote:     remote,
+			remote: remote, hidden: a.data.Settings.ShowHidden,
 			address:    ui.NewSignal(""),
 			filter:     ui.NewSignal(""),
 			status:     ui.NewSignal(""),
@@ -86,12 +86,16 @@ func (a *app) newFilePage(t *tab) *filePage {
 			}
 		}
 	}
+	split := a.fileSplit
+	if split == nil {
+		split = ui.NewSignal(float32(50))
+	}
 	return &filePage{
 		completed: completed,
 		started:   make(map[string]fileViewStamp),
 		maximized: ui.NewSignal[*filePane](nil),
 		local:     pane(false), remote: pane(true),
-		split: ui.NewSignal(float32(50)),
+		split: split,
 	}
 }
 

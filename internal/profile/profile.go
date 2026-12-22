@@ -26,6 +26,12 @@ type Profile struct {
 }
 
 type Settings struct {
+	RestoreWindow, Tray, HideOnClose         bool
+	ShowHidden, DoubleClickEdit              bool
+	FileLocalDir, FileRemoteDir, Editor      string
+	GlobalTransfers, HostTransfers           int
+	RateLimit                                int64
+	Notifications                            string
 	Terminal                                 Terminal
 	CopySelection, RightPaste, TerminalCtrlK bool
 	Algorithms                               [5]string
@@ -37,14 +43,26 @@ type Settings struct {
 	Zoom, Points                             int
 }
 
+func (s Settings) ValidExperience() bool {
+	return s.GlobalTransfers >= 1 && s.GlobalTransfers <= 64 && s.HostTransfers >= 1 && s.HostTransfers <= 64 && s.RateLimit >= 0 && (s.Notifications == "batch" || s.Notifications == "file" || s.Notifications == "off")
+}
+
+// Layout is machine-local and never part of portable preferences.
+type Layout struct {
+	SidebarHidden           bool
+	SidebarWidth, FileSplit float32
+}
+
 type Data struct {
-	Mappings []Mapping `json:",omitempty"`
-	Groups   []Group
-	Recent   []string
-	Retired  []Retired
-	Version  int
-	Profiles []Profile
-	Settings Settings
+	Layout     Layout
+	LegacyRate bool      `json:"-"`
+	Mappings   []Mapping `json:",omitempty"`
+	Groups     []Group
+	Recent     []string
+	Retired    []Retired
+	Version    int
+	Profiles   []Profile
+	Settings   Settings
 }
 
 var Invalid = errors.New("invalid SSH address or profile")
@@ -136,7 +154,7 @@ func (d Data) With(p Profile, remove bool) Data {
 
 // Keep an exclusive lock for the application lifetime to prevent lost updates.
 func Load(dir string) (Data, *os.File, error) {
-	d := Data{Version: 2, Settings: Settings{Zoom: 100, Points: 12}}
+	d := Data{Version: 2, Settings: Settings{Zoom: 100, Points: 12, RestoreWindow: true, GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch"}}
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return d, nil, e
 	}
@@ -166,10 +184,16 @@ func Load(dir string) (Data, *os.File, error) {
 	}
 	if e == nil {
 		var saved Data
+		// Pre-fill only new fields. Missing legacy dimensions still fail validation.
+		saved.Settings.RestoreWindow = true
 		e = json.Unmarshal(b, &saved)
 		if e == nil {
+			if saved.Settings.GlobalTransfers == 0 && saved.Settings.HostTransfers == 0 && saved.Settings.Notifications == "" {
+				saved.Settings.GlobalTransfers, saved.Settings.HostTransfers, saved.Settings.Notifications = 4, 2, "batch"
+				saved.LegacyRate = true
+			}
 			seen := map[string]bool{}
-			if (saved.Version != 1 && saved.Version != 2) || saved.Settings.Zoom < 75 || saved.Settings.Zoom > 200 || saved.Settings.Points < 8 || saved.Settings.Points > 32 {
+			if !saved.Settings.ValidExperience() || (saved.Version != 1 && saved.Version != 2) || saved.Settings.Zoom < 75 || saved.Settings.Zoom > 200 || saved.Settings.Points < 8 || saved.Settings.Points > 32 {
 				e = Invalid
 			}
 			for _, p := range saved.Profiles {

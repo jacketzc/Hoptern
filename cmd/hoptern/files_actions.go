@@ -39,7 +39,7 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 	})
 	other := t.files.other(p)
 	otherRev := other.rev
-	m.Item(a.transferVerb(p) + "    Ctrl+Enter").Disabled(none || !t.files.online || !p.ready() || !other.ready()).OnClick(func() {
+	m.Item(a.transferVerb(p) + "    " + a.keyText("transfer")).Disabled(none || !t.files.online || !p.ready() || !other.ready()).OnClick(func() {
 		if active() && other.rev == otherRev {
 			a.transferEntries(t, p, entries)
 		}
@@ -79,9 +79,9 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 	}
 	m.Separator()
 	item(a.tr("新建文件", "New file"), "touch", false)
-	item(a.tr("新建文件夹", "New folder")+"    Ctrl+Shift+N", "mkdir", false)
-	item(a.tr("重命名", "Rename")+"    F2", "rename", !one)
-	item(a.tr("移动到…", "Move to…")+"    F6", "move", none)
+	item(a.tr("新建文件夹", "New folder")+"    "+a.keyText("mkdir"), "mkdir", false)
+	item(a.tr("重命名", "Rename")+"    "+a.keyText("rename"), "rename", !one)
+	item(a.tr("移动到…", "Move to…")+"    "+a.keyText("move"), "move", none)
 	if p.remote {
 		if t.files.lease.CopyData == nil {
 			m.Item(a.tr("服务器不支持安全复制", "Safe server-side copy unavailable")).Disabled(true)
@@ -95,20 +95,20 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 	} else {
 		item(a.tr("复制到…", "Copy to…"), "copy", none)
 	}
-	item(a.tr("删除…", "Delete…")+"    Del", "delete", none)
-	item(a.tr("属性", "Properties")+"    Alt+Enter", "properties", !one)
+	item(a.tr("删除…", "Delete…")+"    "+a.keyText("delete"), "delete", none)
+	item(a.tr("属性", "Properties")+"    "+a.keyText("properties"), "properties", !one)
 	item(a.tr("修改权限…", "Permissions…"), "chmod", none)
 	m.Separator()
 	m.Submenu(a.tr("位置", "Go"), func(m *ui.Menu) {
-		m.Item(a.tr("后退", "Back") + "    Alt+←").Disabled(p.index < 1).OnClick(func() { a.fileHistory(t, p, -1) })
-		m.Item(a.tr("前进", "Forward") + "    Alt+→").Disabled(p.index+1 >= len(p.history)).OnClick(func() { a.fileHistory(t, p, 1) })
-		m.Item(a.tr("上级", "Parent") + "    Alt+↑").OnClick(func() { a.readFiles(t, p, filePaths(p.remote).Dir(p.dir)) })
+		m.Item(a.tr("后退", "Back") + "    " + a.keyText("back")).Disabled(p.index < 1).OnClick(func() { a.fileHistory(t, p, -1) })
+		m.Item(a.tr("前进", "Forward") + "    " + a.keyText("forward")).Disabled(p.index+1 >= len(p.history)).OnClick(func() { a.fileHistory(t, p, 1) })
+		m.Item(a.tr("上级", "Parent") + "    " + a.keyText("parent")).OnClick(func() { a.readFiles(t, p, filePaths(p.remote).Dir(p.dir)) })
 		m.Separator()
 		a.filePlacesMenu(m, t, p)
 	})
-	m.Item(a.tr("刷新", "Refresh") + "    F5").OnClick(func() { a.readFiles(t, p, p.dir) })
-	m.Item(a.tr("名称筛选", "Filter by name") + "    Ctrl+F").OnClick(func() { a.fileFilter(t, p) })
-	m.Item(a.tr("显示隐藏项", "Show hidden") + "    Ctrl+H").Checked(p.hidden).OnClick(func() { a.toggleHidden(t, p) })
+	m.Item(a.tr("刷新", "Refresh") + "    " + a.keyText("refresh")).OnClick(func() { a.readFiles(t, p, p.dir) })
+	m.Item(a.tr("名称筛选", "Filter by name") + "    " + a.keyText("filter")).OnClick(func() { a.fileFilter(t, p) })
+	m.Item(a.tr("显示隐藏项", "Show hidden") + "    " + a.keyText("hidden")).Checked(p.hidden).OnClick(func() { a.toggleHidden(t, p) })
 	m.Submenu(a.tr("列", "Columns"), func(m *ui.Menu) { a.columnMenu(m, p, width) })
 	m.Item(a.tr("最大化或还原", "Maximize or restore")).OnClick(func() { t.files.togglePane(p) })
 }
@@ -275,6 +275,8 @@ func (a *app) activateFile(t *tab, p *filePane, e fileEntry) {
 		a.readFiles(t, p, e.path)
 	case !e.Mode().IsRegular():
 		a.fileProperties(t, p, e)
+	case p.remote && a.data.Settings.DoubleClickEdit:
+		a.startEdit(t, e, false)
 	case p.remote:
 		a.sendFiles(t, p, []string{e.path}, t.files.local.dir)
 	default:

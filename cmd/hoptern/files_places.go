@@ -58,14 +58,28 @@ func (a *app) placesJob(work func()) {
 
 func (a *app) loadPlaces(t *tab, p *filePane) {
 	f := t.files
+	first := !p.loaded
 	open := func(previous string) {
+		preferred := ""
+		if first {
+			preferred = a.data.Settings.FileLocalDir
+			if p.remote {
+				preferred = a.data.Settings.FileRemoteDir
+			}
+			if !p.validPlace(preferred) {
+				preferred = ""
+			}
+		}
 		if p.remote {
 			requested := f.requestedDir
+			if requested == "" {
+				requested = preferred
+			}
 			f.requestedDir = ""
 			a.readPreferredFiles(t, p, requested, previous)
 			return
 		}
-		a.readFiles(t, p, previous)
+		a.readPreferredFiles(t, p, preferred, previous)
 	}
 	if p.loaded || t.actual.ID == "" || a.dir == "" {
 		open(p.dir)

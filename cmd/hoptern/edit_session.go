@@ -64,11 +64,17 @@ func (a *app) stopEdits(id string) {
 	}
 }
 
-func (a *app) pendingEdits() int {
+func (a *app) pendingEdits() int { return a.countPendingEdits(nil) }
+
+func (a *app) countPendingEdits(fresh map[string]string) int {
 	n := 0
 	if a.edits != nil {
 		for _, c := range a.edits.copies {
-			if c.record.Uploaded != "" && (c.latest != c.record.Uploaded || c.taskID != "") {
+			digest := c.latest
+			if fresh != nil {
+				digest = fresh[c.record.filename(c.dir)]
+			}
+			if c.record.Uploaded != "" && (digest != c.record.Uploaded || c.taskID != "") {
 				n++
 			}
 		}

@@ -50,7 +50,19 @@ func tool(name, label string, n int, click func()) {
 func (a *app) mount() {
 	a.c = ui.Current()
 	a.watchQueue()
-	a.sidebar = ui.NewSignal(true)
+	layout := a.data.Layout
+	if !a.data.Settings.RestoreWindow {
+		layout = profile.Layout{}
+	}
+	if layout.SidebarWidth < 190 || layout.SidebarWidth > 2000 {
+		layout.SidebarWidth = 248
+	}
+	if layout.FileSplit < 1 || layout.FileSplit > 99 {
+		layout.FileSplit = 50
+	}
+	a.sidebar = ui.NewSignal(!layout.SidebarHidden)
+	a.sidebarWidth = ui.NewSignal(layout.SidebarWidth)
+	a.fileSplit = ui.NewSignal(layout.FileSplit)
 	a.modal = ui.NewSignal(false)
 	a.theme = ui.NewSignal[*ui.Theme](nil)
 	a.current = ui.NewSignal[*tab](nil)
@@ -74,7 +86,7 @@ func (a *app) mount() {
 	if n := a.pendingTasks(""); n > 0 {
 		a.notice.Set(message{text: fmt.Sprintf(a.tr("传输页有 %d 项待处理", "%d pending in Transfers"), n)})
 	}
-	width := ui.NewSignal(float32(248))
+	width := a.sidebarWidth
 	ui.Themed(func() *ui.Theme {
 		if t := a.theme.Get(); t != nil {
 			return t
@@ -437,6 +449,13 @@ func (a *app) status() {
 			}
 			return t.state.Get() + "   " + endpoint(t.p)
 		}).Style(s.Grow(1), s.SingleLine(true))
+		ui.Show(func() bool {
+			a.revision.Get()
+			t := a.current.Get()
+			return t != nil && t.recording != nil && t.recording.Get()
+		}, func() {
+			ui.Text(a.tr("● 记录中 · 停止", "● Logging · Stop")).Style(s.TextColor(danger), s.Cursor(s.CursorPointer)).OnClick(func() { a.current.Peek().stopRecording() })
+		})
 		ui.Show(a.probing, func() {
 			ui.Text(a.tr("测试中 · 取消", "Testing · Cancel")).Style(s.NoShrink(true), s.TextColor(accent), s.Cursor(s.CursorPointer)).OnClick(func() {
 				if a.testing != nil {
@@ -474,6 +493,7 @@ func (a *app) tabMenu(m *ui.Menu, t *tab) {
 			m.Item(a.tr("文件管理 · 请先保存档案", "Files · save profile first")).OnClick(func() { a.saveTemporary(t) })
 		}
 	}
+	a.recordingMenu(m, t)
 	m.Item(a.tr("复制当前会话", "Duplicate session")).OnClick(func() { a.reopen(t, false) })
 	if t.local == nil {
 		if t.details != "" {

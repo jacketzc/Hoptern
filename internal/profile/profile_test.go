@@ -91,3 +91,41 @@ func TestProfileLockRejectsSymlink(t *testing.T) {
 		t.Fatalf("lock created outside profile: %v", err)
 	}
 }
+
+func TestExperienceDefaultsAndMigration(t *testing.T) {
+	dir := t.TempDir()
+	check := func() Data {
+		t.Helper()
+		d, f, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		p := d.Settings
+		if !p.RestoreWindow || p.Tray || p.HideOnClose || p.ShowHidden || p.DoubleClickEdit || p.GlobalTransfers != 4 || p.HostTransfers != 2 || p.RateLimit != 0 || p.Notifications != "batch" {
+			t.Fatalf("defaults %+v", p)
+		}
+		return d
+	}
+	check()
+	if err := os.WriteFile(filepath.Join(dir, "profiles.json"), []byte(`{"Version":2,"Settings":{"Zoom":125,"Points":14,"Language":"zh","RightPaste":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := check()
+	if !d.LegacyRate || !d.Settings.RightPaste || d.Settings.Points != 14 || d.Settings.Zoom != 125 || d.Settings.Language != "zh" {
+		t.Fatal("old preferences lost")
+	}
+	d.Settings.RestoreWindow = false
+	d.Settings.HostTransfers = 3
+	if err := d.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, lock, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if got.LegacyRate || got.Settings.RestoreWindow || got.Settings.HostTransfers != 3 {
+		t.Fatal("explicit preferences lost")
+	}
+}
