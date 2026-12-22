@@ -224,6 +224,7 @@ func (a *app) treeContents() {
 			}).ContextMenu(func(m *ui.Menu) {
 				m.Item(a.tr("新建子组", "New subgroup")).OnClick(func() { a.groupDialog("", path+"/") })
 				m.Item(a.tr("重命名或移动", "Rename or move")).OnClick(func() { a.groupDialog(path, path) })
+				m.Item(a.tr("导出分组…", "Export group…")).OnClick(func() { a.exportSelection(nil, path) })
 				m.Item(a.tr("删除组及内容", "Delete group and contents")).OnClick(func() { a.deleteProfiles(nil, path) })
 			}).Children(func() {
 				if g.Folded {
@@ -248,6 +249,7 @@ func (a *app) treeContents() {
 }
 
 func (a *app) extraNode(m *ui.Menu, p profile.Profile) {
+	m.Item(a.tr("导出连接…", "Export connection…")).OnClick(func() { a.exportSelection(map[string]bool{p.ID: true}, "") })
 	fav := a.tr("收藏", "Add favorite")
 	if p.Favorite {
 		fav = a.tr("移除收藏", "Remove favorite")
@@ -274,6 +276,7 @@ func (a *app) extraNode(m *ui.Menu, p profile.Profile) {
 		bump(a.treeRev)
 	})
 	if len(a.marked) > 0 {
+		m.Item(fmt.Sprintf(a.tr("导出所选 (%d)…", "Export selected (%d)…"), len(a.marked))).OnClick(func() { a.exportSelection(a.marked, "") })
 		m.Item(fmt.Sprintf(a.tr("删除所选 (%d)", "Delete selected (%d)"), len(a.marked))).OnClick(func() { a.deleteProfiles(a.marked, "") })
 	}
 }
