@@ -1,0 +1,182 @@
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/archive"
+	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/xshell"
+)
+
+type importSource struct {
+	archive.Payload
+	xshell bool
+	routes map[string]bool
+	failed []string
+}
+
+func fromXshell(records []xshell.Record) importSource {
+	src := importSource{xshell: true, routes: map[string]bool{}}
+	src.Backup.Version = 1
+	src.Auth = map[string]archive.Secret{}
+	for _, r := range records {
+		p := r.Profile
+		if r.Problem != "" {
+			src.failed = append(src.failed, r.Problem)
+			continue
+		}
+		if r.NeedsAuth {
+			p.Auth = "pending"
+		}
+		src.routes[p.ID] = r.NeedsJump
+		src.Backup.Profiles = append(src.Backup.Profiles, profile.BackupProfile{ID: p.ID, Name: p.Name, Group: p.Group, Host: p.Host, User: p.User, Port: p.Port, Auth: p.Auth, Keepalive: p.Keepalive, Timeout: p.Timeout})
+	}
+	return src
+}
+
+func (a *app) importBackup() {
+	page := ui.NewSignal(0)
+	a.show(&dialog{form: true, compact: true, build: func() {
+		a.formHeader(a.tr("导入", "Import"), "download", page, a.tr("选择来源", "Choose source"))
+		formPages(page, func(int) {
+			ui.Text(a.tr("可直接拖入连接树。Xshell 仅导入连接信息，不读取保存的密码、密钥路径或脚本。", "You can also drop onto Connections. Xshell passwords, key paths and scripts are ignored.")).Style(s.Width(s.Fill))
+			pick := func(dir bool) {
+				opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("选择备份或会话", "Select backup or sessions"), Directory: dir, Multiple: !dir}
+				if !dir {
+					opts.Filters = []mygo.FileFilter{{Name: "Hoptern / Xshell", Extensions: []string{"hoptern", "json", "xts", "xsh"}}}
+				}
+				a.finish()
+				a.jobs.Go(func() {
+					names, err := mygo.Dialog.Open(opts)
+					a.post(func() {
+						if err != nil {
+							a.badImport()
+							return
+						}
+						a.importFiles(names)
+					})
+				})
+			}
+			formButton(a.tr("选择文件…", "Choose files…"), func() { pick(false) })
+			formButton(a.tr("选择 Xshell 会话目录…", "Choose Xshell Sessions folder…"), func() { pick(true) })
+		})
+		formFooter(a.cancelButton)
+	}})
+}
+
+func (a *app) badImport() {
+	a.notice.Set(failure(a.tr("文件无效或无法读取。Xshell 请改选 .xsh 或 Sessions 目录。", "Invalid or unreadable file. For Xshell, try .xsh files or a Sessions folder.")))
+}
+
+func (a *app) importFiles(paths []string) {
+	if a.closing || a.writing || len(paths) == 0 {
+		return
+	}
+	names := slices.Clone(paths)
+	for _, name := range names {
+		if !filepath.IsAbs(name) {
+			a.badImport()
+			return
+		}
+	}
+	ext := strings.ToLower(filepath.Ext(names[0]))
+	a.jobs.Go(func() {
+		var src importSource
+		var err error
+		switch {
+		case len(names) == 1 && ext == ".hoptern":
+			raw, e := readBounded(names[0], archive.Limit)
+			if e == nil {
+				a.post(func() { a.unlockBackup(raw) })
+				return
+			}
+			err = e
+		case len(names) == 1 && ext == ".json":
+			src.Backup, err = readBackup(names[0])
+		default:
+			rows, e := xshell.Read(names)
+			src, err = fromXshell(rows), e
+		}
+		if err != nil {
+			a.post(a.badImport)
+			return
+		}
+		missing := missingPaths(src.Backup)
+		a.post(func() {
+			if !a.closing {
+				a.previewImport(src, missing)
+			}
+		})
+	})
+}
+
+func (a *app) unlockBackup(raw []byte) {
+	page, password, visible := ui.NewSignal(0), ui.NewSignal(""), ui.NewSignal(false)
+	problem := ui.NewSignal(message{})
+	owner := &dialog{form: true, compact: true}
+	busy := false
+	owner.build = func() {
+		a.formHeader(a.tr("解密备份", "Unlock backup"), "download", page, "Hoptern")
+		formPages(page, func(int) {
+			ui.Dynamic(func() { formField(a.tr("备份密码", "Password"), password).Password(!visible.Get()) })
+			ui.Checkbox(visible, a.tr("显示密码", "Show password"))
+		})
+		formFooter(func() {
+			formMessage(problem)
+			a.cancelButton()
+			primaryAction(a.tr("解密", "Unlock")).OnClick(func() {
+				if busy {
+					return
+				}
+				busy = true
+				pass := password.Peek()
+				password.Set("")
+				problem.Set(message{text: a.tr("正在校验…", "Verifying…")})
+				a.jobs.Go(func() {
+					p, err := archive.Decode(raw, pass)
+					var missing []backupPath
+					if err == nil {
+						missing = missingPaths(p.Backup)
+					}
+					a.post(func() {
+						busy = false
+						if a.closing || !a.modal.Peek() || len(a.dialogs) == 0 || a.dialogs[0] != owner {
+							return
+						}
+						if err != nil {
+							problem.Set(failure(a.tr("密码错误、备份损坏或不受支持", "Incorrect password, damaged or unsupported backup")))
+							return
+						}
+						a.previewImport(importSource{Payload: p}, missing)
+						a.finish()
+					})
+				})
+			})
+		})
+	}
+	a.show(owner)
+}
+
+func (a *app) importResult(plan profile.ImportPlan, r importCredentials) {
+	skipped, pending := r.unchecked, 0
+	for src, id := range plan.IDs {
+		if plan.Skipped[src] {
+			skipped++
+			continue
+		}
+		if p, ok := plan.Data.Find(id); ok && p.Method() == "pending" {
+			pending++
+		}
+	}
+	if skipped+pending+r.failed == 0 {
+		a.notice.Set(message{a.tr("配置已导入", "Configuration imported"), passed})
+		return
+	}
+	a.ask(fmt.Sprintf(a.tr("已写入连接 %d（待补 %d） · 跳过 %d · 失败 %d", "Profiles saved %d (pending %d) · Skipped %d · Failed %d"), len(plan.IDs)-skipped+r.unchecked, pending, skipped, r.failed), a.tr("知道了", "OK"), func() {}, nil)
+}

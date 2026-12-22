@@ -162,7 +162,7 @@ func (d *Data) migrate() error {
 			return Invalid
 		}
 		switch p.Method() {
-		case "password", "agent", "interactive":
+		case "password", "agent", "interactive", "pending":
 			if p.KeyPath != "" {
 				return Invalid
 			}

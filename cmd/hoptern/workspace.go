@@ -147,7 +147,7 @@ func (a *app) tree() {
 			a.search = ui.TextInput(a.query).Placeholder(a.tr("查找连接", "Find connections")).Search().Style(s.Grow(1), s.MinWidth(0))
 			tool("search", a.tr("查找连接", "Find connections"), 16, a.find)
 		})
-		ui.Column().Role(ui.RoleListBox).Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).Children(func() {
+		ui.Column().Role(ui.RoleListBox).Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).OnFileDrop(a.importFiles).Children(func() {
 			ui.Dynamic(a.treeContents)
 		})
 	})

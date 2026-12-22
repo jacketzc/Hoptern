@@ -203,6 +203,8 @@ func (a *app) editor(p profile.Profile) {
 				formRow(a.tr("认证方式", "Authentication"), func() {
 					ui.SelectNamed(auth, []string{"password", "key", "agent", "interactive"}, func(v string) string {
 						switch v {
+						case "pending":
+							return a.tr("待补充", "Pending")
 						case "password":
 							return a.tr("密码", "Password")
 						case "key":

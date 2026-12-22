@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,11 +9,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/archive"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/storage"
@@ -24,52 +23,7 @@ var backupFilter = []mygo.FileFilter{{Name: "Hoptern JSON", Extensions: []string
 
 const backupLimit = 16 << 20
 
-func (a *app) exportBackup() {
-	profiles, favorites, mappings, prefs := ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true)
-	page, problem := ui.NewSignal(0), ui.NewSignal(message{})
-	title := a.tr("导出配置", "Export configuration")
-	a.show(&dialog{form: true, compact: true, build: func() {
-		a.formHeader(title, "upload", page, a.tr("备份内容", "Backup contents"))
-		formPages(page, func(int) {
-			ui.Checkbox(profiles, a.tr("SSH 档案及分组", "SSH profiles and groups"))
-			ui.Checkbox(favorites, a.tr("收藏的连接", "Favorite connections"))
-			ui.Checkbox(mappings, a.tr("端口映射", "Port mappings"))
-			ui.Checkbox(prefs, a.tr("偏好设置（含本地程序和参数）", "Preferences including programs and arguments"))
-			ui.Text(a.tr("JSON 不加密。包含所选项的地址和路径，不含密码、私钥内容或系统凭据。请检查参数是否含有敏感信息。", "JSON is unencrypted. It may include addresses and paths. Passwords, key contents and vault references are excluded. Check arguments for sensitive data.")).Style(s.TextColor(formHint), s.Width(s.Fill))
-		})
-		formFooter(func() {
-			formMessage(problem)
-			a.cancelButton()
-			primaryAction(a.tr("另存为…", "Save as…")).OnClick(func() {
-				b := a.data.Backup(profile.BackupParts{Profiles: profiles.Peek(), Favorites: favorites.Peek(), Mappings: mappings.Peek(), Preferences: prefs.Peek()})
-				if len(b.Profiles)+len(b.Groups)+len(b.Favorites)+len(b.Mappings) == 0 && b.Preferences == nil {
-					problem.Set(failure(a.tr("请选择非空项目", "Select a non-empty category")))
-					return
-				}
-				a.finish()
-				opts := mygo.SaveDialogOptions{Parent: a.w, Title: title, DefaultPath: time.Now().Format("Hoptern-Backup-20060102.json"), Filters: backupFilter, CreateDirectories: true}
-				a.jobs.Go(func() {
-					name, err := mygo.Dialog.Save(opts)
-					if err == nil && name == "" {
-						return
-					}
-					if err == nil {
-						err = saveBackup(name, b, a.dir, a.storageDir())
-					}
-					a.post(func() {
-						if err != nil {
-							a.notice.Set(failure(a.tr("无法导出，请检查内容及保存位置", "Export failed. Check contents and destination.")))
-							return
-						}
-						a.notice.Set(message{a.tr("已导出配置", "Configuration exported"), passed})
-					})
-				})
-			})
-		})
-	}})
-}
-
-func saveBackup(name string, b profile.Backup, roots ...string) error {
+func checkDestination(name string, roots ...string) error {
 	// The save dialog must not turn an export into an edit of the live stores.
 	dir, err := filepath.EvalSymlinks(filepath.Dir(name))
 	if err != nil {
@@ -84,6 +38,23 @@ func saveBackup(name string, b profile.Backup, roots ...string) error {
 			return profile.Invalid
 		}
 	}
+	return nil
+}
+
+func saveEncrypted(name string, raw []byte, roots ...string) error {
+	if err := checkDestination(name, roots...); err != nil {
+		return err
+	}
+	if len(raw) == 0 || len(raw) > archive.Limit {
+		return profile.Invalid
+	}
+	return storage.Write(name, raw)
+}
+
+func saveBackup(name string, b profile.Backup, roots ...string) error {
+	if err := checkDestination(name, roots...); err != nil {
+		return err
+	}
 	raw, err := json.MarshalIndent(b, "", "  ")
 	if err != nil || len(raw) >= backupLimit {
 		return profile.Invalid
@@ -95,20 +66,28 @@ func saveBackup(name string, b profile.Backup, roots ...string) error {
 }
 
 func readBackup(name string) (profile.Backup, error) {
-	info, err := os.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > backupLimit {
-		return profile.Backup{}, profile.Invalid
-	}
-	f, err := os.Open(name)
+	raw, err := readBounded(name, backupLimit)
 	if err != nil {
 		return profile.Backup{}, err
 	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, backupLimit+1))
-	if err != nil || len(raw) > backupLimit {
-		return profile.Backup{}, profile.Invalid
-	}
 	return profile.DecodeBackup(raw)
+}
+
+func readBounded(name string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, profile.Invalid
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(raw)) > limit {
+		return nil, profile.Invalid
+	}
+	return raw, nil
 }
 
 // Always keep missing and foreign absolute paths editable. Never resolve them
@@ -170,42 +149,14 @@ func replacePaths(b profile.Backup, replacements map[backupPath]string) (profile
 	return b, err
 }
 
-func (a *app) importBackup() {
-	opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("导入配置", "Import configuration"), Filters: backupFilter}
-	base := a.data
-	a.jobs.Go(func() {
-		names, err := mygo.Dialog.Open(opts)
-		if err == nil && len(names) == 0 {
-			return
-		}
-		var b profile.Backup
-		var summary profile.BackupSummary
-		var missing []backupPath
-		if err == nil {
-			b, err = readBackup(names[0])
-		}
-		if err == nil {
-			_, summary, err = b.Merge(base, profile.Skip)
-			if errors.Is(err, profile.ErrReference) {
-				// A colliding name may still be imported as an independent copy.
-				_, summary, err = b.Merge(base, profile.Rename)
-				summary.New -= summary.Duplicate
-			}
-		}
-		if err == nil {
-			missing = missingPaths(b)
-		}
-		a.post(func() {
-			if err != nil {
-				a.notice.Set(failure(a.tr("备份无效、档案引用缺失或无法读取", "Invalid or unreadable backup, or missing profile references")))
-				return
-			}
-			a.reviewBackup(b, summary, missing)
-		})
-	})
+func (a *app) reviewBackup(b profile.Backup, _ profile.BackupSummary, missing []backupPath) {
+	a.previewImport(importSource{Payload: archive.Payload{Backup: b}}, missing)
 }
 
-func (a *app) reviewBackup(b profile.Backup, summary profile.BackupSummary, missing []backupPath) {
+func (a *app) previewImport(src importSource, missing []backupPath) {
+	b := src.Backup
+	view := newImportView(src)
+	base := a.data
 	page, problem := ui.NewSignal(0), ui.NewSignal(message{})
 	policies := []string{a.tr("跳过", "Skip"), a.tr("重命名副本", "Rename copies"), a.tr("覆盖", "Overwrite")}
 	policy := ui.NewSignal(policies[0])
@@ -225,10 +176,13 @@ func (a *app) reviewBackup(b profile.Backup, summary profile.BackupSummary, miss
 	if len(missing) > 0 {
 		labels = append(labels, a.tr("重选路径", "Replace paths"))
 	}
+	if src.xshell {
+		labels = append(labels, a.tr("批量补充", "Batch edit"))
+	}
 	a.show(&dialog{form: true, build: func() {
 		a.formHeader(a.tr("导入配置", "Import configuration"), "download", page, labels...)
 		formPages(page, func(n int) {
-			if n == 1 {
+			if n == 1 && len(missing) > 0 {
 				ui.Text(a.tr("输入本机绝对路径，也可保留原值，稍后在连接或设置中修改。", "Enter a local absolute path or leave unchanged and update later in the editor or preferences.")).Style(s.TextColor(formHint), s.Width(s.Fill))
 				for _, p := range missing {
 					ui.Text(p.name).Tooltip(p.name).Style(s.Width(s.Fill), s.SingleLine(true))
@@ -242,11 +196,16 @@ func (a *app) reviewBackup(b profile.Backup, summary profile.BackupSummary, miss
 				}
 				return
 			}
-			ui.Text(fmt.Sprintf(a.tr("档案新增 %d · 重复 %d · 映射 %d · 收藏 %d · 待重选路径 %d", "New profiles %d · Duplicates %d · Mappings %d · Favorites %d · Paths to review %d"), summary.New, summary.Duplicate, len(b.Mappings), len(b.Favorites), len(missing))).Style(s.Width(s.Fill))
+			if n > 0 {
+				a.batchImport(view, problem)
+				return
+			}
+			a.importRows(view, policy, policies)
 			ui.Text(a.tr("导入后不会连接。导入的映射不自动启动。", "Import opens no connections. Imported mappings have automatic start disabled.")).Style(s.TextColor(formHint), s.Width(s.Fill))
 			formRow(a.tr("重复项", "Duplicates"), func() { ui.Select(policy, policies).Style(formControl(), s.Width(s.Fill)) })
 			ui.Dynamic(func() {
 				if policy.Get() == policies[2] {
+					ui.Checkbox(view.replaceSecrets, a.tr("同时覆盖已有连接的凭据和私钥", "Also replace credentials and keys on existing profiles"))
 					ui.Checkbox(overwrite, a.tr("确认覆盖重复项。身份变更将解除原凭据绑定。", "Overwrite duplicates and retire credentials if identity changes."))
 				}
 			})
@@ -283,7 +242,19 @@ func (a *app) reviewBackup(b profile.Backup, summary profile.BackupSummary, miss
 					problem.Set(failure(a.tr("请先确认上方选项", "Confirm the options above first")))
 					return
 				}
-				candidate := b
+				if !sameImportBase(base, a.data) {
+					problem.Set(failure(a.tr("配置已变化，请重新预览", "Configuration changed. Reopen preview.")))
+					return
+				}
+				candidate, err := view.selection()
+				if err != nil {
+					problem.Set(failure(a.tr("请检查用户名、跳板、路径和所选连接", "Check user, jump, paths and selection")))
+					return
+				}
+				if len(view.src.Keys) > 0 && !view.configOnly.Peek() && !view.keyConsent.Peek() {
+					problem.Set(failure(a.tr("请先确认私钥保护方式", "Confirm key protection first")))
+					return
+				}
 				if !usePrefs.Peek() {
 					candidate.Preferences = nil
 				}
@@ -291,7 +262,7 @@ func (a *app) reviewBackup(b profile.Backup, summary profile.BackupSummary, miss
 				for key, input := range fields {
 					paths[key] = input.Peek()
 				}
-				a.applyBackup(candidate, mode, paths, problem)
+				a.applyBackup(candidate, mode, paths, problem, view.request())
 			})
 		})
 	}})
@@ -344,6 +315,13 @@ func validateImport(d profile.Data) error {
 				*key = filepath.Join(os.TempDir(), "unresolved")
 			}
 		}
+		// A pending profile may be saved but remote.Validate still blocks any
+		// real connection until the user chooses a method in the editor.
+		for _, auth := range []*string{&target.Auth, &target.Jump.Auth} {
+			if *auth == "pending" {
+				*auth = "interactive"
+			}
+		}
 		if err := remote.Validate(target); err != nil {
 			return err
 		}
@@ -393,7 +371,7 @@ func (a *app) importBusy(next profile.Data) bool {
 	return false
 }
 
-func (a *app) applyBackup(b profile.Backup, mode profile.DuplicatePolicy, paths map[backupPath]string, problem *ui.Signal[message]) {
+func (a *app) applyBackup(b profile.Backup, mode profile.DuplicatePolicy, paths map[backupPath]string, problem *ui.Signal[message], req importCredentials) {
 	if a.writing || a.closing {
 		return
 	}
@@ -402,15 +380,19 @@ func (a *app) applyBackup(b profile.Backup, mode profile.DuplicatePolicy, paths 
 	problem.Set(message{text: a.tr("正在校验…", "Validating…")})
 	a.jobs.Go(func() {
 		b, err := replacePaths(b, paths)
+		var plan profile.ImportPlan
 		var next profile.Data
 		if err == nil {
-			next, _, err = b.Merge(base, mode)
+			plan, err = b.Plan(base, mode)
+			next = plan.Data
 		}
 		if err == nil {
 			err = validateImport(next)
 		}
+		secrets, keys := req.resolve(plan, base)
+		guard := guardRestore(next, secrets, keys)
 		a.post(func() {
-			if err != nil || a.importBusy(next) {
+			if err != nil || !sameImportBase(base, a.data) || a.importBusy(guard) {
 				a.writing = false
 				a.save() // Flush any recent connections queued during validation.
 				text := a.tr("请检查路径、设置和引用，或选择重命名副本。", "Check paths, preferences and references, or rename copies.")
@@ -426,10 +408,11 @@ func (a *app) applyBackup(b profile.Backup, mode profile.DuplicatePolicy, paths 
 			case <-a.saves:
 			default:
 			}
-			a.saves <- writeRequest{previous: base, data: next, complete: func(saved profile.Data, err error) {
+			a.saves <- writeRequest{previous: base, data: next, secrets: secrets, keys: keys, complete: func(saved profile.Data, err error) {
 				a.writing = false
 				if err != nil {
-					problem.Set(failure(a.tr("导入失败，原配置未变", "Import failed. Original configuration retained.")))
+					a.data.Retired = saved.Retired
+					problem.Set(failure(a.tr("导入失败，原配置未变。检查凭据库和目录后重试，或仅恢复配置。", "Import failed. Original configuration retained. Check vault and folders, retry or choose configuration only.")))
 					a.save()
 					return
 				}
@@ -449,7 +432,7 @@ func (a *app) applyBackup(b profile.Backup, mode profile.DuplicatePolicy, paths 
 				bump(a.mappingRev)
 				bump(a.revision)
 				a.save()
-				a.notice.Set(message{a.tr("配置已导入", "Configuration imported"), passed})
+				a.importResult(plan, req)
 			}}
 		})
 	})
