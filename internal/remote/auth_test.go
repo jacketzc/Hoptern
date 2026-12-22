@@ -5,16 +5,13 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
-	"net"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jacketzc/Hoptern/internal/agenttest"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -37,40 +34,9 @@ func openWith(t *testing.T, m *Manager, target Target, p Prompts) *Shell {
 	return s
 }
 
-// Keep the Unix socket name short even with a long disk-backed TMPDIR.
-func agentSocket(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "hoptern-agent-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	socket := filepath.Join(dir, "agent.sock")
-	t.Cleanup(func() { os.Remove(socket); os.Remove(dir) })
-	return socket
-}
-
-// Use a dedicated foreground OpenSSH agent.
 func tempAgent(t *testing.T, keys ...any) []string {
 	t.Helper()
-	t.Setenv("SSH_AUTH_SOCK", "")
-	bin, err := exec.LookPath("ssh-agent")
-	if err != nil {
-		t.Skip("OpenSSH ssh-agent unavailable")
-	}
-	socket := agentSocket(t)
-	cmd := exec.Command(bin, "-D", "-a", socket)
-	cmd.Env = []string{"HOME=" + filepath.Dir(socket)}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	var conn net.Conn
-	eventually(t, func() bool {
-		conn, err = net.Dial("unix", socket)
-		return err == nil
-	})
-	defer conn.Close()
-	client := agent.NewClient(conn)
+	client := startAgent(t)
 	var want []string
 	for _, key := range keys {
 		if err := client.Add(agent.AddedKey{PrivateKey: key, Comment: rand.Text()}); err != nil {
@@ -82,7 +48,6 @@ func tempAgent(t *testing.T, keys ...any) []string {
 		}
 		want = append(want, ssh.FingerprintSHA256(s.PublicKey()))
 	}
-	t.Setenv("SSH_AUTH_SOCK", socket)
 	got, err := AgentIdentities(t.Context())
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatal("agent list", err)
@@ -95,7 +60,7 @@ func TestAgentSelection(t *testing.T) {
 	m := manager(t, t.TempDir())
 	target := p.target
 	target.Auth = "agent"
-	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Setenv("SSH_AUTH_SOCK", agenttest.Socket(t))
 	if _, err := AgentIdentities(t.Context()); !errors.Is(err, errAgent) {
 		t.Fatal("missing agent", err)
 	}
@@ -255,14 +220,7 @@ func TestNoUnauthenticatedSuccess(t *testing.T) {
 }
 
 func TestCancelUnresponsiveAgent(t *testing.T) {
-	socket := agentSocket(t)
-	t.Setenv("SSH_AUTH_SOCK", socket)
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	l.SetDeadline(time.Now().Add(3 * time.Second))
+	l := agenttest.Listen(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)

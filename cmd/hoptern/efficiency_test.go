@@ -48,9 +48,10 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	a, w := fixtureWindow(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ENV", "")
-	t.Setenv("HISTFILE", "/dev/null")
-	a.data.Settings.LocalShell = "/bin/sh"
+	t.Setenv("HISTFILE", os.DevNull)
+	a.data.Settings.LocalShell = testShell()
 	a.localTerminal()
 	wait := func(ok func() bool) {
 		t.Helper()
@@ -66,7 +67,7 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	tab := a.current.Peek()
 	term := tab.term
 	background, ctx := a.newTab(profile.Profile{}, nil)
-	background.local = &localConfig{"/bin/sh", home}
+	background.local = &localConfig{path: testShell(), dir: home}
 	w.Frame()
 	a.current.Set(tab)
 	w.Frame()
@@ -77,7 +78,7 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
 	wait(func() bool { return tab.find.Peek() })
 	w.Type("alp")
-	sh, err := localpty.Start("/bin/sh", home, 80, 24)
+	sh, err := localpty.Start(testShell(), home, 80, 24)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,9 +219,10 @@ func TestTerminalPreferencesAndPastePolicy(t *testing.T) {
 	}
 	a, w := fixtureWindow(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Setenv("ENV", "")
-	t.Setenv("HISTFILE", "/dev/null")
-	a.data.Settings.LocalShell = "/bin/sh"
+	t.Setenv("HISTFILE", os.DevNull)
+	a.data.Settings.LocalShell = testShell()
 	a.data.Settings.TerminalCtrlK = true
 	a.data.Settings.Keys = map[string]string{"close": "Ctrl+K", "tree": "Ctrl+Shift+G"}
 	a.localTerminal()

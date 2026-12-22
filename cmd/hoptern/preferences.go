@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
@@ -144,6 +146,11 @@ func (a *app) settings() {
 	themes := a.themeLabels()
 	theme := ui.NewSignal(themes[a.themeIndex()])
 	zoom, points := number(pref.Zoom), number(pref.Points)
+	args := ui.NewSignal("")
+	if len(pref.LocalArgs) > 0 {
+		b, _ := json.Marshal(pref.LocalArgs)
+		args.Set(string(b))
+	}
 	shell, dir := ui.NewSignal(pref.LocalShell), ui.NewSignal(pref.LocalDir)
 	copySel, right, ctrlK := ui.NewSignal(pref.CopySelection), ui.NewSignal(pref.RightPaste), ui.NewSignal(pref.TerminalCtrlK)
 	timeout, keepalive := optionalNumber(pref.Timeout), optionalNumber(pref.Keepalive)
@@ -171,6 +178,7 @@ func (a *app) settings() {
 				}
 			case 1:
 				formField(a.tr("本地 Shell", "Local shell"), shell).Placeholder(a.tr("默认或绝对路径", "Default or absolute path"))
+				formField(a.tr("参数 (JSON)", "Args (JSON)"), args).Placeholder(`["--login", "-i"]`)
 				formField(a.tr("初始目录", "Start in"), dir).Placeholder(a.tr("主目录", "Home directory"))
 				formRow(a.tr("字号", "Font size"), func() {
 					ui.Select(points, fontSizes()).Style(formControl(), s.Width(212))
@@ -225,6 +233,12 @@ func (a *app) settings() {
 					problem.Set(a.tr("请检查行高", "Check line height"))
 					return
 				}
+				var params []string
+				if v := strings.TrimSpace(args.Peek()); v != "" && (!strings.HasPrefix(v, "[") || json.Unmarshal([]byte(v), &params) != nil || slices.ContainsFunc(params, func(v string) bool { return strings.ContainsRune(v, 0) })) {
+					problem.Set(a.tr("参数应为 JSON 字符串数组", "Enter arguments as a JSON array of strings"))
+					return
+				}
+				pref.LocalArgs = params
 				pref.LocalShell, pref.LocalDir = shell.Peek(), dir.Peek()
 				pref.CopySelection, pref.RightPaste, pref.TerminalCtrlK = copySel.Peek(), right.Peek(), ctrlK.Peek()
 				pref.Language = map[bool]string{true: "zh", false: "en"}[lang.Peek() == "中文"]

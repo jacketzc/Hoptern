@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/storage"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 )
 
@@ -34,7 +35,7 @@ type app struct {
 	writing                          bool
 	testing                          context.CancelFunc
 	search                           ui.Element
-	dir                              string
+	dir, dataDir                     string
 	data                             profile.Data
 	saves                            chan writeRequest
 	jobs                             sync.WaitGroup
@@ -56,18 +57,25 @@ type app struct {
 	marked                           map[string]bool
 }
 
+func (a *app) storageDir() string {
+	if a.dataDir != "" {
+		return a.dataDir
+	}
+	return a.dir
+}
+
 func loadLibrary() error {
 	exe, e := os.Executable()
 	if e != nil {
 		return e
 	}
-	path := filepath.Join(filepath.Dir(exe), "libghostty-vt.so")
+	path := filepath.Join(filepath.Dir(exe), nativeLibrary)
 	b, e := os.ReadFile(path)
 	if e != nil {
 		return e
 	}
-	if fmt.Sprintf("%x", sha256.Sum256(b)) != "9dcd8af0de67778a561f436cb673a9fb1738be8fa00849dad49606baed1e57d7" {
-		return fmt.Errorf("invalid libghostty-vt.so")
+	if fmt.Sprintf("%x", sha256.Sum256(b)) != nativeDigest {
+		return fmt.Errorf("invalid %s", nativeLibrary)
 	}
 	if e = os.Setenv("MYGO_GHOSTTY_VT", path); e != nil {
 		return e
@@ -77,7 +85,7 @@ func loadLibrary() error {
 
 func main() {
 	if e := run(); e != nil {
-		fmt.Fprintln(os.Stderr, "Hoptern:", e)
+		startupError(e)
 		os.Exit(1)
 	}
 }
@@ -86,23 +94,32 @@ func run() error {
 	if e := loadLibrary(); e != nil {
 		return e
 	}
-	base, e := os.UserConfigDir()
+	dir, dataDir, cache, e := storage.Directories()
 	if e != nil {
 		return e
 	}
-	dir := filepath.Join(base, "hoptern")
 	data, lock, e := profile.Load(dir)
 	if e != nil {
 		return fmt.Errorf("cannot open profiles (already running or invalid configuration): %w", e)
 	}
 	defer lock.Close()
+	dataLock, err := profile.PrepareData(dir, dataDir)
+	if err != nil {
+		return fmt.Errorf("cannot prepare application data: %w", err)
+	}
+	if dataLock != nil {
+		defer dataLock.Close()
+	}
+	if err = os.MkdirAll(cache, 0700); err != nil {
+		return err
+	}
 	if data.Settings.Language == "" {
 		data.Settings.Language = "en"
 		if strings.HasPrefix(os.Getenv("LANG"), "zh") {
 			data.Settings.Language = "zh"
 		}
 	}
-	a := &app{dir: dir, data: data, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
+	a := &app{dir: dir, dataDir: dataDir, data: data, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
 	if err := a.initFiles(); err != nil {
 		return fmt.Errorf("cannot load transfers: %w", err)
 	}

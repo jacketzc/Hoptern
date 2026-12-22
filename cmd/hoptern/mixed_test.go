@@ -64,9 +64,10 @@ func TestMixedTabs(t *testing.T) {
 	a, w := fixtureWindow(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ENV", "")
-	t.Setenv("HISTFILE", "/dev/null")
-	a.data.Settings.LocalShell = "/bin/sh"
+	t.Setenv("HISTFILE", os.DevNull)
+	a.data.Settings.LocalShell = testShell()
 	for range 2 {
 		a.localTerminal()
 	}

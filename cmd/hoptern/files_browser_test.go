@@ -8,13 +8,14 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 	"github.com/pkg/sftp"
 )
 
 func browserSFTP(t *testing.T, dir string) *sftp.Client {
 	t.Helper()
 	left, right := net.Pipe()
-	server, err := sftp.NewServer(left, sftp.WithServerWorkingDirectory(dir))
+	server, err := sftptest.New(left, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +41,10 @@ func TestFilesListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []*sftp.Client{nil, browserSFTP(t, dir)} {
+		dir := dir
+		if c != nil {
+			dir = sftptest.Path(dir)
+		}
 		got, rows, err := listFiles(t.Context(), c, dir)
 		rows, _ = fileRows(rows, ui.SortOrder{}, "", true)
 		if err != nil || got != dir || len(rows) != 3 || rows[0].Name() != "folder" || rows[1].Size() != 5 || rows[2].Mode()&os.ModeSymlink == 0 {

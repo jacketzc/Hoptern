@@ -151,6 +151,16 @@ func (a *app) queueTaskMenu(m *ui.Menu, id string) {
 		label = a.tr("处理冲突", "Resolve conflict")
 	}
 	m.Item(label).OnClick(func() { a.queueDetails(id) })
+	if task.Parent == "" && !task.InCommit && (task.State == transfer.Paused || task.State == transfer.Disconnected || task.State == transfer.Failed || task.State == transfer.Conflict) {
+		m.Item(a.tr("重新指定本机路径…", "Change local path…")).OnClick(func() {
+			a.fileInput(a.tr("本机绝对路径（含名称），保留原临时文件", "Absolute local path including name. Original partials are kept."), task.LocalPath(), func(name string) {
+				if err := a.queue.Relocate(id, name); err != nil {
+					a.notice.Set(failure(err.Error()))
+				}
+				bump(a.fileRev)
+			})
+		})
+	}
 	if task.State == transfer.Completed && !task.Directory {
 		m.Item(a.tr("完整比对 SHA-256", "Compare SHA-256")).OnClick(func() { a.compareTask(task) })
 	}
@@ -358,7 +368,11 @@ func (a *app) queueDetails(id string) {
 			ui.Text(direction + " · " + a.queueStatus(task))
 			ui.Text(a.tr("来源", "Source") + " · " + fileText(task.Source))
 			ui.Text(queueBytes(task.Size) + " · " + queueTimestamp(task.Modified)).Style(s.TextColor(muted))
-			ui.Text(a.tr("目标", "Destination") + " · " + fileText(task.Destination))
+			dest := task.Destination
+			if task.NameConflict {
+				dest = filePaths(task.Upload).Dir(dest)
+			}
+			ui.Text(a.tr("目标", "Destination") + " · " + fileText(dest))
 			if conflict {
 				destinationInfo := a.tr("目标大小与修改时间不可用", "Destination size and modification time unavailable")
 				if !task.ExistingModified.IsZero() || task.ExistingSize > 0 {
@@ -389,7 +403,7 @@ func (a *app) queueDetails(id string) {
 				ui.Button(a.tr("取消传输", "Cancel transfer")).OnClick(func() { resolve("cancel") })
 				ui.Button(a.tr("跳过", "Skip")).OnClick(func() { resolve("skip") })
 				ui.Button(a.tr("重命名", "Rename")).OnClick(func() { resolve("rename") })
-				if !task.Upload && !task.Directory {
+				if !task.Upload && !task.Directory && !task.NameConflict {
 					ui.Button(a.tr("覆盖", "Overwrite")).OnClick(func() { resolve("overwrite") })
 				}
 			}

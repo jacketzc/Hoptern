@@ -30,7 +30,7 @@ func (fs filesystem) stat(name string) (os.FileInfo, error) {
 	if fs.client != nil {
 		return fs.client.Lstat(name)
 	}
-	return os.Lstat(name)
+	return statLocal(name)
 }
 
 func (fs filesystem) checkParents(name string) error {
@@ -233,11 +233,11 @@ type objectID struct {
 }
 
 func identity(info os.FileInfo) (objectID, error) {
-	if info.Mode().IsRegular() && info.Mode().Perm() == 0600 {
+	if info.Mode().IsRegular() {
 		if id, ok := localIdentity(info); ok {
 			return id, nil
 		}
-		if st, ok := info.Sys().(*sftp.FileStat); ok {
+		if st, ok := info.Sys().(*sftp.FileStat); ok && info.Mode().Perm() == 0600 {
 			return objectID{UID: st.UID, GID: st.GID}, nil
 		}
 	}
@@ -537,7 +537,7 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 	if err != nil {
 		return err
 	}
-	if f, ok := out.(*os.File); ok {
+	if f, ok := out.(interface{ Sync() error }); ok && dst.client == nil {
 		if err = f.Sync(); err != nil {
 			return err
 		}

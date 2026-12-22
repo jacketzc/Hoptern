@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jacketzc/Hoptern/internal/storage"
 )
 
 type filePlaces struct {
@@ -61,7 +63,7 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 	}
 	p.loading = true
 	ctx := f.ctx
-	name := filepath.Join(a.dir, fmt.Sprintf("places-%x-%t.json", sha256.Sum256([]byte(t.actual.ID)), p.remote))
+	name := filepath.Join(a.storageDir(), fmt.Sprintf("places-%x-%t.json", sha256.Sum256([]byte(t.actual.ID)), p.remote))
 	rev := p.rev
 	a.placesJob(func() {
 		var places filePlaces
@@ -113,21 +115,9 @@ func (a *app) savePlaces(p *filePane) {
 }
 
 func writePlaces(name string, places filePlaces) error {
-	file, err := os.CreateTemp(filepath.Dir(name), ".places-*")
+	b, err := json.Marshal(places)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(places)
-	if err == nil {
-		err = file.Sync()
-	}
-	closeErr := file.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(file.Name(), name)
+	return storage.Write(name, append(b, '\n'))
 }

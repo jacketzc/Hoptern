@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -315,7 +314,7 @@ func TestMappingTriggers(t *testing.T) {
 	a.storeMapping(r, true)
 	a.autoMappings("")
 	mappingWait(t, w, func() bool { return !a.runs[r.ID].running() })
-	if !errors.Is(a.runs[r.ID].err, syscall.EADDRINUSE) {
+	if !errors.Is(a.runs[r.ID].err, addressInUse) {
 		t.Fatal("expected port conflict", a.runs[r.ID].err)
 	}
 }

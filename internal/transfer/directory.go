@@ -82,7 +82,7 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 		children := make([]*job, 0, len(entries))
 		for _, e := range entries {
 			name := e.Name()
-			if !Paths(false).ValidName(name) {
+			if !Paths(!r.Upload).ValidName(name) {
 				return errors.New("unsafe directory entry")
 			}
 			if seen[name] {
@@ -92,7 +92,7 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 			child := r.Request
 			child.SourceDir = e.IsDir()
 			child.Source = Paths(!r.Upload).Join(r.Source, name)
-			child.Destination = Paths(r.Upload).Join(r.Destination, name)
+			child.SetDestination(r.Destination, name)
 			children = append(children, newJob(child, r.Batch, r.ID, r.Route))
 		}
 		m.mu.Lock()

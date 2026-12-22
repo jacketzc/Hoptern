@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/storage"
 )
 
 type manifest struct {
@@ -44,7 +45,7 @@ func validHex(s string, n int) bool {
 
 func (r record) valid() bool {
 	if !validHex(r.ID, 32) || !validHex(r.Batch, 32) || !validHex(r.Route, 64) || r.Target.ID == "" || r.Target != redact(r.Target) ||
-		!r.validPaths() || r.Offset < 0 || r.Offset > r.Size {
+		!r.savedPaths() || r.Offset < 0 || r.Offset > r.Size {
 		return false
 	}
 	switch r.State {
@@ -69,6 +70,14 @@ func (r record) valid() bool {
 		return validHex(id, 32) && validHex(r.Nonce, 32) && (r.Witness == "" || validHex(r.Witness, 32)) &&
 			r.Temp == remotePartial(r.Destination, id) && path.Dir(r.Temp) != r.Destination && !r.Directory &&
 			r.HostKey != "" && validHex(r.Digest, 64) && (!r.Committing || r.Offset == r.Size)
+	}
+	if !r.Upload && storage.ForeignPath(r.Destination) {
+		if !storage.ForeignPath(r.Temp) || savedDir(false, r.Temp) != savedDir(false, r.Destination) {
+			return false
+		}
+		base := r.Temp[strings.LastIndexAny(r.Temp, `/\`)+1:]
+		id := strings.TrimSuffix(strings.TrimPrefix(base, ".hoptern-"), ".part")
+		return validHex(id, 32) && base == ".hoptern-"+id+".part" && r.Temp != r.Destination && !r.Directory && r.HostKey != "" && validHex(r.Digest, 64) && (!r.Committing || r.Offset == r.Size)
 	}
 	id := strings.TrimSuffix(strings.TrimPrefix(Paths(r.Upload).Base(r.Temp), ".hoptern-"), ".part")
 	return validHex(id, 32) && r.Temp == Paths(r.Upload).partial(r.Destination, id) && r.Temp != r.Destination && !r.Directory &&
@@ -112,7 +121,7 @@ func (data manifest) validRecords() bool {
 		if r.Parent != "" {
 			p, ok := seen[r.Parent]
 			if !ok || !p.Directory || p.Route != r.Route || r.Upload != p.Upload || p.Batch != r.Batch ||
-				Paths(!r.Upload).Dir(r.Source) != p.Source || Paths(r.Upload).Dir(r.Destination) != p.Destination {
+				savedDir(!r.Upload, r.Source) != p.Source || savedDir(r.Upload, r.Destination) != p.Destination {
 				return false
 			}
 		}
@@ -155,6 +164,9 @@ func (m *Manager) load() error {
 		if active(r.State) {
 			r.State, r.Reason = Disconnected, "reconnect to verify saved transfer"
 		}
+		if !r.validPaths() && !terminal(r.State) {
+			r.State, r.Reason = Paused, "请选择本机路径 / Choose a local path"
+		}
 		r.Speed = 0
 		m.jobs = append(m.jobs, &job{record: r})
 	}
@@ -181,25 +193,6 @@ func (m *Manager) snapshotForDisk() manifest {
 	return d
 }
 
-func atomicSave(dir, name string, data []byte) error {
-	f, err := os.CreateTemp(dir, ".checkpoint-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), filepath.Join(dir, name))
-}
-
 func (m *Manager) save() error {
 	d := m.snapshotForDisk()
 	// Never replace both recovery copies with a snapshot we cannot load.
@@ -213,16 +206,11 @@ func (m *Manager) save() error {
 	}
 	// Both copies must contain the intent before a rename can proceed.
 	for _, name := range []string{"tasks.json", "tasks.json.bak"} {
-		if err = atomicSave(m.dir, name, data); err != nil {
+		if err = storage.WriteDurable(filepath.Join(m.dir, name), data); err != nil {
 			return err
 		}
 	}
-	dir, err := os.Open(m.dir)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return nil
 }
 
 func (m *Manager) changed() {

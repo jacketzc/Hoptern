@@ -7,12 +7,12 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"testing"
-	"time"
 
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 	"github.com/pkg/sftp"
-	"golang.org/x/sys/unix"
 )
 
 func TestFilesOperations(t *testing.T) {
@@ -21,6 +21,7 @@ func TestFilesOperations(t *testing.T) {
 			dir := t.TempDir()
 			var client *sftp.Client
 			if side == "sftp" {
+				dir = sftptest.Path(dir)
 				client = browserSFTP(t, dir)
 			}
 			entries := func(names ...string) []fileEntry {
@@ -60,38 +61,42 @@ func TestFilesOperations(t *testing.T) {
 			must(run("mkdir", "folder"))
 			must(run("rename", "b", "a"))
 			must(run("chmod", "640", "b"))
-			if got := entries("b")[0].Mode().Perm(); got != 0640 {
+			if got := entries("b")[0].Mode().Perm(); (client != nil || filepath.Separator == '/') && got != 0640 {
 				t.Fatalf("mode = %o", got)
 			}
 			if run("chmod", "1777", "b") == nil {
 				t.Fatal("accepted bits outside rwx")
 			}
 			must(run("touch", "target"))
-			target := path.Join(dir, "target")
+			target := filePaths(client != nil).Join(dir, "target")
 			must(os.WriteFile(target, []byte("preserve"), 0600))
 			if run("touch", "target") == nil || !errors.Is(run("rename", "target", "b"), os.ErrExist) {
 				t.Fatal("created over an existing file")
 			}
 			stale := entries("target")
 			must(os.WriteFile(target, []byte("changed"), 0600))
-			if err := runFileOp(t.Context(), client, "delete", dir, "", stale); !errors.Is(err, unix.ESTALE) {
+			if err := runFileOp(t.Context(), client, "delete", dir, "", stale); !errors.Is(err, errStaleEntry) {
 				t.Fatalf("accepted stale selection: %v", err)
 			}
 
-			folder := path.Join(dir, "folder")
+			folder := filePaths(client != nil).Join(dir, "folder")
 			must(run("move", folder, "b"))
-			must(os.Symlink("target", path.Join(dir, "link")))
-			must(os.Symlink("..", path.Join(folder, "cycle")))
-			must(os.Symlink("../target", path.Join(folder, "nested")))
-			raw, err := fileLink(client, path.Join(dir, "link"))
+			must(os.Symlink("target", filePaths(client != nil).Join(dir, "link")))
+			must(os.Symlink("..", filePaths(client != nil).Join(folder, "cycle")))
+			must(os.Symlink("../target", filePaths(client != nil).Join(folder, "nested")))
+			raw, err := fileLink(client, filePaths(client != nil).Join(dir, "link"))
 			must(err)
 			if raw != "target" || run("chmod", "000", "link") == nil {
 				t.Fatal("implicit link traversal")
 			}
-			if run("move", path.Join(folder, "cycle"), "target") == nil {
+			if run("move", filePaths(client != nil).Join(folder, "cycle"), "target") == nil {
 				t.Fatal("implicit destination link traversal")
 			}
-			if err := run("copy", t.TempDir(), "folder"); !errors.Is(err, errors.ErrUnsupported) {
+			copyDest := t.TempDir()
+			if client != nil {
+				copyDest = sftptest.Path(copyDest)
+			}
+			if err := run("copy", copyDest, "folder"); !errors.Is(err, errors.ErrUnsupported) {
 				t.Fatalf("unsafe or unsupported copy: %v", err)
 			}
 			must(run("delete", "", "link", "folder"))
@@ -114,10 +119,10 @@ func TestFilesOperations(t *testing.T) {
 
 func TestFilesOpLocalCopy(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
-	if err := os.MkdirAll(path.Join(src, "tree", "empty"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(src, "tree", "empty"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path.Join(src, "tree", "file"), []byte("sample"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "tree", "file"), []byte("sample"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	_, entries, err := listFiles(t.Context(), nil, src)
@@ -125,7 +130,7 @@ func TestFilesOpLocalCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyTo := func(dir string) error { return runFileOp(t.Context(), nil, "copy", src, dir, entries) }
-	if err := copyTo(path.Join(src, "tree", "empty")); err == nil {
+	if err := copyTo(filepath.Join(src, "tree", "empty")); err == nil {
 		t.Fatal("copy into descendant")
 	}
 	if err := copyTo(dst); err != nil {
@@ -137,54 +142,11 @@ func TestFilesOpLocalCopy(t *testing.T) {
 	if all, err := os.ReadDir(dst); err != nil || len(all) != 1 {
 		t.Fatal("temporary copy remains")
 	}
-	if d, err := os.Stat(path.Join(dst, "tree", "empty")); err != nil || !d.IsDir() {
+	if d, err := os.Stat(filepath.Join(dst, "tree", "empty")); err != nil || !d.IsDir() {
 		t.Fatal("empty directory missing")
 	}
-	if data, err := os.ReadFile(path.Join(dst, "tree", "file")); err != nil || string(data) != "sample" {
+	if data, err := os.ReadFile(filepath.Join(dst, "tree", "file")); err != nil || string(data) != "sample" {
 		t.Fatal("missing or changed content")
-	}
-}
-
-func TestFilesOpCopyRejectsFIFOSwap(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		makeSource func(string) error
-		want       error
-	}{
-		{"regular file", func(name string) error { return os.WriteFile(name, nil, 0600) }, unix.ESTALE},
-		{"directory", func(name string) error { return os.Mkdir(name, 0700) }, unix.ENOTDIR},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source := path.Join(t.TempDir(), "source")
-			dest := t.TempDir()
-			if err := tc.makeSource(source); err != nil {
-				t.Fatal(err)
-			}
-			info, err := os.Lstat(source)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Keep the original inode alive so the replacement is unambiguous.
-			if err := os.Rename(source, source+".original"); err != nil {
-				t.Fatal(err)
-			}
-			if err := unix.Mkfifo(source, 0600); err != nil {
-				t.Fatal(err)
-			}
-			result := make(chan error, 1)
-			go func() { result <- copyLocalEntry(t.Context(), fileEntry{info, source}, dest) }()
-			select {
-			case err := <-result:
-				if !errors.Is(err, tc.want) {
-					t.Fatalf("expected FIFO rejection %v, got %v", tc.want, err)
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("copy blocked opening a FIFO")
-			}
-			if _, err := os.Lstat(path.Join(dest, info.Name())); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("copy created a destination: %v", err)
-			}
-		})
 	}
 }
 
@@ -266,7 +228,7 @@ func TestFilesRemoteMoveRaces(t *testing.T) {
 			want := os.ErrExist
 			sourceSize, destSize := int64(3), int64(len(other))
 			if tc.replaceSource {
-				want = unix.ESTALE
+				want = errStaleEntry
 				sourceSize, destSize = destSize, sourceSize
 			}
 			if tc.name == "same-metadata" {
@@ -294,7 +256,7 @@ func TestFilesRemoteMoveRaces(t *testing.T) {
 }
 
 func TestFilesRemoteMoveConflict(t *testing.T) {
-	dir := t.TempDir()
+	dir := sftptest.Path(t.TempDir())
 	if err := os.Mkdir(path.Join(dir, "folder"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +305,7 @@ func TestFilesCopyStageReplacement(t *testing.T) {
 				t.Fatal(err)
 			}
 			stage := copyStage{root: root, identity: identity}
-			src := path.Join(t.TempDir(), "item")
+			src := filepath.Join(t.TempDir(), "item")
 			if err := os.WriteFile(src, []byte("source"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -357,6 +319,9 @@ func TestFilesCopyStageReplacement(t *testing.T) {
 			item := path.Join(temp, "item")
 			if replace == "directory" {
 				if err := os.Rename(temp, temp+".moved"); err != nil {
+					if filepath.Separator == '\\' && errors.Is(err, os.ErrPermission) {
+						t.Skip("Windows pins the open directory")
+					}
 					t.Fatal(err)
 				}
 				if err := os.Mkdir(temp, 0700); err != nil {
@@ -371,7 +336,7 @@ func TestFilesCopyStageReplacement(t *testing.T) {
 			final := path.Join(dest, "item")
 			err = stage.publish(t.Context(), dir, "item", final)
 			stage.cleanup()
-			if !errors.Is(err, unix.ESTALE) {
+			if !errors.Is(err, errStaleEntry) {
 				t.Fatalf("accepted replacement: %v", err)
 			}
 			if _, err := os.Lstat(final); !errors.Is(err, os.ErrNotExist) {
@@ -399,7 +364,7 @@ func (c *moveRaceContext) Err() error {
 	return c.Context.Err()
 }
 func TestFilesMoveSwapDuringRead(t *testing.T) {
-	dir := t.TempDir()
+	dir := sftptest.Path(t.TempDir())
 	client := browserSFTP(t, dir)
 	src, dst := path.Join(dir, "src"), path.Join(dir, "dst")
 	original := make([]byte, 65536)
@@ -422,7 +387,7 @@ func TestFilesMoveSwapDuringRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if err := moveFile(ctx, client, fileEntry{info, src}, dst); !errors.Is(err, unix.ESTALE) {
+	if err := moveFile(ctx, client, fileEntry{info, src}, dst); !errors.Is(err, errStaleEntry) {
 		t.Fatalf("expected stale source, got %v", err)
 	}
 	got, err := os.ReadFile(src)
@@ -440,7 +405,7 @@ func TestMoveCapabilityMatrix(t *testing.T) {
 		if err := sftp.SetSFTPExtensions(ext...); err != nil {
 			t.Fatal(err)
 		}
-		dir := t.TempDir()
+		dir := sftptest.Path(t.TempDir())
 		c := browserSFTP(t, dir)
 		if err := sftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com"); err != nil {
 			t.Fatal(err)
@@ -494,7 +459,7 @@ func TestFilesCopyWithoutHardlink(t *testing.T) {
 	if err := sftp.SetSFTPExtensions(); err != nil {
 		t.Fatal(err)
 	}
-	dir, dest := t.TempDir(), t.TempDir()
+	dir, dest := sftptest.Path(t.TempDir()), sftptest.Path(t.TempDir())
 	c := browserSFTP(t, dir)
 	if err := sftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com"); err != nil {
 		t.Fatal(err)

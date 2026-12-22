@@ -1,0 +1,73 @@
+"""Build a portable amd64 candidate with the root module's terminal plugin."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import urllib.request
+
+
+def go(*args):
+    return subprocess.check_output(["go", *args], text=True, encoding="utf-8").strip()
+
+
+def checksum(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def native(platform, mygo, out):
+    plugin = mygo / "plugins/terminal/mygo-plugin.json"
+    lib = next(x for x in json.loads(plugin.read_bytes())["libraries"]
+               if x["name"] == "libghostty-vt")
+    rev = "befcdfd2c3a1cb24d9ec886e93c95b2b5daa7028"
+    target = platform + "-amd64"
+    entry = lib["files"][target]
+    name = "ghostty-vt.dll" if platform == "windows" else "libghostty-vt.so"
+    dest = out / name
+    url = (f"https://github.com/egoist/mygo/releases/download/libghostty-vt-{rev[:12]}/"
+           f"libghostty-vt-{target}{dest.suffix}")
+    if (lib["source"] != f"https://github.com/ghostty-org/ghostty/tree/{rev}"
+            or entry["name"] != name or entry["url"] != url):
+        raise SystemExit("Unexpected terminal library or version")
+    if not dest.exists() or checksum(dest) != entry["sha256"]:
+        with urllib.request.urlopen(url, timeout=60) as stream:
+            data = stream.read()
+        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            raise SystemExit("Native plugin checksum mismatch")
+        tmp = dest.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(dest)
+    return dest
+
+
+def build(platform):
+    os.environ.update(CGO_ENABLED="0", GOWORK="off")
+    if platform not in ("linux", "windows") or go("env", "GOOS", "GOARCH").split() != [platform, "amd64"]:
+        raise SystemExit("Expected native " + platform + "-amd64 Go toolchain")
+    out = Path("dist")
+    out.mkdir(exist_ok=True)
+    go("mod", "download")
+    print(go("mod", "verify"))
+    modules = go("list", "-mod=readonly", "-m", "-f", "{{.Path}}\t{{.Dir}}", "all")
+    deps = dict(line.split("\t", 1) for line in modules.splitlines()[1:] if "\t" in line)
+    library = native(platform, Path(deps["github.com/egoist/mygo"]), out)
+    exe = out / ("Hoptern.exe" if platform == "windows" else "hoptern")
+    flags = "-s -w" + (" -H=windowsgui" if platform == "windows" else "")
+    go("build", "-mod=readonly", "-trimpath", "-tags", "mygo_noinspector",
+       "-ldflags=" + flags, "-o", str(exe), "./cmd/hoptern")
+    print(go("version", "-m", str(exe)))
+    notices = out / "LICENSES.txt"
+    licenses = {"Lucide": Path("assets/icons/LICENSE"), "Ghostty": Path("assets/Ghostty-LICENSE"),
+                "Go": Path(go("env", "GOROOT")) / "LICENSE"}
+    licenses.update({name: Path(root) / "LICENSE" for name, root in deps.items() if root})
+    with notices.open("wb") as f:
+        for name, path in licenses.items():
+            f.write(name.encode() + b"\n\n" + path.read_bytes() + b"\n\n")
+    with (out / "SHA256SUMS").open("w", encoding="ascii", newline="\n") as f:
+        for path in (exe, library, notices):
+            print(checksum(path), path.name, sep="  ", file=f)
+
+
+if __name__ == "__main__":
+    build(sys.argv[1])

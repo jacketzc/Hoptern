@@ -368,7 +368,8 @@ func removeSFTPEntry(ctx context.Context, c *sftp.Client, e fileEntry) error {
 // Keep incomplete local copies private. Only publish the new name once
 // the whole tree has been copied, without replacing any existing object.
 func copyLocalEntry(ctx context.Context, e fileEntry, dest string) error {
-	if dest == e.path || strings.HasPrefix(dest, e.path+string(os.PathSeparator)) {
+	key := filePaths(false).Key
+	if key(dest) == key(e.path) || strings.HasPrefix(key(dest), key(e.path)+string(os.PathSeparator)) {
 		return os.ErrInvalid
 	}
 	final := filepath.Join(dest, e.Name())
@@ -397,12 +398,13 @@ func copyLocalEntry(ctx context.Context, e fileEntry, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
 	if opened, err := dir.Stat(); err != nil || !os.SameFile(identity, opened) {
+		dir.Close()
 		return errStaleEntry
 	}
 	stage := copyStage{root: root, identity: identity}
 	defer stage.cleanup()
+	defer dir.Close()
 	if err := stage.copyLocalTree(ctx, e, e.Name()); err != nil {
 		return err
 	}
@@ -454,6 +456,8 @@ func (s *copyStage) cleanup() {
 			s.root.Remove(entry.path)
 		}
 	}
+	// Windows pins the staging directory until the last root handle closes.
+	s.root.Close()
 	if s.inPlace() {
 		removeLocalDirectory(s.root.Name())
 	}

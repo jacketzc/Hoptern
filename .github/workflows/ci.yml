@@ -1,0 +1,59 @@
+name: Native candidates
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bash scripts/build-linux.sh
+      - run: cd dist && sha256sum -c SHA256SUMS
+      - run: go vet -tags mygo_noinspector ./...
+      - run: go test -race -count=1 -tags mygo_noinspector ./...
+        env:
+          MYGO_GHOSTTY_VT: ${{ github.workspace }}/dist/libghostty-vt.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hoptern-linux-amd64
+          path: dist/
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: ./scripts/build-windows.ps1
+      - name: Prepare temporary loopback fixtures on the checkout drive
+        run: |
+          $temp = Join-Path $env:GITHUB_WORKSPACE '.build/fixtures'
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+      - working-directory: dist
+        run: |
+          Get-Content SHA256SUMS | ForEach-Object {
+            $hash, $file = $_ -split '  '
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $hash) { throw $file }
+          }
+      - run: go vet -tags mygo_noinspector ./...
+      - run: go test -race -count=1 -tags mygo_noinspector ./...
+        env:
+          MYGO_GHOSTTY_VT: ${{ github.workspace }}/dist/ghostty-vt.dll
+          HOPTERN_TEST_KEYRING: "1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hoptern-windows-amd64
+          path: dist/
+          if-no-files-found: error

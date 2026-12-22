@@ -135,7 +135,7 @@ func (a *app) prompts(d profile.Data, p profile.Profile, input string) remote.Pr
 			if err == nil {
 				return v, nil
 			}
-			warning = "Secret Service unavailable · 本次手动输入 / Enter for this session"
+			warning = "凭据不可用，请本次手动输入 / Credentials unavailable. Enter for this session"
 		}
 		label := "密码 / Password"
 		if e.Auth == "key" {

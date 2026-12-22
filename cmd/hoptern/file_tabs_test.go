@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -17,8 +18,8 @@ import (
 
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 	"github.com/jacketzc/Hoptern/internal/transfer"
-	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
@@ -62,7 +63,7 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	check(err)
 	check(os.WriteFile(filepath.Join(dir, "known_hosts"), []byte(knownhosts.Line([]string{listener.Addr().String()}, signer.PublicKey())+"\n"), 0600))
-	p := &filePeer{root: t.TempDir(), Profile: profile.Profile{ID: "files", Name: "Fixture", User: "tester", Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, Auth: "key", KeyPath: keyPath}}
+	p := &filePeer{root: sftptest.Path(t.TempDir()), Profile: profile.Profile{ID: "files", Name: "Fixture", User: "tester", Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, Auth: "key", KeyPath: keyPath}}
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for {
@@ -115,7 +116,7 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 								if meter := p.meter.Load(); meter != nil {
 									ch = &meterChannel{Channel: ch, meter: meter}
 								}
-								srv, err := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(p.root))
+								srv, err := sftptest.New(ch, p.root)
 								if err != nil {
 									return
 								}
@@ -153,6 +154,7 @@ func TestFileTabLifetime(t *testing.T) {
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	a, w := fixtureWindow(t)
 	peer := loopbackFiles(t, a.dir)
 	if err := a.initFiles(); err != nil {
@@ -206,7 +208,7 @@ func TestFileTabLifetime(t *testing.T) {
 	if !a.current.Peek().globalQueue() || len(a.tabs) != 1 {
 		t.Fatal("background queue lost")
 	}
-	got, err := os.ReadFile(filepath.Join(peer.root, "data"))
+	got, err := os.ReadFile(path.Join(peer.root, "data"))
 	if err != nil || sha256.Sum256(got) != sha256.Sum256(payload) {
 		t.Fatal("upload digest mismatch")
 	}
@@ -214,7 +216,7 @@ func TestFileTabLifetime(t *testing.T) {
 	a.openFiles(peer.Profile)
 	page = a.current.Peek()
 	wait(func() bool { return page.files.online })
-	a.enqueueFiles(page, false, []string{filepath.Join(peer.root, "data")}, dst)
+	a.enqueueFiles(page, false, []string{path.Join(peer.root, "data")}, dst)
 	wait(func() bool {
 		tasks := a.queue.Snapshot()
 		return len(tasks) == 2 && tasks[1].State == transfer.Completed
@@ -244,7 +246,7 @@ func TestServerSideCopy(t *testing.T) {
 	if s.CopyData == nil {
 		t.Skip("server lacks copy-data v1")
 	}
-	src, dst := filepath.Join(peer.root, "file"), filepath.Join(peer.root, "copies")
+	src, dst := path.Join(peer.root, "file"), path.Join(peer.root, "copies")
 	if err = os.Mkdir(dst, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -278,6 +280,7 @@ func TestServerSideCopy(t *testing.T) {
 func TestDisconnectFileTasks(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	a, w := fixtureWindow(t)
 	peer := loopbackFiles(t, a.dir)
 	a.data = a.data.With(peer.Profile, false)
@@ -362,7 +365,7 @@ func TestQueueCleanupDialog(t *testing.T) {
 			if err := os.WriteFile(source, make([]byte, 256<<10), 0600); err != nil {
 				t.Fatal(err)
 			}
-			req := transfer.Request{Target: destination(a.data, peer.Profile), Source: source, Destination: filepath.Join(peer.root, "item"), Upload: true}
+			req := transfer.Request{Target: destination(a.data, peer.Profile), Source: source, Destination: path.Join(peer.root, "item"), Upload: true}
 			if err := a.queue.Enqueue([]transfer.Request{req}); err != nil {
 				t.Fatal(err)
 			}

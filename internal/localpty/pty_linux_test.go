@@ -170,3 +170,16 @@ func TestA4DrainOutput(t *testing.T) {
 	}
 	waitCode(t, s, 19)
 }
+
+func TestStartArgs(t *testing.T) {
+	dir := isolatedHome(t)
+	s, err := StartArgs("/bin/sh", []string{"-c", `printf '%s' "$1"`, "sh", "中文 ; $HOME"}, dir, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if string(drain(t, s)) != "中文 ; $HOME" {
+		t.Fatal("argument was reinterpreted")
+	}
+	waitCode(t, s, 0)
+}

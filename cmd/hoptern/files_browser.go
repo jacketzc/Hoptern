@@ -248,6 +248,11 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 		if !paths.ValidName(name) || seen[name] {
 			return "", nil, os.ErrInvalid
 		}
+		// Some Windows volumes resolve os.SameFile lazily. Capture the ID
+		// while listing, before the name could be replaced.
+		if client == nil && filepath.Separator == '\\' {
+			os.SameFile(info, info)
+		}
 		seen[name] = true
 		entries = append(entries, fileEntry{info, paths.Join(dir, name)})
 	}
@@ -404,7 +409,8 @@ func (a *app) refreshCompleted(t *tab) {
 		if p.loading {
 			continue
 		}
-		if filePaths(task.Upload).Dir(task.Destination) == p.dir {
+		paths := filePaths(task.Upload)
+		if paths.Key(paths.Dir(task.Destination)) == paths.Key(p.dir) {
 			if !p.ready() || p.hovering || p.addressBox.FocusWithin() || p.address.Peek() != p.dir {
 				continue
 			}

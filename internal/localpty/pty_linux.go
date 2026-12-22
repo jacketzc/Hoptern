@@ -32,16 +32,8 @@ type Shell struct {
 	closeErr error
 }
 
-// Start runs the resolved executable directly. All three standard streams
-// share the controlling terminal, so shells enter interactive mode naturally.
-func Start(path, workdir string, cols, rows int) (*Shell, error) {
-	if err := checkShell(path); err != nil {
-		return nil, err
-	}
-	if err := checkDir(workdir); err != nil {
-		return nil, err
-	}
-
+// All three standard streams share the controlling terminal.
+func start(path string, args []string, workdir string, cols, rows int) (*Shell, error) {
 	// Register the nonblocking master with Go's poller so Close wakes both
 	// blocked reads and writes. Never switch it back to blocking with Fd().
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
@@ -60,7 +52,7 @@ func Start(path, workdir string, cols, rows int) (*Shell, error) {
 	}
 	defer slave.Close()
 
-	cmd := exec.Command(path)
+	cmd := exec.Command(path, args...)
 	cmd.Dir = workdir
 	cmd.Env = append(cmd.Environ(), "TERM=xterm-256color", "SHELL="+path)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave

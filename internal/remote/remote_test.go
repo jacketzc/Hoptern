@@ -119,7 +119,7 @@ func TestHostTrustAndAuthRetry(t *testing.T) {
 	echo(t, s, "retry")
 	s.Close()
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0600 {
+	if err != nil || os.PathSeparator == '/' && info.Mode().Perm() != 0600 {
 		t.Fatal("known_hosts permissions", err)
 	}
 	before, err := os.ReadFile(path)

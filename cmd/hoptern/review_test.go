@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -9,9 +10,10 @@ import (
 
 func TestWelcomeShortcutsWithoutFocus(t *testing.T) {
 	a, w := fixtureWindow(t)
-	a.data.Settings.LocalShell = "/bin/sh"
+	a.data.Settings.LocalShell = testShell()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HISTFILE", "/dev/null")
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("HISTFILE", os.DevNull)
 	t.Setenv("ENV", "")
 	clearFocus := func() { w.ClickAt(ui.Point{X: 720, Y: 190}); w.Frame() }
 	for _, key := range []ui.Key{ui.KeyN, ui.KeyQ} {

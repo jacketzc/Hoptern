@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
+	"github.com/jacketzc/Hoptern/internal/agenttest"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -155,18 +154,7 @@ func TestDelayedCleanupCannotReappear(t *testing.T) {
 }
 
 func TestListIdentitiesKeepsSelection(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "hoptern-agent-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "socket")
-	socket, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer socket.Close()
-	t.Setenv("SSH_AUTH_SOCK", path)
+	socket := agenttest.Listen(t)
 	ring := agent.NewKeyring()
 	var ids []string
 	for range 2 {

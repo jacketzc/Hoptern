@@ -7,16 +7,21 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 	"github.com/pkg/sftp"
 )
 
 func TestDirectories(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("uses Linux-only names containing < and newline")
+	}
 	both(t, func(t *testing.T, up bool) {
 		dir := t.TempDir()
 		m := queue(t, dir, fixture)
@@ -107,9 +112,9 @@ func TestUnsafePaths(t *testing.T) {
 		}
 	}
 	outside := t.TempDir()
-	link := path.Join(t.TempDir(), "link")
+	link := filepath.Join(t.TempDir(), "link")
 	must(t, os.Symlink(outside, link))
-	r.Destination = path.Join(link, "bad")
+	r.Destination = filepath.Join(link, "bad")
 	must(t, m.Enqueue([]Request{r}))
 	await(t, m, 0, state(Failed))
 	if _, err := os.Stat(path.Join(outside, "bad")); !errors.Is(err, os.ErrNotExist) {
@@ -401,7 +406,12 @@ func TestCancelKeepsPartial(t *testing.T) {
 func TestInterruptedScan(t *testing.T) {
 	both(t, func(t *testing.T, up bool) {
 		root := t.TempDir()
-		src, dst := path.Join(root, "src"), path.Join(root, "dst")
+		src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")
+		if up {
+			dst = sftptest.Path(dst)
+		} else {
+			src = sftptest.Path(src)
+		}
 		must(t, os.Mkdir(src, 0700))
 		must(t, os.Mkdir(dst, 0700))
 		r := Request{Target: remote.Target{ID: "test"}, Upload: up, SourceDir: true, Source: src, Destination: dst, HostKey: "test"}
@@ -417,7 +427,7 @@ func TestInterruptedScan(t *testing.T) {
 			name := fmt.Sprint(i)
 			c := r
 			c.SourceDir = false
-			c.Source, c.Destination = path.Join(src, name), path.Join(dst, name)
+			c.Source, c.Destination = Paths(!up).Join(src, name), Paths(up).Join(dst, name)
 			must(t, os.WriteFile(c.Source, []byte("data"), 0600))
 			if i < 64 {
 				must(t, os.WriteFile(c.Destination, []byte("keep"), 0600))
