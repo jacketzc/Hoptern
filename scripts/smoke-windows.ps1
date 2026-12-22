@@ -29,6 +29,11 @@ $portable = Join-Path $root 'Portable'
 $installed = Join-Path $root 'Installed Hoptern'
 $stores = @{ APPDATA = "$root\Roaming"; LOCALAPPDATA = "$root\Local" }
 
+Add-Type -Name IconCheck -Namespace HopternSmoke -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")]
+public static extern System.IntPtr GetClassLongPtr(System.IntPtr hwnd, int index);
+'@
+
 function Test-HopternLaunch([string]$Directory) {
     foreach ($name in 'SHA256SUMS', 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt') {
         if ((Get-FileHash "$Directory/$name").Hash -ne (Get-FileHash "dist/$name").Hash) {
@@ -50,6 +55,12 @@ function Test-HopternLaunch([string]$Directory) {
             $app.Refresh()
             if ($app.HasExited -or [DateTime]::UtcNow -gt $deadline) { throw 'Hoptern startup failed' }
         } until ($app.MainWindowHandle -ne 0 -and $app.Responding)
+        # MyGo registers both GCLP_HICON and GCLP_HICONSM from resource 1.
+        foreach ($index in -14, -34) {
+            if ([HopternSmoke.IconCheck]::GetClassLongPtr($app.MainWindowHandle, $index) -eq [IntPtr]::Zero) {
+                throw "Missing Hoptern window class icon ($index)"
+            }
+        }
         if ($app.Modules.FileName -notcontains "$Directory\ghostty-vt.dll" -or
             !(Test-Path "$homeDir\Local\Hoptern\Cache") -or !(Test-Path "$homeDir\Roaming\Hoptern")) {
             throw 'Hoptern did not use the bundled DLL and isolated user stores'
@@ -89,15 +100,22 @@ if ($LASTEXITCODE -ne 0) { throw 'Installer fixture build failed' }
 Invoke-HopternInstaller $fixture "/DIR=`"$installed`""
 if ((Get-ItemProperty $key).DisplayVersion -ne '0.0.0-smoke') { throw 'Fixture registration failed' }
 Test-HopternData seed
-Invoke-HopternInstaller $setup
+if (Test-Path $desktop) { throw 'Unexpected desktop shortcut by default' }
+Invoke-HopternInstaller $setup '/TASKS=desktopicon'
 $entry = Get-ItemProperty $key
 if ($entry.DisplayVersion -cne $version -or $entry.InstallLocation.TrimEnd('\') -ne $installed -or
-    !(Test-Path $shortcut) -or (Test-Path $desktop)) {
+    !(Test-Path $shortcut) -or !(Test-Path $desktop)) {
     throw 'Incorrect upgrade registration or shortcuts'
+}
+$shell = New-Object -ComObject WScript.Shell
+foreach ($link in $shortcut, $desktop) {
+    if ($shell.CreateShortcut($link).TargetPath -ne "$installed\Hoptern.exe") {
+        throw "Shortcut does not target the icon-bearing executable: $link"
+    }
 }
 Test-HopternData check
 Test-HopternLaunch $installed
 Invoke-HopternInstaller "$installed\unins000.exe" ''
-if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path "$installed\Hoptern.exe") -or
+if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path $desktop) -or (Test-Path "$installed\Hoptern.exe") -or
     (Test-Path "$installed\ghostty-vt.dll")) { throw 'Incomplete uninstall' }
 Test-HopternData check

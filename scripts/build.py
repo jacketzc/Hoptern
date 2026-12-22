@@ -1,9 +1,11 @@
 """Build a portable amd64 candidate with the root module's terminal plugin."""
 import argparse
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import urllib.request
 
@@ -12,6 +14,23 @@ import release
 
 def go(*args):
     return subprocess.check_output(["go", *args], text=True, encoding="utf-8").strip()
+
+
+@contextmanager
+def windows_icon():
+    compiler = shutil.which("windres") or shutil.which("x86_64-w64-mingw32-windres")
+    if not compiler:
+        raise SystemExit("Install MinGW-w64 and put windres on PATH to embed the Hoptern icon")
+    # The Go linker reads .syso files from the main package. Never overwrite
+    # an existing object, or leave a stale one for the next build.
+    obj = Path("cmd/hoptern/hoptern_windows_amd64.syso")
+    obj.touch(exist_ok=False)
+    try:
+        subprocess.run([compiler, "-F", "pe-x86-64", "-O", "coff",
+                        "-i", "packaging/windows/Hoptern.rc", "-o", obj], check=True)
+        yield
+    finally:
+        obj.unlink(missing_ok=True)
 
 
 def native(platform, mygo, out):
@@ -55,8 +74,9 @@ def build(platform, package=False):
     library = native(platform, Path(deps["github.com/egoist/mygo"]), out)
     exe = out / ("Hoptern.exe" if platform == "windows" else "hoptern")
     flags = "-s -w" + (" -H=windowsgui" if platform == "windows" else "")
-    go("build", "-mod=readonly", "-trimpath", "-tags", "mygo_noinspector",
-       "-ldflags=" + flags, "-o", str(exe), "./cmd/hoptern")
+    with windows_icon() if platform == "windows" else nullcontext():
+        go("build", "-mod=readonly", "-trimpath", "-tags", "mygo_noinspector",
+           "-ldflags=" + flags, "-o", str(exe), "./cmd/hoptern")
     print(go("version", "-m", str(exe)))
     notices = out / "LICENSES.txt"
     licenses = {"Lucide": Path("assets/icons/LICENSE"), "Ghostty": Path("assets/Ghostty-LICENSE"),

@@ -5,6 +5,7 @@
 /T0-R*/
 /hoptern
 /hoptern.exe
+/cmd/hoptern/hoptern_windows_amd64.syso
 
 # Local development records
 /M[0-9]*-REPORT.md
