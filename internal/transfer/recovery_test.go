@@ -85,7 +85,7 @@ func TestRestore(t *testing.T) {
 			must(t, err)
 			st, err := os.Stat(name)
 			must(t, err)
-			if bytes.Contains(b, []byte("sensitive-")) || st.Mode().Perm() != 0600 {
+			if bytes.Contains(b, []byte("sensitive-")) || os.PathSeparator == '/' && st.Mode().Perm() != 0600 {
 				t.Fatal("credential reference or insecure permissions")
 			}
 		}
@@ -216,6 +216,9 @@ func TestTamper(t *testing.T) {
 					must(t, os.Remove(name))
 					must(t, os.Symlink(r.Source, name))
 				case "replacement":
+					if up && os.PathSeparator == '\\' {
+						t.Skip("requires real POSIX mode substitution")
+					}
 					b, err := os.ReadFile(name)
 					must(t, err)
 					must(t, os.Rename(name, name+".previous"))

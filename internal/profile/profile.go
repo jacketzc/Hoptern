@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/jacketzc/Hoptern/internal/storage"
 )
 
 type Profile struct {
@@ -30,6 +32,7 @@ type Settings struct {
 	Timeout, Keepalive                       int
 	Keys                                     map[string]string
 	LocalShell, LocalDir                     string
+	LocalArgs                                []string `json:",omitempty"`
 	Language, Theme                          string
 	Zoom, Points                             int
 }
@@ -170,6 +173,11 @@ func Load(dir string) (Data, *os.File, error) {
 				e = Invalid
 			}
 			for _, p := range saved.Profiles {
+				// A profile copied from another OS remains editable. Authentication
+				// still requires a native absolute path before reading a private key.
+				if storage.ForeignPath(p.KeyPath) {
+					p.KeyPath = ""
+				}
 				if p.ID == "" || seen[p.ID] || p.Prepare() != nil {
 					e = Invalid
 					break
@@ -198,20 +206,9 @@ func Load(dir string) (Data, *os.File, error) {
 }
 
 func (d Data) Save(dir string) error {
-	f, e := os.CreateTemp(dir, ".profiles-*")
-	if e != nil {
-		return e
+	b, err := json.Marshal(d)
+	if err != nil {
+		return err
 	}
-	defer os.Remove(f.Name())
-	e = json.NewEncoder(f).Encode(d)
-	if e == nil {
-		e = f.Sync()
-	}
-	if err := f.Close(); e == nil {
-		e = err
-	}
-	if e != nil {
-		return e
-	}
-	return os.Rename(f.Name(), filepath.Join(dir, "profiles.json"))
+	return storage.Write(filepath.Join(dir, "profiles.json"), append(b, '\n'))
 }

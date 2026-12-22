@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -129,7 +130,7 @@ func (e Endpoint) validate() error {
 	}
 	switch e.method() {
 	case "key":
-		if e.KeyPath == "" {
+		if !filepath.IsAbs(e.KeyPath) {
 			return errors.New("SSH private key path required")
 		}
 	case "password", "interactive", "agent":

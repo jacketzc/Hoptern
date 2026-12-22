@@ -5,6 +5,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -57,11 +58,31 @@ func (remote Paths) ValidName(name string) bool {
 	if !utf8.ValidString(name) || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
 		return false
 	}
-	return bool(remote) || filepath.IsLocal(name) && filepath.Base(name) == name
+	if remote {
+		return true
+	}
+	if filepath.Separator == '\\' {
+		units := 0
+		for _, r := range name {
+			units += utf16.RuneLen(r)
+			if units > 255 {
+				return false
+			}
+		}
+		stem, _, _ := strings.Cut(name, ".")
+		stem = strings.TrimRight(stem, " ")
+		if stem != "" && stem != "." && stem != ".." && !filepath.IsLocal(stem) {
+			return false
+		}
+		if strings.ContainsAny(name, `<>:"\|?*`) || strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") || strings.IndexFunc(name, func(r rune) bool { return r < 32 }) >= 0 {
+			return false
+		}
+	}
+	return filepath.IsLocal(name) && filepath.Base(name) == name
 }
 
 func (p Paths) valid(name string) bool {
-	return p.IsAbs(name) && p.Clean(name) == name && p.Dir(name) != name && !strings.ContainsRune(name, 0) && utf8.ValidString(name)
+	return p.IsAbs(name) && p.validLocalComponents(name) && p.Clean(name) == name && p.Dir(name) != name && !strings.ContainsRune(name, 0) && utf8.ValidString(name)
 }
 
 func (r Request) validPaths() bool {
@@ -71,4 +92,45 @@ func (r Request) validPaths() bool {
 func (r Request) renamed(value string) string {
 	p := Paths(r.Upload)
 	return p.Join(p.Dir(r.Destination), value)
+}
+
+// Key is for local scheduling and navigation only. POSIX names remain exact.
+func (p Paths) Key(name string) string {
+	if !p && filepath.Separator == '\\' {
+		return strings.ToUpper(name)
+	}
+	return name
+}
+
+func (p Paths) validLocalComponents(name string) bool {
+	if p || filepath.Separator != '\\' {
+		return true
+	}
+	if strings.HasPrefix(name, `\\?\`) || strings.HasPrefix(name, `\\.\`) {
+		return false
+	}
+	for _, part := range strings.Split(strings.TrimPrefix(name[len(filepath.VolumeName(name)):], `\`), `\`) {
+		if !p.ValidName(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// SetDestination checks the basename before joining it. A remote backslash
+// is data on SFTP and must never create extra local path components.
+func (r *Request) SetDestination(dir, name string) {
+	p := Paths(r.Upload)
+	r.NameConflict = !p.ValidName(name)
+	if r.NameConflict {
+		name = ".hoptern-" + newID() + ".invalid"
+	}
+	r.Destination = p.Join(dir, name)
+}
+
+func (r Request) LocalPath() string {
+	if r.Upload {
+		return r.Source
+	}
+	return r.Destination
 }

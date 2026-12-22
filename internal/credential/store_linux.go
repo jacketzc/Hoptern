@@ -1,13 +1,7 @@
-// Package credential stores explicitly saved passwords and passphrases in
-// the desktop Secret Service. It never prompts, unlocks or falls back to disk.
 package credential
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"maps"
 	"strings"
 	"time"
@@ -15,24 +9,11 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-var (
-	ErrInvalid        = errors.New("invalid credential identity or reference")
-	ErrUnavailable    = errors.New("Secret Service unavailable")
-	ErrLocked         = errors.New("keyring locked or interaction required")
-	ErrNotFound       = errors.New("saved credential not found")
-	ErrMismatch       = errors.New("ambiguous or mismatched credential")
-	ErrCleanupPending = errors.New("credential cleanup not yet confirmed")
-)
-
 const (
 	service                             = "org.freedesktop.secrets"
 	root                dbus.ObjectPath = "/org/freedesktop/secrets"
 	itemInterface                       = "org.freedesktop.Secret.Item"
 	collectionInterface                 = "org.freedesktop.Secret.Collection"
-	timeout                             = 5 * time.Second
-	// Carry the distinction across Store instances and persisted retry queues.
-	// Only Delete accepts this wrapper. It is never a service attribute.
-	pendingPrefix = "pending:"
 )
 
 // Store opens a private, time-limited bus connection for each operation.
@@ -40,23 +21,15 @@ type Store struct{}
 
 func New() *Store { return &Store{} }
 
-func validHex(s string) bool {
-	if len(s) != sha256.Size*2 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
-}
-
 // Search attributes are public. Keep profile text and the secret out of them.
 func attributes(id, binding, ref string) (map[string]string, error) {
-	if id == "" || !validHex(binding) || !validHex(ref) {
-		return nil, ErrInvalid
+	profile, err := profileHash(id, binding, ref)
+	if err != nil {
+		return nil, err
 	}
-	profile := sha256.Sum256([]byte(id))
 	return map[string]string{
 		"xdg:schema": "com.github.jacketzc.Hoptern.Credential",
-		"profile":    hex.EncodeToString(profile[:]),
+		"profile":    profile,
 		"binding":    strings.ToLower(binding),
 		"reference":  ref,
 	}, nil
@@ -70,9 +43,7 @@ func attributes(id, binding, ref string) (map[string]string, error) {
 func (s *Store) Put(ctx context.Context, id, binding, secret string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var random [32]byte
-	rand.Read(random[:])
-	ref := hex.EncodeToString(random[:])
+	ref := newReference()
 	attrs, err := attributes(id, binding, ref)
 	if err != nil {
 		return "", err

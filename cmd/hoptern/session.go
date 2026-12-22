@@ -22,7 +22,10 @@ type terminalStream interface {
 	io.ReadWriteCloser
 	Resize(int, int) error
 }
-type localConfig struct{ path, dir string }
+type localConfig struct {
+	path, dir string
+	args      []string
+}
 type tab struct {
 	mappingFilter *ui.Signal[string]
 	files         *filePage
@@ -192,7 +195,8 @@ func (a *app) newWorkspaceTab(p profile.Profile, old *tab, filter *ui.Signal[str
 }
 
 func (a *app) localTerminal() {
-	a.startLocal(localConfig{a.data.Settings.LocalShell, a.data.Settings.LocalDir}, nil)
+	s := a.data.Settings
+	a.startLocal(localConfig{s.LocalShell, s.LocalDir, s.LocalArgs}, nil)
 }
 
 func (a *app) startLocal(cfg localConfig, old *tab) {
@@ -206,7 +210,7 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 		path, dir, warn, err := localpty.Resolve(cfg.path, cfg.dir)
 		var sh *localpty.Shell
 		if err == nil && ctx.Err() == nil {
-			sh, err = localpty.Start(path, dir, 80, 24)
+			sh, err = localpty.StartArgs(path, cfg.args, dir, 80, 24)
 		}
 		if sh != nil {
 			a.jobs.Go(func() {
@@ -227,7 +231,7 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 				t.state.Set(err.Error())
 				return
 			}
-			t.local = &localConfig{path, dir}
+			t.local = &localConfig{path, dir, cfg.args}
 			t.label = a.tr("本地 · ", "Local · ") + filepath.Base(path)
 			if warn != "" {
 				a.notice.Set(message{text: warn})

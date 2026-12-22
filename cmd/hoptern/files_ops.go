@@ -26,7 +26,7 @@ func fileLink(c *sftp.Client, name string) (string, error) {
 
 func fileLstat(c *sftp.Client, name string) (os.FileInfo, error) {
 	if c == nil {
-		return os.Lstat(name)
+		return localEntryInfo(name)
 	}
 	return c.Lstat(name)
 }
@@ -368,7 +368,8 @@ func removeSFTPEntry(ctx context.Context, c *sftp.Client, e fileEntry) error {
 // Keep incomplete local copies private. Only publish the new name once
 // the whole tree has been copied, without replacing any existing object.
 func copyLocalEntry(ctx context.Context, e fileEntry, dest string) error {
-	if dest == e.path || strings.HasPrefix(dest, e.path+string(os.PathSeparator)) {
+	key := filePaths(false).Key
+	if key(dest) == key(e.path) || strings.HasPrefix(key(dest), key(e.path)+string(os.PathSeparator)) {
 		return os.ErrInvalid
 	}
 	final := filepath.Join(dest, e.Name())
@@ -381,7 +382,7 @@ func copyLocalEntry(ctx context.Context, e fileEntry, dest string) error {
 	if err != nil {
 		return err
 	}
-	identity, err := os.Lstat(temp)
+	identity, err := localEntryInfo(temp)
 	if err != nil {
 		return err
 	}
@@ -397,12 +398,13 @@ func copyLocalEntry(ctx context.Context, e fileEntry, dest string) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
 	if opened, err := dir.Stat(); err != nil || !os.SameFile(identity, opened) {
+		dir.Close()
 		return errStaleEntry
 	}
 	stage := copyStage{root: root, identity: identity}
 	defer stage.cleanup()
+	defer dir.Close()
 	if err := stage.copyLocalTree(ctx, e, e.Name()); err != nil {
 		return err
 	}
@@ -438,7 +440,7 @@ func (s *copyStage) publish(ctx context.Context, dir *os.File, name, final strin
 }
 
 func (s *copyStage) inPlace() bool {
-	now, err := os.Lstat(s.root.Name())
+	now, err := localEntryInfo(s.root.Name())
 	return err == nil && os.SameFile(s.identity, now)
 }
 
@@ -454,6 +456,8 @@ func (s *copyStage) cleanup() {
 			s.root.Remove(entry.path)
 		}
 	}
+	// Windows pins the staging directory until the last root handle closes.
+	s.root.Close()
 	if s.inPlace() {
 		removeLocalDirectory(s.root.Name())
 	}

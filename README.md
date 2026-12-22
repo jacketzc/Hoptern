@@ -2,9 +2,24 @@
 
 [简体中文](README.zh-CN.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
 
-Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. The current Linux preview supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation, independent terminal tabs, TCP port mappings and SFTP transfers.
+Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. The Linux and Windows x64 preview supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation, independent terminal tabs, TCP port mappings and SFTP transfers.
 
-## Run on Linux x86-64
+## Download a candidate
+
+In [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml), open a successful run for the desired commit and download **Hoptern-windows-amd64** or **Hoptern-linux-amd64**. Sign in to GitHub to download artifacts. Extract the entire archive. Each contains a program, its terminal library, third-party notices and `SHA256SUMS`. No installer is needed.
+
+### Windows 11 x64
+
+Run `Hoptern.exe` beside `ghostty-vt.dll`. To build locally with Go 1.27.5, Python 3 and PowerShell, run the following from the repository root.
+
+```powershell
+.\scripts\build-windows.ps1
+.\dist\Hoptern.exe
+```
+
+### Linux x86-64
+
+For an extracted candidate run `sha256sum -c SHA256SUMS`, then `chmod +x hoptern` and `./hoptern` on a GTK 4 desktop.
 
 Use a graphical desktop with GTK 4, Go 1.27.5, Bash, Python 3 and standard Linux build utilities. The first build needs access to the Go dependencies and the native library unless already cached.
 
@@ -19,7 +34,7 @@ Keep `libghostty-vt.so` beside the executable. The build script verifies the dow
 
 Enter `user@host:port` or `user@[IPv6]:port`, select an authentication method and verify the server fingerprint against a trusted source. Use Ctrl+Shift+T to open another shell for the current connection and Ctrl+Shift+W to close the active tab. Middle-click any tab to close it. Disconnecting a terminal connection also stops sibling shells and mappings on that SSH transport. The tree can disconnect every generation of a saved profile after confirmation.
 
-Use File or the tab strip’s + menu for a new connection (Ctrl+Shift+N), quick connect (Ctrl+Shift+Q), or a local Linux terminal (Ctrl+Shift+L). Connect once leaves no saved profile. Save it later from the tab menu. Each local tab runs its own interactive shell in a PTY. Settings accepts absolute paths for the shell and starting directory. Blank fields use the account shell and home directory.
+Use File or the tab strip’s + menu for a new connection (Ctrl+Shift+N), quick connect (Ctrl+Shift+Q), or a local terminal (Ctrl+Shift+L). Connect once leaves no saved profile. Save it later from the tab menu. Each local tab runs its own interactive shell in a PTY. Settings accepts absolute paths for the shell and starting directory. The starting directory defaults to home. Linux uses the account shell. Windows uses ConPTY and looks for PowerShell 7, Windows PowerShell, then CMD. To use Git Bash, select its `bash.exe` and set Args (JSON) to `["--login", "-i"]`. For WSL, select `wsl.exe` and use e.g. `["-d", "Ubuntu"]`. Arguments are passed directly. Keep secrets out of settings.
 
 The app stores profiles, preferences and host trust under the user configuration directory. See [data handling](docs/DEVELOPMENT.md#local-data).
 
@@ -27,7 +42,7 @@ The app stores profiles, preferences and host trust under the user configuration
 
 - Create folders with the folder button. Use the context menu for subfolders, moves, favorites, copying, batch selection and deletion. Drag folders to reorder, or drag a profile onto a folder or another profile. Clear recent connections from the Recent heading. Only successful saved sessions enter the list.
 - Test uses the current editor values and a fresh SSH connection. Verify host keys for the jump and destination separately. Testing never opens a shell. On the Basic tab, choose Direct or select Jump host and pick a saved direct profile. On the Advanced tab, enter timeout and keepalive intervals in seconds. Blank fields and zero inherit global settings, initially a 15 second timeout and no keepalive. Preview fonts and colors on the Terminal tab.
-- Choose an existing Agent identity by SHA256 fingerprint or use interactive prompts. Agent forwarding is disabled. Passwords and key passphrases are session inputs unless you explicitly remember them while saving a profile. Linux Secret Service must be available and unlocked. Clear or replace a saved value from the editor. No plaintext fallback is used.
+- Choose an existing Agent identity by SHA256 fingerprint or use interactive prompts. Agent forwarding is disabled. Passwords and key passphrases are session inputs unless you explicitly remember them while saving a profile. Saving requires Windows Credential Manager or an unlocked Linux Secret Service. Windows uses the local OpenSSH Agent pipe. If a credential cannot be retrieved, enter it for this session. If the Agent is unavailable, select another authentication method explicitly. Clear or replace a saved value from the editor. No plaintext fallback is used.
 - Configure algorithm order under Settings → SSH or override individual groups in a profile. Legacy choices require per-profile opt-in. See the tab menu for negotiated details. Existing sessions keep their connection settings.
 - Ctrl+Shift+F searches the active screen and loaded scrollback (10 MiB budget). Enter and Shift+Enter move between matches. Aa uses exact case within rendered rows. Esc returns to the terminal. Drag tabs to reorder. The tab menu includes rename and close actions. Settings includes keyboard shortcuts, Ctrl+K behavior, terminal font, line height, color, selection and right-click preferences.
 
@@ -55,6 +70,6 @@ Cancel keeps partial files by default. For a single file still transferring, you
 
 New file and directory uploads work without hard links. Publication uses standard SFTP rename and relies on the server rejecting an existing destination. Servers that allow replacement leave a race between the final check and rename. SFTP cannot reliably restrict replacement to the approved object. For upload conflicts, rename the incoming file, skip it or cancel. Downloads can replace a checked regular file with confirmation. Batch decisions default to off. Only the original task can resume after identity, source, staging and both prefix checks.
 
-## Scope
+## Local paths
 
-Linux amd64 includes port forwarding. A Windows build is not yet available.
+Use drive paths such as `D:\文件` or UNC paths such as `\\server\share\folder` on Windows. The SFTP pane always uses case-sensitive POSIX names. For a reserved name or case conflict, open the transfer details and rename or skip. For a stopped top-level task, choose **Change local path** and enter an absolute path including the file or folder name. Resume explicitly. Changing the download path keeps the old partial and starts a new local file.

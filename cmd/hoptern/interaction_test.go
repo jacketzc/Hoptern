@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -61,9 +62,10 @@ func TestWorkspaceLocal(t *testing.T) {
 	a, w := fixtureWindow(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ENV", "")
-	t.Setenv("HISTFILE", "/dev/null")
-	a.data.Settings.LocalShell = "/bin/sh"
+	t.Setenv("HISTFILE", os.DevNull)
+	a.data.Settings.LocalShell = testShell()
 	wait := func(ok func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(4 * time.Second)
@@ -133,6 +135,11 @@ func TestWorkspaceLocal(t *testing.T) {
 	}
 	first.view.Focus()
 	w.Frame()
+	w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
+	wait(func() bool { return w.Focused("Find in terminal") })
+	w.Type("needle")
+	w.Key(0, ui.KeyEscape)
+	wait(func() bool { return !first.find.Peek() && w.Focused("Terminal") })
 	w.Type("exit 6")
 	w.Key(0, ui.KeyEnter)
 	wait(func() bool { return first.failed.Peek() })
@@ -282,4 +289,11 @@ func TestStripCenterDrag(t *testing.T) {
 		}
 		w.Close()
 	}
+}
+
+func testShell() string {
+	if filepath.Separator == '\\' {
+		return filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
+	}
+	return "/bin/sh"
 }

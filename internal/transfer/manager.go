@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
@@ -241,6 +240,9 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		m.changed()
 		return nil
 	}
+	if !selected.validPaths() && action != "cancel" && action != "skip" && action != "pause" {
+		return errors.New("请选择本机路径 / Choose a local path")
+	}
 	if action == "rename" && !Paths(selected.Upload).ValidName(value) {
 		return errors.New("invalid new filename")
 	}
@@ -249,7 +251,8 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			return errors.New("already published, retry cleanup or cancel")
 		}
 		dest := selected.renamed(value)
-		if dest == selected.Temp || dest == selected.Destination || selected.Upload && selected.Temp != "" && dest == path.Dir(selected.Temp) {
+		key := Paths(selected.Upload).Key
+		if key(dest) == key(selected.Temp) || key(dest) == key(selected.Destination) || selected.Upload && selected.Temp != "" && dest == path.Dir(selected.Temp) {
 			return errors.New("choose a different destination outside the staging directory")
 		}
 		for _, child := range m.jobs {
@@ -274,7 +277,7 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		if j.Upload && j.Committing && j.Replace && action != "resume" && action != "retry" && action != "pause" {
 			continue
 		}
-		if action == "overwrite" && (j.Upload || j.Directory) {
+		if action == "overwrite" && (j.Upload || j.Directory || j.NameConflict) {
 			continue
 		}
 		if applyConflicts && !j.mismatch && !m.blocked[j.Target.ID] {
@@ -323,6 +326,7 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 				}
 				j.Existing = nil
 				j.Destination = dest
+				j.NameConflict = false
 				j.Policy = ""
 			}
 			j.State = Queued
@@ -420,7 +424,7 @@ func (m *Manager) schedule() {
 		if j.Upload {
 			host = j.Target.ID
 		}
-		return destination{host, j.Destination}
+		return destination{host, Paths(j.Upload).Key(j.Destination)}
 	}
 	var busy int
 	hosts := make(map[string]int)
@@ -441,7 +445,7 @@ func (m *Manager) schedule() {
 		if busy >= 4 {
 			return
 		}
-		if j.State != Queued || j.mismatch || j.Scanned || occupied[key(j)] || j.cancel != nil || hosts[j.Target.ID] >= 2 || m.blocked[j.Target.ID] {
+		if j.State != Queued || !j.validPaths() || j.mismatch || j.Scanned || occupied[key(j)] || j.cancel != nil || hosts[j.Target.ID] >= 2 || m.blocked[j.Target.ID] {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -549,13 +553,19 @@ func networkError(err error) bool {
 	}
 	var op *net.OpError
 	return errors.As(err, &op) || errors.Is(err, net.ErrClosed) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, connectionReset) ||
 		errors.Is(err, sftp.ErrSSHFxConnectionLost) || errors.Is(err, sftp.ErrSSHFxNoConnection)
 }
 
 func (m *Manager) execute(ctx context.Context, r *record, publish func() error) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if !r.validPaths() {
+		return errors.New("choose a local path for this platform")
+	}
+	if r.NameConflict {
+		return errors.Join(errConflict, errors.New("文件名无效或重名，请改名或跳过 / Invalid or duplicate name, rename or skip"))
 	}
 	l, err := m.acquire(ctx, r.Target)
 	if err != nil {
@@ -609,6 +619,10 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 
 	if err := dst.checkParents(r.Destination); err != nil {
 		return err
+	}
+	if !r.Upload && !r.Committing && destinationBase(r.Destination) != filepath.Base(r.Destination) {
+		r.NameConflict = true
+		return errors.Join(errConflict, errors.New("文件名大小写冲突，请改名或跳过 / Name differs only by case, rename or skip"))
 	}
 	if r.Committing {
 		done, err := dst.recoverCommit(ctx, r, m.publicationBarrier(ctx, publish))

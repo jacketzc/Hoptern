@@ -2,9 +2,24 @@
 
 [English](README.md) · [开发指南](docs/DEVELOPMENT.md) · [架构](docs/ARCHITECTURE.md)
 
-Hoptern 是一款轻量级桌面 SSH 工作台，使用 Go、MyGo Native UI 和 libghostty-vt。当前 Linux 试用版支持连接分组与搜索、密码、私钥、SSH Agent 和交互认证、主机指纹确认、多标签终端、断线重连、TCP 端口映射、SFTP 传输、主题和缩放。
+Hoptern 是一款轻量级桌面 SSH 工作台，使用 Go、MyGo Native UI 和 libghostty-vt。当前 Linux 和 Windows x64 试用版支持连接分组与搜索、密码、私钥、SSH Agent 和交互认证、主机指纹确认、多标签终端、断线重连、TCP 端口映射、SFTP 传输、主题和缩放。
 
-## 构建与启动
+## 下载候选
+
+登录 GitHub，在 [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) 中打开所需提交的成功运行记录，下载 **Hoptern-windows-amd64** 或 **Hoptern-linux-amd64**。完整解压后即可使用，无需安装。压缩包中包含程序、终端原生库、第三方许可和 `SHA256SUMS`。
+
+### Windows 11 x64
+
+将 `Hoptern.exe` 和 `ghostty-vt.dll` 放在同一目录，双击运行。自行构建需要 Go 1.27.5、Python 3 和 PowerShell，在仓库根目录运行以下命令。
+
+```powershell
+.\scripts\build-windows.ps1
+.\dist\Hoptern.exe
+```
+
+### Linux x86-64
+
+在解压目录中运行 `sha256sum -c SHA256SUMS` 校验文件，再运行 `chmod +x hoptern` 和 `./hoptern`。运行需要 GTK 4 图形桌面。
 
 使用 Linux x86-64 图形桌面，准备 GTK 4、Go 1.27.5、Bash、Python 3 和常用 Linux 命令行工具。首次构建会获取缺失的 Go 依赖和原生库。
 
@@ -19,7 +34,7 @@ bash scripts/build-linux.sh
 
 输入 `user@host:port` 或 `user@[IPv6]:port`，选择认证方式，通过可信渠道核对主机指纹后再确认。Ctrl+Shift+T 在当前连接上新建 Shell，Ctrl+Shift+W 关闭当前标签。用鼠标中键点击任一标签即可关闭它。标签内断开终端连接也会停止同一条 SSH 连接上的其他终端和映射。连接树可在确认后断开该档案所有代次的连接。
 
-从文件菜单或标签栏加号新建连接（Ctrl+Shift+N）、快速连接（Ctrl+Shift+Q）或打开 Linux 本地终端（Ctrl+Shift+L）。仅连接不会保存档案，可在标签菜单中另存。每个本地标签使用独立的交互式 Shell 和 PTY。在设置中填写 Shell 和初始目录的绝对路径，留空时使用系统账户的 Shell 和主目录。
+从文件菜单或标签栏加号新建连接（Ctrl+Shift+N）、快速连接（Ctrl+Shift+Q）或打开本地终端（Ctrl+Shift+L）。仅连接不会保存档案，可在标签菜单中另存。每个本地标签使用独立的交互式 Shell 和 PTY。在设置中填写 Shell 和初始目录的绝对路径，初始目录默认为主目录。Linux 默认使用系统账户的 Shell。Windows 通过 ConPTY 运行，默认按 PowerShell 7、Windows PowerShell、CMD 的顺序查找。使用 Git Bash 可指定 `bash.exe`，参数填 `["--login", "-i"]`。使用 WSL 可指定 `wsl.exe`，参数例如 `["-d", "Ubuntu"]`。参数按 JSON 数组逐项传入，请勿在设置中填写秘密。
 
 配置和主机信任保存在用户配置目录，详见[本地数据](docs/DEVELOPMENT.md#local-data)。
 
@@ -27,7 +42,7 @@ bash scripts/build-linux.sh
 
 - 点击文件夹按钮创建分组。右键菜单可建子组、移动、收藏、复制、批量选择和删除。拖动分组排序，或将档案拖到分组或另一档案。右键“最近连接”标题可以清空记录，仅成功打开的已保存档案进入列表。
 - 测试连接使用编辑器当前内容新建 SSH 连接。跳板与目标分别核对主机密钥，测试不会启动 Shell。在“基本”页选择“直连”，或选择“通过跳板机”并指定一个已保存的直连档案。“高级”页的超时和保活按秒设置，留空或填 0 继承全局值，初始超时 15 秒，保活关闭。“终端”页可预览字体与配色。
-- Agent 可按 SHA256 指纹选择已有身份，不转发 Agent。交互认证按提示逐轮填写。密码和私钥口令默认仅供本次使用。保存档案时可明确选择记住，需 Linux Secret Service 可用且已解锁。在编辑器中清除或替换已保存的值，不提供明文回退。
+- Agent 可按 SHA256 指纹选择已有身份，不转发 Agent。交互认证按提示逐轮填写。密码和私钥口令默认仅供本次使用。保存档案时可明确选择记住，需 Windows 凭据管理器可用或 Linux Secret Service 已解锁。Windows 默认使用本机 OpenSSH Agent 命名管道。读取凭据失败可仅本次输入，Agent 不可用时需手动选择其他认证方式。在编辑器中清除或替换已保存的值，不提供明文回退。
 - 设置 → SSH 可调整算法顺序，档案可以分组覆盖。遗留算法需要逐档案明确启用。标签菜单可查看实际协商结果，现有会话保留原连接设置。
 - Ctrl+Shift+F 搜索当前屏幕和已加载的滚动历史（容量预算 10 MiB）。Enter 和 Shift+Enter 前后查找，Aa 在单个渲染行内区分大小写，Esc 回到终端。拖动标签排序，右键可重命名或关闭多页。设置中可调整快捷键、Ctrl+K 行为、字体、行高、配色、选中复制和右键粘贴。
 
@@ -55,6 +70,6 @@ bash scripts/build-linux.sh
 
 上传新文件和目录无需硬链接扩展。新文件通过标准 SFTP 改名提交，依赖服务器遵守目标已存在时拒绝改名的协议要求。若服务器允许覆盖，最后一次检查与改名之间仍有竞争风险。无法可靠限定只替换获批的远程文件，上传冲突时请选择改名、跳过或取消。下载可确认覆盖已检查的普通文件。批量应用默认关闭。只有原任务通过身份、源文件、临时文件和双方前缀检查后才能续传。
 
-## 开发范围
+## 本机路径
 
-当前支持 Linux amd64，包含端口映射。Windows 版本尚未提供。
+Windows 可输入 `D:\文件` 等盘符路径或 `\\server\share\folder` 等 UNC 路径。SFTP 窗格始终使用区分大小写的 POSIX 名称。遇到保留名或大小写冲突，可在任务详情中改名或跳过。对已停止的顶层任务，选择**重新指定本机路径**，填写含文件名或目录名的绝对路径，再手动继续。更改下载路径会保留旧临时文件并重新下载。

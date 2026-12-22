@@ -89,7 +89,7 @@ func (fs filesystem) commitLocal(ctx context.Context, r *record) error {
 }
 
 func localIdentity(info os.FileInfo) (objectID, bool) {
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink == 1 {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && info.Mode().Perm() == 0600 && st.Nlink == 1 {
 		return objectID{uint64(st.Dev), st.Ino, st.Uid, st.Gid}, true
 	}
 	return objectID{}, false
@@ -144,3 +144,9 @@ func (fs filesystem) discardLocal(ctx context.Context, r *record, before os.File
 	}
 	return err
 }
+
+const connectionReset = unix.ECONNRESET
+
+func destinationBase(name string) string         { return filepath.Base(name) }
+func statLocal(name string) (os.FileInfo, error) { return os.Lstat(name) }
+func sameLocal(a, b os.FileInfo) bool            { return os.SameFile(a, b) }

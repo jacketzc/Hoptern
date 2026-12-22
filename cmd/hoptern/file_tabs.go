@@ -16,7 +16,7 @@ import (
 func (a *app) initFiles() error {
 	a.filePool = remote.NewFilePool(a.dir)
 	var err error
-	a.queue, err = transfer.New(a.dir, a.acquireFiles)
+	a.queue, err = transfer.New(a.storageDir(), a.acquireFiles)
 	if err == nil {
 		a.fileRoutes = a.savedRoutes()
 		a.queue.RestoreTargets(a.fileRoutes)
@@ -169,11 +169,9 @@ func (a *app) enqueueTyped(t *tab, upload bool, sources []string, destDir string
 	batch := make([]transfer.Request, 0, len(sources))
 	for _, source := range sources {
 		name := filePaths(!upload).Base(source)
-		if !filePaths(upload).ValidName(name) {
-			a.notice.Set(failure(a.tr("目标文件名无效", "Invalid destination name")))
-			return
-		}
-		batch = append(batch, transfer.Request{Target: t.actual, Source: source, SourceDir: dirs[source], Destination: filePaths(upload).Join(destDir, name), Upload: upload, HostKey: lease.HostKey, JumpKey: lease.JumpKey})
+		request := transfer.Request{Target: t.actual, Source: source, SourceDir: dirs[source], Upload: upload, HostKey: lease.HostKey, JumpKey: lease.JumpKey}
+		request.SetDestination(destDir, name)
+		batch = append(batch, request)
 	}
 	if err := a.queue.Enqueue(batch); err != nil {
 		a.notice.Set(failure(err.Error()))

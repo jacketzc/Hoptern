@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jacketzc/Hoptern/internal/storage"
 )
 
 type filePlaces struct {
@@ -61,7 +63,7 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 	}
 	p.loading = true
 	ctx := f.ctx
-	name := filepath.Join(a.dir, fmt.Sprintf("places-%x-%t.json", sha256.Sum256([]byte(t.actual.ID)), p.remote))
+	name := filepath.Join(a.storageDir(), fmt.Sprintf("places-%x-%t.json", sha256.Sum256([]byte(t.actual.ID)), p.remote))
 	rev := p.rev
 	a.placesJob(func() {
 		var places filePlaces
@@ -82,6 +84,8 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 				for _, dir := range places.Favorites {
 					if p.validPlace(dir) {
 						p.favorites = append(p.favorites, dir)
+					} else if !p.remote && storage.ForeignPath(dir) {
+						p.foreignFavorites = append(p.foreignFavorites, dir)
 					}
 				}
 				if !p.validPlace(places.Directory) {
@@ -102,7 +106,7 @@ func (a *app) savePlaces(p *filePane) {
 	if name == "" || !p.validPlace(p.dir) {
 		return
 	}
-	snapshot := filePlaces{p.dir, slices.Clone(p.favorites)}
+	snapshot := filePlaces{p.dir, slices.Concat(p.favorites, p.foreignFavorites)}
 	a.placesJob(func() {
 		if err := writePlaces(name, snapshot); err != nil {
 			a.post(func() {
@@ -113,21 +117,9 @@ func (a *app) savePlaces(p *filePane) {
 }
 
 func writePlaces(name string, places filePlaces) error {
-	file, err := os.CreateTemp(filepath.Dir(name), ".places-*")
+	b, err := json.Marshal(places)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(places)
-	if err == nil {
-		err = file.Sync()
-	}
-	closeErr := file.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(file.Name(), name)
+	return storage.Write(name, append(b, '\n'))
 }

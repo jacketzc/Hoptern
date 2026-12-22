@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 	"github.com/pkg/sftp"
 )
 
 func fixture(ctx context.Context, t remote.Target) (Lease, error) {
 	a, b := net.Pipe()
-	srv, err := sftp.NewServer(a)
+	srv, err := sftptest.New(a, "/")
 	if err != nil {
 		return Lease{}, err
 	}
@@ -72,6 +73,11 @@ func request(t *testing.T, upload bool, data []byte) Request {
 	r := Request{Target: remote.Target{ID: "test"}, HostKey: "test", Upload: upload, Source: filepath.Join(d, "source"), Destination: filepath.Join(d, "destination")}
 	if err := os.WriteFile(r.Source, data, 0600); err != nil {
 		t.Fatal(err)
+	}
+	if upload {
+		r.Destination = sftptest.Path(r.Destination)
+	} else {
+		r.Source = sftptest.Path(r.Source)
 	}
 	return r
 }

@@ -1,4 +1,3 @@
-// Package localpty runs an interactive Linux terminal session per local tab.
 package localpty
 
 import (
@@ -7,29 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 )
 
-// Resolve fills in missing settings. A fallback is allowed only for the
-// account shell, never for an explicit choice.
-func Resolve(shell, dir string) (path, workdir, warning string, err error) {
-	if dir == "" {
-		dir, err = os.UserHomeDir()
-		if err != nil {
-			return "", "", "", err
-		}
-	}
-	if err := checkDir(dir); err != nil {
-		return "", "", "", err
-	}
-	if shell != "" {
-		return shell, dir, "", checkShell(shell)
-	}
-
+func defaultShell(dir string) (string, string, string, error) {
+	var shell string
 	// Read the local account database directly, including in CGO-free builds.
 	// Neither PATH nor an inherited SHELL selects the program to execute.
 	f, err := os.Open("/etc/passwd")
@@ -66,23 +50,6 @@ func resolveDefault(shell, dir string) (string, string, string, error) {
 		}
 	}
 	return "", "", "", errors.New("no usable local shell")
-}
-
-func checkShell(path string) error {
-	if !filepath.IsAbs(path) {
-		return errors.New("local shell must be an absolute path")
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("local shell: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("local shell must be an executable file")
-	}
-	if _, err := exec.LookPath(path); err != nil {
-		return fmt.Errorf("local shell: %w", err)
-	}
-	return nil
 }
 
 func checkDir(dir string) error {

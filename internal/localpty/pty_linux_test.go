@@ -127,12 +127,16 @@ func TestA4IndependentTerminals(t *testing.T) {
 	send(t, b, "label=other; stty size\n")
 	until(t, b, "24 80\r\n")
 
-	send(t, a, "/bin/sh -c 'echo RUNNING; exec sleep 60'\n")
+	send(t, a, "/bin/sh -c 'echo RUNNING; read token; echo READY-$token; exec sleep 60'\n")
 	until(t, a, "RUNNING\r\n")
 	send(t, a, "\x1a") // Ctrl+Z
 	until(t, a, "test> ")
 	send(t, a, "fg\n")
+	// The shell can print the fg command before assigning the foreground
+	// process group. Confirm the resumed job can read before sending SIGINT.
 	until(t, a, "sleep 60")
+	send(t, a, "again\n")
+	until(t, a, "READY-again\r\n")
 	send(t, a, "\x03") // Ctrl+C
 	until(t, a, "test> ")
 	send(t, a, "echo \"$label:$?\"; exit 37\n")
@@ -169,4 +173,17 @@ func TestA4DrainOutput(t *testing.T) {
 		t.Fatal("truncated or corrupted output")
 	}
 	waitCode(t, s, 19)
+}
+
+func TestStartArgs(t *testing.T) {
+	dir := isolatedHome(t)
+	s, err := StartArgs("/bin/sh", []string{"-c", `printf '%s' "$1"`, "sh", "中文 ; $HOME"}, dir, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if string(drain(t, s)) != "中文 ; $HOME" {
+		t.Fatal("argument was reinterpreted")
+	}
+	waitCode(t, s, 0)
 }

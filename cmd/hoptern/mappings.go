@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"syscall"
 
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
@@ -151,7 +150,7 @@ func (a *app) mappingStatus(run *mappingRun) string {
 		return a.tr("监听中", "Listening")
 	case run == nil || run.err == nil:
 		return a.tr("已停止", "Stopped")
-	case errors.Is(run.err, syscall.EADDRINUSE):
+	case errors.Is(run.err, addressInUse):
 		return a.tr("端口占用", "Port in use")
 	case errors.Is(run.err, remote.ErrRemoteListen):
 		return a.tr("远端拒绝或端口占用", "Remote denied or busy")

@@ -7,12 +7,14 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 	"github.com/pkg/sftp"
 )
 
@@ -21,28 +23,37 @@ func TestDirectories(t *testing.T) {
 		dir := t.TempDir()
 		m := queue(t, dir, fixture)
 		root := t.TempDir()
-		src, dst := path.Join(root, "source"), path.Join(root, "dest")
-		must(t, os.MkdirAll(path.Join(src, "inner", "empty"), 0700))
-		must(t, os.MkdirAll(path.Join(dst, "inner"), 0700))
-		const odd = "file ; & <b> \n"
-		good := path.Join(dst, odd)
-		bad := path.Join(src, "loop")
-		existing := path.Join(dst, "inner", "name")
-		must(t, os.WriteFile(path.Join(src, odd), []byte("first"), 0600))
-		must(t, os.WriteFile(path.Join(src, "inner", "name"), []byte("new"), 0600))
+		src, dst := filepath.Join(root, "source"), filepath.Join(root, "dest")
+		must(t, os.MkdirAll(filepath.Join(src, "inner", "empty"), 0700))
+		must(t, os.MkdirAll(filepath.Join(dst, "inner"), 0700))
+		odd := "file ; & <b> \n"
+		if filepath.Separator == '\\' {
+			odd = "文件 ; & 中文"
+		}
+		good := filepath.Join(dst, odd)
+		bad := filepath.Join(src, "loop")
+		existing := filepath.Join(dst, "inner", "name")
+		must(t, os.WriteFile(filepath.Join(src, odd), []byte("first"), 0600))
+		must(t, os.WriteFile(filepath.Join(src, "inner", "name"), []byte("new"), 0600))
 		must(t, os.WriteFile(existing, []byte("old"), 0600))
 		must(t, os.Symlink(src, bad))
 		r := Request{Target: remote.Target{ID: "test"}, Upload: up, SourceDir: true, Source: src, Destination: dst, HostKey: "test"}
+		badSource, conflictDest := bad, existing
+		if up {
+			r.Destination, conflictDest = sftptest.Path(dst), sftptest.Path(existing)
+		} else {
+			r.Source, badSource = sftptest.Path(src), sftptest.Path(bad)
+		}
 		must(t, m.Enqueue([]Request{r}))
 		deadline := time.Now().Add(5 * time.Second)
 		var conflict, failed string
 		for {
 			settled := true
 			for _, j := range m.Snapshot() {
-				if j.State == Failed && j.Source == bad {
+				if j.State == Failed && j.Source == badSource {
 					failed = j.ID
 				}
-				if j.State == Conflict && j.Destination == existing {
+				if j.State == Conflict && j.Destination == conflictDest {
 					conflict = j.ID
 				}
 				if !j.Directory && active(j.State) {
@@ -59,12 +70,12 @@ func TestDirectories(t *testing.T) {
 		}
 		checkFile(t, good, []byte("first"))
 		checkFile(t, existing, []byte("old"))
-		st, err := os.Stat(path.Join(dst, "inner", "empty"))
+		st, err := os.Stat(filepath.Join(dst, "inner", "empty"))
 		must(t, err)
 		if !st.IsDir() {
 			t.Fatal("empty directory lost")
 		}
-		if _, err := os.Lstat(path.Join(dst, "loop")); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(dst, "loop")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("followed link")
 		}
 		m.Clear()
@@ -77,7 +88,7 @@ func TestDirectories(t *testing.T) {
 		if up {
 			must(t, m.Action(conflict, "rename", "incoming", false))
 			checkFile(t, existing, []byte("old"))
-			existing = path.Join(dst, "inner", "incoming")
+			existing = filepath.Join(dst, "inner", "incoming")
 		} else {
 			must(t, m.Action(conflict, "overwrite", "", false))
 		}
@@ -88,7 +99,7 @@ func TestDirectories(t *testing.T) {
 		}
 		checkFile(t, good, []byte("keep"))
 		checkFile(t, existing, []byte("new"))
-		checkFile(t, path.Join(dst, "loop"), []byte("fixed"))
+		checkFile(t, filepath.Join(dst, "loop"), []byte("fixed"))
 		m.Clear()
 		if len(m.Snapshot()) != 0 {
 			t.Fatal("completed subtree retained")
@@ -107,9 +118,9 @@ func TestUnsafePaths(t *testing.T) {
 		}
 	}
 	outside := t.TempDir()
-	link := path.Join(t.TempDir(), "link")
+	link := filepath.Join(t.TempDir(), "link")
 	must(t, os.Symlink(outside, link))
-	r.Destination = path.Join(link, "bad")
+	r.Destination = filepath.Join(link, "bad")
 	must(t, m.Enqueue([]Request{r}))
 	await(t, m, 0, state(Failed))
 	if _, err := os.Stat(path.Join(outside, "bad")); !errors.Is(err, os.ErrNotExist) {
@@ -401,7 +412,12 @@ func TestCancelKeepsPartial(t *testing.T) {
 func TestInterruptedScan(t *testing.T) {
 	both(t, func(t *testing.T, up bool) {
 		root := t.TempDir()
-		src, dst := path.Join(root, "src"), path.Join(root, "dst")
+		src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")
+		if up {
+			dst = sftptest.Path(dst)
+		} else {
+			src = sftptest.Path(src)
+		}
 		must(t, os.Mkdir(src, 0700))
 		must(t, os.Mkdir(dst, 0700))
 		r := Request{Target: remote.Target{ID: "test"}, Upload: up, SourceDir: true, Source: src, Destination: dst, HostKey: "test"}
@@ -417,7 +433,7 @@ func TestInterruptedScan(t *testing.T) {
 			name := fmt.Sprint(i)
 			c := r
 			c.SourceDir = false
-			c.Source, c.Destination = path.Join(src, name), path.Join(dst, name)
+			c.Source, c.Destination = Paths(!up).Join(src, name), Paths(up).Join(dst, name)
 			must(t, os.WriteFile(c.Source, []byte("data"), 0600))
 			if i < 64 {
 				must(t, os.WriteFile(c.Destination, []byte("keep"), 0600))

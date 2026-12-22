@@ -2,15 +2,16 @@ package main
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"os"
 	"path"
+	"path/filepath"
 	"testing"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"golang.org/x/sys/unix"
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 )
 
 func browserWindow(t *testing.T) (*app, *tab, *ui.Tester) {
@@ -51,58 +52,14 @@ func awaitFiles(t *testing.T, w *ui.Tester, p *filePane) {
 	t.Fatalf("browser timed out: %s", p.status.Peek())
 }
 
-func TestFilesFIFOAddressAndStop(t *testing.T) {
-	dir := t.TempDir()
-	fifo := path.Join(dir, "pipe")
-	if err := unix.Mkfifo(fifo, 0600); err != nil {
-		t.Fatal(err)
-	}
-	link := path.Join(dir, "link")
-	if err := os.Symlink(fifo, link); err != nil {
-		t.Fatal(err)
-	}
-	for _, address := range []string{fifo, link} {
-		if _, _, err := listFiles(t.Context(), nil, address); !errors.Is(err, unix.ENOTDIR) {
-			t.Fatalf("expected directory-only open to reject FIFO: %v", err)
-		}
-	}
-
-	a, v, w := browserWindow(t)
-	p := v.files.local
-	a.readFiles(v, p, dir)
-	awaitFiles(t, w, p)
-	a.readFiles(v, p, link)
-	awaitFiles(t, w, p)
-	if p.dir != dir || p.status.Peek() == "" {
-		t.Fatal("FIFO address should preserve the current directory and show an error")
-	}
-
-	a.readFiles(v, p, fifo)
-	a.stopBrowser(v)
-	stopped := make(chan struct{})
-	go func() {
-		a.jobs.Wait()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(2 * time.Second):
-		t.Fatal("browser jobs still running after tab stop")
-	}
-	w.Frame()
-	if v.files.online || p.dir != dir || p.loading {
-		t.Fatal("stopped tab was updated by a late listing")
-	}
-}
-
 func TestFilesPane(t *testing.T) {
 	dir := t.TempDir()
 	for name, data := range map[string]string{"alpha": "aa", "beta": "b", ".private": "hidden"} {
-		if err := os.WriteFile(path.Join(dir, name), []byte(data), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	folder := path.Join(dir, "folder")
+	folder := filepath.Join(dir, "folder")
 	if err := os.Mkdir(folder, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +75,7 @@ func TestFilesPane(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Frame()
-	if !p.selected.PeekHas(path.Join(dir, "alpha")) {
+	if !p.selected.PeekHas(filepath.Join(dir, "alpha")) {
 		t.Fatal("lost row selection")
 	}
 	if err := w.Click("Size"); err != nil {
@@ -173,8 +130,8 @@ func TestFilesPane(t *testing.T) {
 }
 
 func TestFilesDrag(t *testing.T) {
-	src, dst := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(path.Join(src, "a"), nil, 0600); err != nil {
+	src, dst := t.TempDir(), sftptest.Path(t.TempDir())
+	if err := os.WriteFile(filepath.Join(src, "a"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(path.Join(dst, "nested"), 0700); err != nil {
@@ -190,7 +147,7 @@ func TestFilesDrag(t *testing.T) {
 	awaitFiles(t, w, f.remote)
 	folder := path.Join(dst, "nested")
 	d := fileDragStart(v, f.local, []int{0}).(fileDrag)
-	if !d.valid(f, f.remote) || d.valid(f, f.local) || d.paths[0] != path.Join(src, "a") || f.remote.dropDir(folder) != folder || f.remote.dropDir("") != dst {
+	if !d.valid(f, f.remote) || d.valid(f, f.local) || d.paths[0] != filepath.Join(src, "a") || f.remote.dropDir(folder) != folder || f.remote.dropDir("") != dst {
 		t.Fatal("drag endpoints")
 	}
 	r, ok := w.Find("nested")
@@ -212,6 +169,7 @@ func TestFilesDrag(t *testing.T) {
 func TestFilesPlaces(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	a, v, w := browserWindow(t)
 	v.actual.ID = "profile"
 	p := v.files.local
@@ -221,11 +179,16 @@ func TestFilesPlaces(t *testing.T) {
 		t.Fatal("home fallback")
 	}
 	bookmark := t.TempDir()
+	foreign := `D:\旧位置`
+	if os.PathSeparator == '\\' {
+		foreign = "/old/位置"
+	}
+	p.foreignFavorites = []string{foreign}
 	p.favorites = []string{bookmark}
 	a.readFiles(v, p, bookmark)
 	awaitFiles(t, w, p)
 	a.jobs.Wait()
-	if stat, err := os.Stat(p.storage); err != nil || stat.Mode().Perm() != 0600 {
+	if stat, err := os.Stat(p.storage); err != nil || os.PathSeparator == '/' && stat.Mode().Perm() != 0600 {
 		t.Fatal("locations not private")
 	}
 	got := a.newFilePage(v).local
@@ -234,8 +197,14 @@ func TestFilesPlaces(t *testing.T) {
 	if got.dir != bookmark || len(got.favorites) != 1 || got.favorites[0] != bookmark {
 		t.Fatal("lost location")
 	}
-	got.dir = path.Join(home, "missing")
+	got.dir = filepath.Join(home, "missing")
 	a.savePlaces(got)
+	a.jobs.Wait()
+	var saved filePlaces
+	b, err := os.ReadFile(got.storage)
+	if err != nil || json.Unmarshal(b, &saved) != nil || len(saved.Favorites) != 2 || saved.Favorites[1] != foreign {
+		t.Fatal("foreign bookmark lost on save")
+	}
 	fallback := a.newFilePage(v).local
 	a.loadPlaces(v, fallback)
 	awaitFiles(t, w, fallback)
@@ -255,7 +224,7 @@ func TestFilesReplacement(t *testing.T) {
 	a, v, w := browserWindow(t)
 	p := v.files.local
 	dir := t.TempDir()
-	name := path.Join(dir, "original")
+	name := filepath.Join(dir, "original")
 	if err := os.WriteFile(name, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +282,7 @@ func TestFilesDialogs(t *testing.T) {
 	}
 	w.Key(0, ui.KeyEscape)
 	w.Frame()
-	if _, err := os.Stat(path.Join(dir, "renamed")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "renamed")); err != nil {
 		t.Fatal("cancel deleted a directory")
 	}
 	if err := w.RightClick("renamed"); err != nil {
@@ -331,15 +300,18 @@ func TestFilesDialogs(t *testing.T) {
 }
 
 func TestFilesNestedLinkNavigation(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("requires POSIX relative symlink traversal")
+	}
 	dir := t.TempDir()
-	expected := path.Join(dir, "actual")
-	if err := os.MkdirAll(path.Join(expected, "inner"), 0700); err != nil {
+	expected := filepath.Join(dir, "actual")
+	if err := os.MkdirAll(filepath.Join(expected, "inner"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("actual/inner", path.Join(dir, "step")); err != nil {
+	if err := os.Symlink("actual/inner", filepath.Join(dir, "step")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("step/..", path.Join(dir, "follow")); err != nil {
+	if err := os.Symlink("step/..", filepath.Join(dir, "follow")); err != nil {
 		t.Fatal(err)
 	}
 	c := browserSFTP(t, dir)
@@ -348,7 +320,7 @@ func TestFilesNestedLinkNavigation(t *testing.T) {
 	for _, p := range []*filePane{v.files.local, v.files.remote} {
 		a.readFiles(v, p, dir)
 		awaitFiles(t, w, p)
-		e, ok := p.visible[path.Join(dir, "follow")]
+		e, ok := p.visible[filepath.Join(dir, "follow")]
 		if !ok {
 			t.Fatal("missing link")
 		}

@@ -7,10 +7,15 @@ import (
 )
 
 const (
-	errStaleEntry   = unix.ESTALE
-	errNotDirectory = unix.ENOTDIR
-	errLink         = unix.ELOOP
+	errPinnedDirectory = unix.EBUSY
+	errStaleEntry      = unix.ESTALE
+	errNotDirectory    = unix.ENOTDIR
+	errLink            = unix.ELOOP
 )
+
+func localEntryInfo(name string) (os.FileInfo, error) {
+	return os.Lstat(name)
+}
 
 func openLocalEntry(name string, directory bool) (*os.File, error) {
 	// A substituted FIFO must not block before the caller checks its identity.

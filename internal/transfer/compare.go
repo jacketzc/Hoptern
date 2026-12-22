@@ -9,7 +9,7 @@ import (
 )
 
 func sameSource(before, after os.FileInfo, remote bool) bool {
-	return before.Mode().IsRegular() && after.Mode().IsRegular() && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && (remote || os.SameFile(before, after))
+	return before.Mode().IsRegular() && after.Mode().IsRegular() && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && (remote || sameLocal(before, after))
 }
 
 // CompareSHA256 is an explicit, read-only comparison of both full files.

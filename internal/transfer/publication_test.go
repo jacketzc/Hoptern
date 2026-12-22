@@ -5,15 +5,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"github.com/pkg/sftp"
 	"net"
 	"os"
 	"path"
 	"testing"
 	"time"
+
+	"github.com/pkg/sftp"
 )
 
 func TestSubstitutedPartial(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("requires real POSIX mode and inode substitutions")
+	}
 	for _, kind := range []string{"replacement", "hardlink", "cloned-trailer", "insecure-directory"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
@@ -129,7 +133,7 @@ func TestCanceledTreeCommitBarrier(t *testing.T) {
 			data := []byte("child")
 			req := request(t, true, data)
 			parentReq := req
-			parentReq.Source = path.Dir(req.Source)
+			parentReq.Source = Paths(false).Dir(req.Source)
 			parentReq.Destination = path.Dir(req.Destination)
 			parent := newJob(parentReq, newID(), "", fingerprint(req.Target))
 			parent.Directory, parent.Scanned, parent.State = true, true, Running

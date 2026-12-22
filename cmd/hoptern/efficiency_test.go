@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -48,10 +50,17 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	a, w := fixtureWindow(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ENV", "")
-	t.Setenv("HISTFILE", "/dev/null")
-	a.data.Settings.LocalShell = "/bin/sh"
-	a.localTerminal()
+	t.Setenv("HISTFILE", os.DevNull)
+	// Use a stable stream for synthetic history. ConPTY can repaint the
+	// entire visible screen on resize. TestWorkspaceLocal exercises the
+	// same focus handoff and command against an interactive shell.
+	tab, foreground := a.newTab(profile.Profile{ID: "fixture"}, nil)
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	a.attach(foreground, tab, findTestStream{conn})
+	w.Frame()
 	wait := func(ok func() bool) {
 		t.Helper()
 		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond * 4) {
@@ -63,21 +72,20 @@ func TestFindAndRestoreFocus(t *testing.T) {
 		t.Fatal("find timeout")
 	}
 	wait(func() bool { return a.current.Peek().term != nil })
-	tab := a.current.Peek()
 	term := tab.term
 	background, ctx := a.newTab(profile.Profile{}, nil)
-	background.local = &localConfig{"/bin/sh", home}
+	background.local = &localConfig{path: testShell(), dir: home}
 	w.Frame()
 	a.current.Set(tab)
 	w.Frame()
-	term.Feed([]byte("ALPHA\r\n" + strings.Repeat("padding\r\n", 90) + "alpha\r\n"))
-	if len(exactRows(term, "ALPHA")) != 1 {
-		t.Fatal("exact case history")
+	term.Feed([]byte("\r\nALPHA\r\n" + strings.Repeat("padding\r\n", 90) + "alpha\r\n"))
+	if rows := exactRows(term, "ALPHA"); len(rows) != 1 {
+		t.Fatalf("exact case history: %v, viewport %+v", rows, term.Viewport())
 	}
 	w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
-	wait(func() bool { return tab.find.Peek() })
+	wait(func() bool { return tab.find.Peek() && w.Focused("Find in terminal") })
 	w.Type("alp")
-	sh, err := localpty.Start("/bin/sh", home, 80, 24)
+	sh, err := localpty.Start(testShell(), home, 80, 24)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +131,7 @@ func TestFindAndRestoreFocus(t *testing.T) {
 		t.Fatal("focus")
 	}
 	w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
-	wait(func() bool { return tab.find.Peek() })
+	wait(func() bool { return tab.find.Peek() && w.Focused("Find in terminal") })
 	w.Type("second")
 	w.Key(0, ui.KeyEscape)
 	w.Frame()
@@ -133,9 +141,13 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	}
 	w.Type("exit 4")
 	w.Key(0, ui.KeyEnter)
-	wait(func() bool { return tab.failed.Peek() })
-	if !strings.HasSuffix(tab.state.Peek(), "exit 4") {
-		t.Fatal("search leaked to PTY")
+	const command = "exit 4\r"
+	buf := make([]byte, len(command))
+	if err := peer.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(peer, buf); err != nil || string(buf) != command {
+		t.Fatal("search leaked to terminal or command lost", err)
 	}
 }
 
@@ -218,9 +230,10 @@ func TestTerminalPreferencesAndPastePolicy(t *testing.T) {
 	}
 	a, w := fixtureWindow(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	t.Setenv("ENV", "")
-	t.Setenv("HISTFILE", "/dev/null")
-	a.data.Settings.LocalShell = "/bin/sh"
+	t.Setenv("HISTFILE", os.DevNull)
+	a.data.Settings.LocalShell = testShell()
 	a.data.Settings.TerminalCtrlK = true
 	a.data.Settings.Keys = map[string]string{"close": "Ctrl+K", "tree": "Ctrl+Shift+G"}
 	a.localTerminal()

@@ -32,7 +32,7 @@ func TestRestart(t *testing.T) {
 		t.Fatal("missing lock")
 	}
 	p, _ := Parse("me@[::1]:2022")
-	p.KeyPath = "/example/id"
+	p.KeyPath = filepath.Join(dir, "id")
 	p.Group = "lab"
 	if e = p.Prepare(); e != nil {
 		t.Fatal(e)
@@ -55,7 +55,7 @@ func TestRestart(t *testing.T) {
 	path := filepath.Join(dir, "profiles.json")
 	b, _ := os.ReadFile(path)
 	info, _ := os.Stat(path)
-	if strings.ContainsAny(string(b), "\x00") || strings.Contains(strings.ToLower(string(b)), "pass") || info.Mode().Perm() != 0600 {
+	if strings.ContainsAny(string(b), "\x00") || strings.Contains(strings.ToLower(string(b)), "pass") || os.PathSeparator == '/' && info.Mode().Perm() != 0600 {
 		t.Fatal("unsafe file")
 	}
 }

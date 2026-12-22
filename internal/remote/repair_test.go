@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacketzc/Hoptern/internal/agenttest"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -87,13 +88,7 @@ func TestFaultyAgent(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			socket := agentSocket(t)
-			t.Setenv("SSH_AUTH_SOCK", socket)
-			l, err := net.Listen("unix", socket)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer l.Close()
+			l := agenttest.Listen(t)
 			closed := make(chan error, 1)
 			go func() {
 				c, err := l.Accept()
@@ -268,8 +263,15 @@ func TestProbeDuringKeyDecryption(t *testing.T) {
 				t.Fatal("probe or key worker accounting")
 			}
 			release()
-			if err := receive(t, decrypted); err != nil {
-				t.Fatal("synthetic key decryption failed")
+			// Cancellation was checked above. Allow the CPU-bound bcrypt
+			// worker to drain under race instrumentation on shared runners.
+			select {
+			case err := <-decrypted:
+				if err != nil {
+					t.Fatal("synthetic key decryption failed")
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("key worker did not drain")
 			}
 			eventually(t, func() bool { return len(m.keys.slots) == 0 })
 			if queries.Load() != 0 || p.passwords.Load() != 0 {

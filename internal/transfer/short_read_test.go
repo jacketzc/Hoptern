@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 	"github.com/pkg/sftp"
 )
 
@@ -65,7 +66,7 @@ func TestShortDataVerification(t *testing.T) {
 	both(t, func(t *testing.T, up bool) {
 		a, b := net.Pipe()
 		server := &shortReadServer{Conn: a}
-		srv, err := sftp.NewServer(server)
+		srv, err := sftptest.New(server, "/")
 		must(t, err)
 		done := make(chan struct{})
 		go func() { defer close(done); defer srv.Close(); _ = srv.Serve() }()
@@ -108,7 +109,7 @@ func TestTransferIOFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := net.Pipe()
 			server := &shortReadServer{Conn: a, reject: tc.op}
-			srv, err := sftp.NewServer(server)
+			srv, err := sftptest.New(server, "/")
 			must(t, err)
 			done := make(chan struct{})
 			go func() { defer close(done); defer srv.Close(); _ = srv.Serve() }()

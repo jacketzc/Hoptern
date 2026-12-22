@@ -11,7 +11,7 @@ import (
 	"github.com/pkg/sftp"
 )
 
-var errStage = errors.New("cannot prove ownership of remote staging file, choose a new name to restart")
+var errStage = errors.New("cannot prove ownership of staging file, choose a new name to restart")
 
 func remotePartial(dest, id string) string {
 	return path.Join(path.Dir(dest), ".hoptern-"+id+".stage", "payload")
