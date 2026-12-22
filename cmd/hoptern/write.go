@@ -33,6 +33,7 @@ func (a *app) writeLoop(store vault) {
 		filter(&req.data)
 		d, err := persist(req.previous, req.data, a.dir, req.id, req.input, store)
 		req.input = ""
+		a.saveErr = err
 		if done := req.complete; done != nil {
 			snapshot := d
 			a.post(func() { done(snapshot, err) })

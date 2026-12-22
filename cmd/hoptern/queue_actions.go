@@ -316,7 +316,9 @@ func (a *app) queueLimit() {
 				problem.Set(a.tr("请输入非负整数。", "Enter a non-negative integer."))
 				return
 			}
+			a.data.Settings.RateLimit = rate
 			a.queue.SetLimit(rate)
+			a.save()
 			a.finish()
 		}
 		ui.Text(title).Style(s.FontWeight(s.Bold))

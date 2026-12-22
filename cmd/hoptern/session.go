@@ -27,6 +27,8 @@ type localConfig struct {
 	args      []string
 }
 type tab struct {
+	output        *loggedStream
+	recording     *ui.Signal[bool]
 	mappingFilter *ui.Signal[string]
 	files         *filePage
 	queueView     *queueView
@@ -313,8 +315,10 @@ func (a *app) trust(ctx context.Context, addr, fp string) bool {
 
 func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 	live := func() bool { return ctx.Err() == nil && !t.failed.Peek() }
+	t.output = &loggedStream{terminalStream: shell}
+	t.recording = ui.NewSignal(false)
 	term, err := terminal.New(terminal.Options{
-		Conn: shell, NoExitMessage: true, Font: a.fontFor(t), Scrollback: 10 << 20,
+		Conn: t.output, NoExitMessage: true, Font: a.fontFor(t), Scrollback: 10 << 20,
 		NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny,
 		OnSearch: func(status terminal.SearchStatus) {
 			if t.exactFind {
@@ -368,6 +372,7 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 			a.post(func() {
 				if ctx.Err() == nil {
 					t.failed.Set(true)
+					t.stopRecording()
 					if status != "" {
 						t.state.Set(t.name() + a.tr(" · 退出 ", " · exit ") + status)
 					} else {
@@ -396,6 +401,7 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 }
 
 func (a *app) dispose(t *tab) {
+	t.stopRecording()
 	if t.files != nil {
 		a.stopBrowser(t)
 	}
@@ -488,6 +494,7 @@ func (a *app) confirmDisconnect(id string, source *tab) {
 			a.stopMapping(run.rule.ID)
 		}
 		for _, t := range set {
+			t.stopRecording()
 			t.cancel()
 			t.failed.Set(true)
 			t.state.Set(a.tr("已断开", "Disconnected"))

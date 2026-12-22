@@ -21,11 +21,27 @@ func (a *app) initFiles() error {
 	var err error
 	a.queue, err = transfer.New(a.storageDir(), a.acquireFiles)
 	if err == nil {
+		if a.data.LegacyRate {
+			a.data.Settings.RateLimit = a.queue.Limit()
+			a.data.LegacyRate = false
+		}
+		a.applyTransferSettings()
 		a.fileRoutes = a.savedRoutes()
 		a.queue.RestoreTargets(a.fileRoutes)
 		a.recoverEditTasks(a.queue.Snapshot())
 	}
 	return err
+}
+
+func (a *app) applyTransferSettings() {
+	if a.queue == nil {
+		return
+	}
+	p := a.data.Settings
+	if a.queue.Limit() != p.RateLimit {
+		a.queue.SetLimit(p.RateLimit)
+	}
+	a.queue.SetConcurrency(p.GlobalTransfers, p.HostTransfers)
 }
 
 func (a *app) savedRoutes() map[string]remote.Target {
@@ -57,20 +73,23 @@ func (a *app) watchQueue() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.stopQueueUI = cancel
+	last := a.queue.Snapshot()
 	a.jobs.Go(func() {
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
-		var last []transfer.Task
+
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
 				next := a.queue.Snapshot()
+				previous := last
 				changed := !slices.Equal(next, last)
 				last = next
 				a.post(func() {
 					if changed {
+						a.notifyTransfers(previous, next)
 						bump(a.fileRev)
 					}
 					a.pollEdits(next)
@@ -150,6 +169,9 @@ func (a *app) openFilesAt(p profile.Profile, dir string) {
 }
 
 func (a *app) reconnectFiles(t *tab) {
+	if a.closing {
+		return
+	}
 	if !slices.Contains(a.tabs, t) || !a.currentRoute(t.actual) {
 		a.notice.Set(failure(a.tr("档案已变更，请从连接树重新打开", "Profile changed. Open from Connections.")))
 		return
@@ -208,6 +230,9 @@ func (a *app) enqueueBatch(t *tab, batch []transfer.Request) {
 }
 
 func (a *app) authorizeTask(task transfer.Task) error {
+	if a.closing {
+		return context.Canceled
+	}
 	p, ok := a.saved(task.Target.ID)
 	if !ok || !a.queue.Authorize(task.ID, destination(a.data, p)) {
 		return errors.New(a.tr("档案或身份已变更，无法恢复", "Profile or identity changed. Cannot resume."))

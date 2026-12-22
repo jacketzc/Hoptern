@@ -20,6 +20,9 @@ import (
 )
 
 type app struct {
+	desktop                          desktopState
+	sidebarWidth, fileSplit          *ui.Signal[float32]
+	saveErr                          error
 	edits                            *editManager
 	runs                             map[string]*mappingRun
 	temporaryRules                   []profile.Mapping
@@ -124,40 +127,18 @@ func run() error {
 	if err := a.initFiles(); err != nil {
 		return fmt.Errorf("cannot load transfers: %w", err)
 	}
+	_ = a.logLifecycle(true)
+	defer func() { _ = a.logLifecycle(false) }()
+	mygo.App.SetWindowStateStore(a)
 	mygo.App.WhenReady(func() {
-		a.w = mygo.NewWindow(mygo.WindowOptions{Title: "Hoptern", Width: 1280, Height: 800, MinWidth: 800, MinHeight: 520, Content: ui.View(a.mount)})
+		a.w = mygo.NewWindow(mygo.WindowOptions{StateKey: "main", Title: "Hoptern", Width: 1280, Height: 800, MinWidth: 800, MinHeight: 520, Content: ui.View(a.mount)})
 		a.w.OnClose(func(e *mygo.CloseEvent) {
 			e.PreventDefault()
-			if a.closing {
-				return
-			}
-			if a.writing {
-				return
-			}
-			if a.modal.Peek() {
-				a.modal.Set(false)
-				return
-			}
-			n := a.pendingTasks("")
-			active := 0
-			for _, run := range a.runs {
-				if run.running() {
-					active++
-				}
-			}
-			if len(a.tabs) == 0 && n == 0 && active == 0 {
-				a.quit()
-				return
-			}
-			msg := a.tr("断开所有会话并退出？", "Disconnect all sessions and quit?")
-			if active > 0 {
-				msg += fmt.Sprintf(a.tr("\n将停止 %d 条端口映射。", "\n%d port mappings will stop."), active)
-			}
-			if n > 0 {
-				msg += fmt.Sprintf(a.tr("\n%d 个未完成的传输将保留，重启后需手动恢复。", "\n%d unfinished transfers will need manual resume after restart."), n)
-			}
-			a.ask(msg, a.tr("退出", "Quit"), a.quit, nil)
+			a.closeWindow()
 		})
+		if a.c != nil {
+			a.syncTray()
+		}
 		a.w.OnClosed(func() { mygo.App.Quit() })
 	})
 	e = mygo.App.Run()
@@ -173,7 +154,12 @@ func (a *app) shutdown() {
 	if a.closing {
 		return
 	}
+	if a.sidebarWidth != nil && a.data.Settings.RestoreWindow && !a.writing {
+		a.data.Layout = profile.Layout{SidebarHidden: !a.sidebar.Peek(), SidebarWidth: a.sidebarWidth.Peek(), FileSplit: a.fileSplit.Peek()}
+		a.save()
+	}
 	a.closing = true
+	a.stopTray()
 	for id := range a.runs {
 		a.stopMapping(id)
 	}
@@ -193,6 +179,9 @@ func (a *app) shutdown() {
 		go func() { a.jobs.Wait(); close(drained) }()
 		select {
 		case <-drained:
+			if a.saveErr != nil {
+				a.shutdownErr = fmt.Errorf("settings: %w", a.saveErr)
+			}
 			if a.fileErr != nil {
 				a.shutdownErr = fmt.Errorf("transfer shutdown: %w", a.fileErr)
 			}
@@ -203,7 +192,13 @@ func (a *app) shutdown() {
 }
 
 func (a *app) quit() {
+	if a.closing {
+		return
+	}
 	a.shutdown()
+	if a.w == nil {
+		return
+	}
 	go func() {
 		<-a.shutdownDone
 		a.c.Post(func() {

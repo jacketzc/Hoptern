@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +32,24 @@ var commands = []command{
 	{"reset", "恢复界面", "Reset zoom", "Ctrl+0"},
 }
 
+// These bindings only apply while a file list has focus.
+var fileCommands = []command{
+	{"transfer", "上传 / 下载", "Transfer", "Ctrl+Enter"},
+	{"refresh", "刷新", "Refresh", "F5"},
+	{"parent", "上级目录", "Parent", "Alt+Up"},
+	{"back", "后退", "Back", "Alt+Left"},
+	{"forward", "前进", "Forward", "Alt+Right"},
+	{"hidden", "显示隐藏项", "Hidden files", "Ctrl+H"},
+	{"address", "地址栏", "Address", "Ctrl+L"},
+	{"filter", "筛选", "Filter", "Ctrl+F"},
+	{"delete", "删除", "Delete", "Delete"},
+	{"rename", "重命名", "Rename", "F2"},
+	{"properties", "属性", "Properties", "Alt+Enter"},
+	{"mkdir", "新建文件夹", "New folder", "Ctrl+Shift+N"},
+	{"move", "移动", "Move", "F6"},
+}
+var allCommands = slices.Concat(commands, fileCommands)
+
 func binding(keys map[string]string, cmd command) ui.KeyShortcut {
 	raw := keys[cmd.id]
 	if raw == "" {
@@ -43,7 +63,7 @@ func binding(keys map[string]string, cmd command) ui.KeyShortcut {
 }
 
 func (a *app) keyText(id string) string {
-	for _, cmd := range commands {
+	for _, cmd := range allCommands {
 		if cmd.id == id {
 			return binding(a.data.Settings.Keys, cmd).String()
 		}
@@ -63,6 +83,15 @@ func validateKeys(keys map[string]string) error {
 			if k.Mods == b.Mods && k.Key == b.Key && k.Key != ui.KeyMinus && k.Key != ui.Key0 && k.Key != ui.KeyEqual {
 				return errors.New("terminal shortcut conflict")
 			}
+		}
+		seen[k] = true
+	}
+	// Retain the alternate navigation keys that predate custom file bindings.
+	seen = map[ui.KeyShortcut]bool{{Key: ui.KeyBackspace}: true, {Key: ui.KeyF7}: true, {Mods: ui.Ctrl, Key: ui.KeyR}: true}
+	for _, cmd := range fileCommands {
+		k := binding(keys, cmd)
+		if k.IsZero() || seen[k] || k.Mods&^ui.Shift == 0 && k.Key != ui.KeyDelete && (k.Key < ui.KeyF1 || k.Key > ui.KeyF12) {
+			return errors.New("file shortcut conflict")
 		}
 		seen[k] = true
 	}
@@ -148,7 +177,15 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 }
 
 func (a *app) settings() {
+	a.checkTray()
 	pref := a.data.Settings
+	restore, tray, hide := ui.NewSignal(pref.RestoreWindow), ui.NewSignal(pref.Tray), ui.NewSignal(pref.HideOnClose)
+	local, remoteDir, editor := ui.NewSignal(pref.FileLocalDir), ui.NewSignal(pref.FileRemoteDir), ui.NewSignal(pref.Editor)
+	hidden, edit := ui.NewSignal(pref.ShowHidden), ui.NewSignal(pref.DoubleClickEdit)
+	global, host, rate := number(pref.GlobalTransfers), number(pref.HostTransfers), ui.NewSignal(strconv.FormatInt(pref.RateLimit, 10))
+	modes := []string{"batch", "file", "off"}
+	labels := []string{a.tr("仅批次", "Batch only"), a.tr("每个文件", "Each file"), a.tr("关闭", "Off")}
+	notify := ui.NewSignal(labels[max(0, slices.Index(modes, pref.Notifications))])
 	lang := ui.NewSignal(map[bool]string{true: "中文", false: "English"}[pref.Language == "zh"])
 	themes := a.themeLabels()
 	theme := ui.NewSignal(themes[a.themeIndex()])
@@ -164,12 +201,12 @@ func (a *app) settings() {
 	term := terminalForm(pref.Terminal)
 	alg := algorithms(pref.Algorithms, false)
 	keys := map[string]*ui.Signal[ui.KeyShortcut]{}
-	for _, cmd := range commands {
+	for _, cmd := range allCommands {
 		keys[cmd.id] = ui.NewSignal(binding(pref.Keys, cmd))
 	}
 	page, problem := ui.NewSignal(0), ui.NewSignal("")
 	a.show(&dialog{form: true, build: func() {
-		a.formHeader(a.tr("偏好设置", "Preferences"), "settings", page, a.tr("常规", "General"), a.tr("终端", "Terminal"), "SSH", a.tr("快捷键", "Shortcuts"))
+		a.formHeader(a.tr("偏好设置", "Preferences"), "settings", page, a.tr("常规", "General"), a.tr("终端", "Terminal"), "SSH", a.tr("文件", "Files"), a.tr("传输", "Transfers"), a.tr("快捷键", "Shortcuts"))
 		formPages(page, func(n int) {
 			switch n {
 			case 0:
@@ -183,6 +220,20 @@ func (a *app) settings() {
 				} {
 					formRow(item.label, func() { ui.Select(item.v, item.options).Style(formControl(), s.Width(s.Fill)) })
 				}
+				formRuleLine()
+				formRow("", func() {
+					ui.Checkbox(restore, a.tr("启动时恢复窗口和布局", "Restore window and layout on startup"))
+				})
+				ui.Dynamic(func() {
+					enabled := a.traySupported()
+					formRow("", func() { ui.Checkbox(tray, a.tr("启用系统托盘", "Enable system tray")).Disabled(!enabled) })
+					formRow("", func() {
+						ui.Checkbox(hide, a.tr("关闭窗口时隐藏到托盘", "Hide to tray when closing the window")).Disabled(func() bool { return !enabled || !tray.Get() })
+					})
+					if !enabled {
+						ui.Text(a.tr("托盘不可用。关闭窗口将进入退出流程。", "Tray unavailable. Closing the window will quit the app.")).Style(s.TextColor(formHint))
+					}
+				})
 			case 1:
 				formField(a.tr("本地 Shell", "Local shell"), shell).Placeholder(a.tr("默认或绝对路径", "Default or absolute path"))
 				formField(a.tr("参数 (JSON)", "Args (JSON)"), args).Placeholder(`["--login", "-i"]`)
@@ -199,14 +250,34 @@ func (a *app) settings() {
 				formRuleLine()
 				a.algorithmEditor(alg, true)
 			case 3:
+				formField(a.tr("本地目录", "Local folder"), local).Placeholder(a.tr("默认使用上次位置", "Last location by default"))
+				formField(a.tr("远程目录", "Remote folder"), remoteDir).Placeholder(a.tr("绝对路径，如 /srv", "Absolute path, e.g. /srv"))
+				formRow("", func() { ui.Checkbox(hidden, a.tr("默认显示隐藏项", "Show hidden files by default")) })
+				formRuleLine()
+				formRow("", func() {
+					ui.Checkbox(edit, a.tr("双击远程文件时编辑（默认下载）", "Edit remote files on double-click (default is download)"))
+				})
+				formField(a.tr("默认编辑器", "Editor"), editor).Placeholder(a.tr("可信程序绝对路径，留空使用系统关联", "Trusted executable path or blank for system default"))
+				ui.Text(a.tr("自动回传须单独授权，重启后失效。", "Automatic upload requires separate approval and expires on restart.")).Style(s.TextColor(formHint))
+			case 4:
+				unitField(a.tr("全局并发", "Global limit"), global, "4", "1–64", nil)
+				unitField(a.tr("单主机并发", "Per host"), host, "2", "1–64", nil)
+				unitField(a.tr("限速", "Speed limit"), rate, "0", a.tr("字节/秒", "bytes/s"), func() string { return a.tr("0 不限速", "0 for unlimited") })
+				formRow(a.tr("完成通知", "Notify"), func() { ui.Select(notify, labels).Style(formControl(), s.Width(s.Fill)) })
+				ui.Text(a.tr("降低并发不会中止正在传输的文件。", "Lower limits let active transfers finish.")).Style(s.TextColor(formHint))
+			case 5:
 				formRow("", func() { ui.Checkbox(ctrlK, a.tr("终端优先接收 Ctrl+K", "Send Ctrl+K to focused terminal")) })
 				ui.Button(a.tr("恢复默认", "Restore defaults")).OnClick(func() {
-					for _, cmd := range commands {
+					for _, cmd := range allCommands {
 						keys[cmd.id].Set(binding(nil, cmd))
 					}
 					ctrlK.Set(false)
 				})
-				for _, cmd := range commands {
+				for _, cmd := range allCommands {
+					if cmd.id == "transfer" {
+						formRuleLine()
+						ui.Text(a.tr("文件列表 · 另支持 Ctrl+R 刷新、退格键上级、F7 新建文件夹", "File lists · also Ctrl+R to refresh, Backspace for parent, F7 for a new folder")).Style(s.TextColor(formHint))
+					}
 					formRow(a.tr(cmd.zh, cmd.en), func() { ui.ShortcutRecorder(keys[cmd.id]).Style(s.Width(190)) })
 				}
 			}
@@ -215,8 +286,24 @@ func (a *app) settings() {
 			ui.Text(problem).Tooltip(problem).Style(s.Grow(1), s.Width(54), s.SingleLine(true), s.TextColor(danger))
 			a.cancelButton()
 			primaryAction(a.tr("应用", "Apply")).OnClick(func() {
+				pref.RestoreWindow, pref.Tray, pref.HideOnClose = restore.Peek(), tray.Peek(), tray.Peek() && hide.Peek()
+				pref.FileLocalDir, pref.FileRemoteDir, pref.Editor = local.Peek(), remoteDir.Peek(), editor.Peek()
+				if pref.FileRemoteDir != "" && !path.IsAbs(pref.FileRemoteDir) || pref.FileLocalDir != "" && !filepath.IsAbs(pref.FileLocalDir) || pref.Editor != "" && !validEditor(pref.Editor) || strings.ContainsRune(pref.FileRemoteDir+pref.FileLocalDir+pref.Editor, 0) {
+					problem.Set(a.tr("请检查文件目录或编辑器的绝对路径", "Check absolute paths in Files"))
+					return
+				}
+				pref.ShowHidden, pref.DoubleClickEdit = hidden.Peek(), edit.Peek()
+				pref.GlobalTransfers, _ = strconv.Atoi(strings.TrimSpace(global.Peek()))
+				pref.HostTransfers, _ = strconv.Atoi(strings.TrimSpace(host.Peek()))
+				limit, err := strconv.ParseInt(strings.TrimSpace(rate.Peek()), 10, 64)
+				pref.RateLimit = limit
+				pref.Notifications = modes[slices.Index(labels, notify.Peek())]
+				if err != nil || !pref.ValidExperience() {
+					problem.Set(a.tr("并发应为 1–64，限速应为非负整数", "Use 1–64 transfers and a non-negative speed"))
+					return
+				}
 				pref.Keys = map[string]string{}
-				for _, cmd := range commands {
+				for _, cmd := range allCommands {
 					key := keys[cmd.id].Peek()
 					if key.IsZero() {
 						problem.Set(a.tr("快捷键不能为空", "Shortcut required"))

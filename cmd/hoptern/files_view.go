@@ -146,33 +146,41 @@ func (a *app) fileKeys(t *tab, e *ui.KeyEvent) bool {
 		if !p.table.FocusWithin() {
 			continue
 		}
+		id := ""
 		switch {
-		case e.Mods == 0 && e.Key == ui.KeyF5 || e.Mods == ui.Ctrl && e.Key == ui.KeyR:
+		case e.Mods == ui.Ctrl && e.Key == ui.KeyR:
+			id = "refresh"
+		case e.Mods == 0 && e.Key == ui.KeyBackspace:
+			id = "parent"
+		case e.Mods == 0 && e.Key == ui.KeyF7:
+			id = "mkdir"
+		default:
+			for _, cmd := range fileCommands {
+				if k := binding(a.data.Settings.Keys, cmd); k.Key == e.Key && k.Mods == e.Mods {
+					id = cmd.id
+					break
+				}
+			}
+		}
+		switch id {
+		case "refresh":
 			a.readFiles(t, p, p.dir)
-		case e.Mods == 0 && e.Key == ui.KeyBackspace || e.Mods == ui.Alt && e.Key == ui.KeyUp:
+		case "parent":
 			a.readFiles(t, p, filePaths(p.remote).Dir(p.dir))
-		case e.Mods == ui.Alt && e.Key == ui.KeyLeft:
+		case "back":
 			a.fileHistory(t, p, -1)
-		case e.Mods == ui.Alt && e.Key == ui.KeyRight:
+		case "forward":
 			a.fileHistory(t, p, 1)
-		case e.Mods == ui.Ctrl && e.Key == ui.KeyEnter:
+		case "transfer":
 			a.transferSelection(t, p)
-		case e.Mods == ui.Ctrl && e.Key == ui.KeyH:
+		case "hidden":
 			a.toggleHidden(t, p)
-		case e.Mods == ui.Ctrl && e.Key == ui.KeyL:
+		case "address":
 			p.addressBox.Focus()
-		case e.Mods == ui.Ctrl && e.Key == ui.KeyF:
+		case "filter":
 			a.fileFilter(t, p)
-		case e.Mods == 0 && e.Key == ui.KeyDelete:
-			a.fileAction(t, p, "delete")
-		case e.Mods == 0 && e.Key == ui.KeyF2:
-			a.fileAction(t, p, "rename")
-		case e.Mods == ui.Alt && e.Key == ui.KeyEnter:
-			a.fileAction(t, p, "properties")
-		case e.Mods == 0 && e.Key == ui.KeyF7, e.Mods == ui.Ctrl|ui.Shift && e.Key == ui.KeyN:
-			a.fileAction(t, p, "mkdir")
-		case e.Mods == 0 && e.Key == ui.KeyF6:
-			a.fileAction(t, p, "move")
+		case "delete", "rename", "properties", "mkdir", "move":
+			a.fileAction(t, p, id)
 		default:
 			return false
 		}

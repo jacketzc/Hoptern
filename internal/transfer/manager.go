@@ -50,18 +50,19 @@ type job struct {
 // Manager owns all mutable queue state. Workers operate on private copies,
 // publishing checkpoints under mu. No filesystem or lease calls hold mu.
 type Manager struct {
-	mu             sync.Mutex
-	acquire        Acquire
-	jobs           []*job
-	blocked        map[string]bool
-	closing        bool
-	done           chan struct{}
-	limit          int64
-	next           time.Time
-	dir            string
-	dirty, drained chan struct{}
-	barrier        chan chan error
-	closeErr       error
+	mu              sync.Mutex
+	acquire         Acquire
+	jobs            []*job
+	blocked         map[string]bool
+	closing         bool
+	done            chan struct{}
+	limit           int64
+	global, perHost int
+	next            time.Time
+	dir             string
+	dirty, drained  chan struct{}
+	barrier         chan chan error
+	closeErr        error
 }
 
 func New(dir string, acquire Acquire) (*Manager, error) {
@@ -71,7 +72,7 @@ func New(dir string, acquire Acquire) (*Manager, error) {
 	if dir == "" {
 		return nil, errors.New("missing transfer storage directory")
 	}
-	m := &Manager{acquire: acquire, blocked: make(map[string]bool), done: make(chan struct{}),
+	m := &Manager{global: 4, perHost: 2, acquire: acquire, blocked: make(map[string]bool), done: make(chan struct{}),
 		dir: filepath.Join(dir, "transfers"), dirty: make(chan struct{}, 1), drained: make(chan struct{}), barrier: make(chan chan error)}
 	if err := m.load(); err != nil {
 		return nil, err
@@ -177,6 +178,18 @@ func (m *Manager) Clear() {
 	}
 	clear(m.jobs[len(keep):])
 	m.jobs = keep
+}
+
+// SetConcurrency changes admission only. Existing workers retain their slots
+// and destination locks until they finish.
+func (m *Manager) SetConcurrency(global, perHost int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closing || global < 1 || perHost < 1 || (m.global == global && m.perHost == perHost) {
+		return
+	}
+	m.global, m.perHost = global, perHost
+	m.schedule()
 }
 
 func (m *Manager) SetLimit(n int64) {
@@ -477,10 +490,10 @@ func (m *Manager) schedule() {
 		if rescanning[j.Parent] {
 			continue
 		}
-		if busy >= 4 {
+		if busy >= m.global {
 			return
 		}
-		if j.State != Queued || !j.validPaths() || j.mismatch || j.Scanned || occupied[key(j)] || j.cancel != nil || hosts[j.Target.ID] >= 2 || m.blocked[j.Target.ID] {
+		if j.State != Queued || !j.validPaths() || j.mismatch || j.Scanned || occupied[key(j)] || j.cancel != nil || hosts[j.Target.ID] >= m.perHost || m.blocked[j.Target.ID] {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())

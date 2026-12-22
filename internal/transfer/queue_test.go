@@ -464,3 +464,72 @@ func TestInterruptedScan(t *testing.T) {
 		checkFile(t, path.Join(dst, "64"), []byte("data"))
 	})
 }
+
+// Hold actual leases at admission, then allow a real SFTP upload to finish.
+// Lowering either cap must not revoke a lease or refill an excess slot.
+func TestLowerConcurrencyDuringUploads(t *testing.T) {
+	started := make(chan string, 8)
+	gates := map[string]chan struct{}{"a": make(chan struct{}, 4), "b": make(chan struct{}, 4)}
+	m := queue(t, t.TempDir(), func(ctx context.Context, target remote.Target) (Lease, error) {
+		started <- target.ID
+		select {
+		case <-gates[target.ID]:
+			return fixture(ctx, target)
+		case <-ctx.Done():
+			return Lease{}, ctx.Err()
+		}
+	})
+	var batch []Request
+	for _, id := range []string{"a", "a", "a", "a", "b", "b", "b"} {
+		r := request(t, true, []byte("keep"))
+		r.Target.ID = id
+		batch = append(batch, r)
+	}
+	take := func() string {
+		t.Helper()
+		select {
+		case id := <-started:
+			return id
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing worker")
+			return ""
+		}
+	}
+	must(t, m.Enqueue(batch))
+	counts := map[string]int{}
+	for range 4 {
+		counts[take()]++
+	}
+	if counts["a"] != 2 || counts["b"] != 2 {
+		t.Fatal(counts)
+	}
+	m.SetConcurrency(2, 1)
+	for range 2 {
+		gates["a"] <- struct{}{}
+	}
+	for _, i := range []int{0, 1} {
+		await(t, m, i, state(Completed))
+	}
+	if m.Snapshot()[2].State != Queued {
+		t.Fatal("global limit not enforced")
+	}
+	for range 2 {
+		gates["b"] <- struct{}{}
+	}
+	for _, i := range []int{4, 5} {
+		await(t, m, i, state(Completed))
+	}
+	if take() != "a" || take() != "b" || m.Snapshot()[3].State != Queued {
+		t.Fatal("host limit not enforced")
+	}
+	m.SetConcurrency(3, 2)
+	if take() != "a" {
+		t.Fatal("raised cap did not wake queue")
+	}
+	for _, id := range []string{"a", "a", "b"} {
+		gates[id] <- struct{}{}
+	}
+	for i := range batch {
+		await(t, m, i, state(Completed))
+	}
+}
