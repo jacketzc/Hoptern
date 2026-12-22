@@ -2,18 +2,20 @@
 
 [简体中文](README.zh-CN.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
 
-Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. The Linux and Windows x64 preview supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation, independent terminal tabs, TCP port mappings and SFTP transfers.
+Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. It supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation, independent terminal tabs, TCP port mappings and SFTP transfers.
 
-## Install 0.1.0-rc.1
+## Install 0.1.0
 
-This release candidate targets Ubuntu 24.04 LTS and 26.04 amd64 with GTK 4.14+ and Windows 11 x64. For a completed [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) run, sign in to GitHub, check the commit and extract **Hoptern-packages**. Before the first packaging run, [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) provides **packages-linux** and **packages-windows** separately for successful jobs. Each download has checksums for the files inside the Actions archive.
+Hoptern 0.1.0 targets Ubuntu 24.04 LTS and 26.04 on amd64 (GTK 4.14+) and Windows 11 x64.
+
+Once 0.1.0 is published, download the four packages below and `SHA256SUMS` from the same [GitHub release](https://github.com/jacketzc/Hoptern/releases). To verify a build before publication, sign in to GitHub and check the commit SHA. For a successful [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) run, extract **Hoptern-packages**. For PR testing, extract **packages-linux** and **packages-windows** from the same [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) run into separate folders. Each manifest covers the packages inside its Actions archive.
 
 | File | Use |
 | --- | --- |
-| `hoptern_0.1.0-rc.1_amd64.deb` | Run `sudo apt install ./hoptern_0.1.0-rc.1_amd64.deb`, then open Hoptern from Applications or run `hoptern`. |
-| `hoptern-0.1.0-rc.1-linux-amd64.tar.gz` | Extract with `tar -xzf hoptern-0.1.0-rc.1-linux-amd64.tar.gz`, enter the extracted folder and run `./hoptern`. |
-| `Hoptern-0.1.0-rc.1-x64-Setup.exe` | Install for the current user. The installer creates a Start menu entry and offers a desktop shortcut. |
-| `Hoptern-0.1.0-rc.1-windows-x64.zip` | Extract all files to a new folder and run `Hoptern.exe`. |
+| `hoptern_0.1.0_amd64.deb` | Run `sudo apt install ./hoptern_0.1.0_amd64.deb`, then open Hoptern from Applications or run `hoptern`. |
+| `hoptern-0.1.0-linux-amd64.tar.gz` | Extract with `tar -xzf hoptern-0.1.0-linux-amd64.tar.gz`, enter the extracted folder and run `./hoptern`. |
+| `Hoptern-0.1.0-x64-Setup.exe` | Install for the current user. The installer creates a Start menu entry and offers a desktop shortcut. |
+| `Hoptern-0.1.0-windows-x64.zip` | Extract all files to a new folder and run `Hoptern.exe`. |
 
 Verify the download **before** installing or extracting the inner packages. Run `sha256sum -c SHA256SUMS` on Linux or the following in PowerShell from the directory containing the manifest.
 

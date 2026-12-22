@@ -2,18 +2,20 @@
 
 [English](README.md) · [开发指南](docs/DEVELOPMENT.md) · [架构](docs/ARCHITECTURE.md)
 
-Hoptern 是一款轻量级桌面 SSH 工作台，使用 Go、MyGo Native UI 和 libghostty-vt。当前 Linux 和 Windows x64 试用版支持连接分组与搜索、密码、私钥、SSH Agent 和交互认证、主机指纹确认、多标签终端、断线重连、TCP 端口映射、SFTP 传输、主题和缩放。
+Hoptern 是一款轻量级桌面 SSH 工作台，使用 Go、MyGo Native UI 和 libghostty-vt。它支持连接分组与搜索、密码、私钥、SSH Agent 和交互认证、主机指纹确认、多标签终端、断线重连、TCP 端口映射、SFTP 传输、主题和缩放。
 
-## 安装 0.1.0-rc.1
+## 安装 0.1.0
 
-候选版面向 Ubuntu 24.04 LTS 和 26.04 amd64（GTK 4.14 及以上）及 Windows 11 x64。登录 GitHub，选择 [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) 的成功运行记录，核对提交并解压 **Hoptern-packages**。首次打包工作流运行前，也可在 [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) 的成功作业中分别下载 **packages-linux** 和 **packages-windows**。校验清单对应 Actions 外层压缩包解压后得到的文件。
+Hoptern 0.1.0 面向 Ubuntu 24.04 LTS 和 26.04 amd64（GTK 4.14 及以上）及 Windows 11 x64。
+
+0.1.0 发布后，请从 [GitHub Releases](https://github.com/jacketzc/Hoptern/releases) 的同一版本下载下表四个包和 `SHA256SUMS`。发布前验证构建时，请登录 GitHub 并核对提交 SHA。检查正式构建时，从 [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) 的成功运行记录下载并解压 **Hoptern-packages**。测试 PR 时，从 [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) 的同一次运行下载 **packages-linux** 和 **packages-windows**，分别解压到不同目录。每份清单校验的是对应 Actions 压缩包内的安装包和便携包。
 
 | 文件 | 用法 |
 | --- | --- |
-| `hoptern_0.1.0-rc.1_amd64.deb` | 运行 `sudo apt install ./hoptern_0.1.0-rc.1_amd64.deb`，从应用菜单或用 `hoptern` 命令启动。 |
-| `hoptern-0.1.0-rc.1-linux-amd64.tar.gz` | 运行 `tar -xzf hoptern-0.1.0-rc.1-linux-amd64.tar.gz`，进入解压目录后运行 `./hoptern`。 |
-| `Hoptern-0.1.0-rc.1-x64-Setup.exe` | 为当前用户安装，默认无需管理员权限。安装器创建开始菜单入口，可选桌面快捷方式。 |
-| `Hoptern-0.1.0-rc.1-windows-x64.zip` | 完整解压至新目录，运行 `Hoptern.exe`。 |
+| `hoptern_0.1.0_amd64.deb` | 运行 `sudo apt install ./hoptern_0.1.0_amd64.deb`，从应用菜单或用 `hoptern` 命令启动。 |
+| `hoptern-0.1.0-linux-amd64.tar.gz` | 运行 `tar -xzf hoptern-0.1.0-linux-amd64.tar.gz`，进入解压目录后运行 `./hoptern`。 |
+| `Hoptern-0.1.0-x64-Setup.exe` | 为当前用户安装，默认无需管理员权限。安装器创建开始菜单入口，可选桌面快捷方式。 |
+| `Hoptern-0.1.0-windows-x64.zip` | 完整解压至新目录，运行 `Hoptern.exe`。 |
 
 **安装或解压内层包前先校验**。在清单所在目录，Linux 运行 `sha256sum -c SHA256SUMS`，Windows 在 PowerShell 中运行以下命令。
 
