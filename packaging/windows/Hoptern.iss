@@ -36,7 +36,7 @@ Source: "{#PayloadDir}\SHA256SUMS"; DestDir: "{app}"; Flags: ignoreversion
 [UninstallDelete]
 Type: files; Name: "{app}\Hoptern.exe"
 Type: files; Name: "{app}\ghostty-vt.dll"
-Type: dirifempty; Name: "{app}"
+Type: dirifempty; Name: "{app}"; Check: CreatedAppDir
 
 [Icons]
 Name: "{userprograms}\Hoptern"; Filename: "{app}\Hoptern.exe"; WorkingDir: "{app}"
@@ -71,6 +71,11 @@ function SetDisposition(Handle: THandle; Kind: DWORD; var Discard: Byte; Size: D
   external 'SetFileInformationByHandle@kernel32.dll stdcall';
 function FlushTarget(Handle: THandle): Boolean;
   external 'FlushFileBuffers@kernel32.dll stdcall';
+
+function CreatedAppDir: Boolean;
+begin
+  Result := CreatedDir;
+end;
 
 function Localized(English, Chinese: String): String;
 begin
@@ -205,7 +210,9 @@ var
 begin
   { Stage beside the destination. CREATE_NEW never overwrites a stale file. }
   Prefix := Image.Path + '.' + ExtractFileName(ExpandConstant('{tmp}'));
-  Image.Backup := Prefix + '.old';
+  { A pending recovery also blocks moving a competing file aside on a rerun.
+    RenameLocked never replaces an existing backup. }
+  Image.Backup := Image.Path + '.hoptern-rollback';
   Handle := OpenTarget(Prefix, $40010000, 0, 0, 1, 0, 0);
   if Handle = THandle(-1) then RaiseException(SysErrorMessage(DLLGetLastError));
   Image.Staged := Handle;
@@ -257,35 +264,55 @@ begin
     RaiseException(SysErrorMessage(DLLGetLastError));
 end;
 
-procedure FinishImage(var Image: TImageFile; Commit: Boolean);
+procedure FinishImage(var Image: TImageFile; Commit: Boolean; var Recovery: String);
 begin
   ReleaseHandle(Image.Staged, not Commit);
   if Image.Saved and not Commit then
     if not RenameLocked(Image.Original, Image.Path) then
-      Log('Hoptern rollback failed. Original retained at ' + Image.Backup);
+      Recovery := Recovery + #13#10#13#10 + Image.Backup + #13#10 + ' -> ' + Image.Path;
   ReleaseHandle(Image.Original, Commit and Image.Saved);
   Image.Saved := False;
 end;
 
-procedure FinishImages(Commit: Boolean);
+function FinishImages(Commit: Boolean): Boolean;
+var
+  Recovery: String;
 begin
   { Release the executable last, after the DLL is in its final state. }
-  FinishImage(LibraryImage, Commit);
-  FinishImage(AppImage, Commit);
+  Recovery := '';
+  FinishImage(LibraryImage, Commit, Recovery);
+  FinishImage(AppImage, Commit, Recovery);
   if CreatedDir and not Commit then RemoveDir(ExpandConstant('{app}'));
   CreatedDir := False;
+  Result := Recovery = '';
+  if not Result then begin
+    Recovery := Localized(
+      'Do not start Hoptern or rerun Setup until you restore the original files. ' +
+      'Check each destination and move any conflicting file to a safe place. ' +
+      'Then rename each saved original to the path shown after the arrow.',
+      '恢复原文件前，请勿启动 Hoptern 或重新运行安装程序。请检查每个目标路径，将冲突文件移至安全位置，再将保留的原文件重命名为箭头后的路径。') + Recovery;
+    Log('Hoptern recovery required: ' + Recovery);
+    if not WizardSilent then MsgBox(Recovery, mbError, MB_OK);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  AppDir: String;
 begin
   if CurStep = ssInstall then begin
     if Blocked then Abort;
     try
       ExtractTemporaryFile(AppImage.Name);
       ExtractTemporaryFile(LibraryImage.Name);
-      CreatedDir := not DirExists(ExpandConstant('{app}'));
-      if CreatedDir and not ForceDirectories(ExpandConstant('{app}')) then
-        RaiseException('Cannot create application directory');
+      AppDir := ExpandConstant('{app}');
+      if not DirExists(AppDir) then begin
+        { Only a successful creation of the leaf grants cleanup ownership. }
+        if not ForceDirectories(ExtractFileDir(AppDir)) then
+          RaiseException('Cannot create parent directory');
+        CreatedDir := CreateDir(AppDir);
+        if not CreatedDir then RaiseException('Cannot create application directory');
+      end;
       { Any lock acquired after preparation is now detected before either
         original moves. Hold both old and new files through registration. }
       Blocked := not TargetsReady;
@@ -298,8 +325,7 @@ begin
     except
       Log('Hoptern payload failed: ' + GetExceptionMessage);
       Blocked := True;
-      FinishImages(False);
-      if not WizardSilent then
+      if FinishImages(False) and not WizardSilent then
         MsgBox(Localized('Hoptern could not be updated. Check the setup log and run Setup again.',
           '无法更新 Hoptern。请检查安装日志后重新运行安装程序。'), mbError, MB_OK);
     end;

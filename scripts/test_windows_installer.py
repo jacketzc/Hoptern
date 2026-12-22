@@ -17,7 +17,7 @@ IMAGES = ("Hoptern.exe", "ghostty-vt.dll")
 
 
 def compile_failure_fixture(dist, output, version, numeric):
-    """Build a disposable variant that can deterministically hit the two race windows."""
+    """Build a disposable variant for lock, publication and rollback failures."""
     source = SCRIPT.read_text("utf-8-sig")
 
     def inject(marker, code, *, after=False):
@@ -34,13 +34,44 @@ def compile_failure_fixture(dist, output, version, numeric):
       if ExpandConstant('{param:Fault|}') = 'dll' then
         TestLock := OpenTarget(LibraryImage.Path, $80000000, 1, 0, 3, 0, 0);
 """)
-    inject("procedure DeinitializeSetup;\nbegin", "  ReleaseHandle(TestLock, False);", after=True)
-    # A real no-replace collision after the first publication and both backups.
+    # Occupy the actual DLL name after its backup, and leave it unlocked.
+    inject("procedure PublishImage(var Image: TImageFile);", """
+procedure OccupyDll;
+var
+  Stream: THandleStream;
+  Marker: AnsiString;
+begin
+  TestLock := OpenTarget(LibraryImage.Path, $40000000, 0, 0, 1, 0, 0);
+  if TestLock = THandle(-1) then RaiseException('Cannot create smoke competitor');
+  Stream := THandleStream.Create(TestLock);
+  try
+    Marker := 'smoke competitor';
+    Stream.WriteBuffer(Marker, Length(Marker));
+  finally
+    Stream.Free;
+    ReleaseHandle(TestLock, False);
+  end;
+end;
+""")
     inject("  if not RenameLocked(Image.Staged, Image.Path)", """
   if (Image.Name = 'ghostty-vt.dll') and (ExpandConstant('{param:Fault|}') = 'collision') then
-    if not RenameLocked(Image.Staged, AppImage.Path) then
-      RaiseException('smoke publication collision');
+    OccupyDll;
 """)
+    # [Dirs] runs after ssInstall. A regular file cannot contain a directory.
+    inject("[Files]", r"""
+[Dirs]
+Name: "{tmp}\Hoptern.exe\impossible"; Check: FailAfterPublish
+""")
+    inject("procedure DeinitializeSetup;", """
+function FailAfterPublish: Boolean;
+begin
+  Result := ExpandConstant('{param:Fault|}') = 'after';
+end;
+""")
+    inject("procedure DeinitializeSetup;\nbegin", """
+  ReleaseHandle(TestLock, False);
+  if AppImage.Saved and LibraryImage.Saved then Log('smoke rollback after publication');
+""", after=True)
     fixture = output.with_suffix(".iss")
     icon = SCRIPT.parents[2] / "assets/brand/hoptern.ico"
     fixture.write_text(source.replace(r"..\..\assets\brand\hoptern.ico", str(icon)), "utf-8-sig")
@@ -73,6 +104,11 @@ class InstallerTest(unittest.TestCase):
         self.assertNotIn("WizardForm.Close", source)
         self.assertNotIn("GetCustomSetupExitCode", source)
         self.assertNotIn("param:Fault", source)
+        self.assertNotIn("smoke competitor", source)
+        self.assertIn('Type: dirifempty; Name: "{app}"; Check: CreatedAppDir', source.splitlines())
+        self.assertIn("CreatedDir := CreateDir(AppDir)", source)
+        self.assertIn("Log('Hoptern recovery required: ' + Recovery)", source)
+        self.assertIn("if not WizardSilent then MsgBox(Recovery", source)
         for name in IMAGES:
             self.assertIn(f'Source: "{{#PayloadDir}}\\{name}"; Flags: dontcopy', source)
             self.assertIn(f'Type: files; Name: "{{app}}\\{name}"', source)
@@ -124,7 +160,14 @@ class InstallerTest(unittest.TestCase):
                     self.assertEqual(target.read_bytes(), Path(sys.executable).read_bytes())
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows handle renames")
-    def test_exclusive_rename_and_rollback(self):
+    def test_rollback_after_both_publications(self):
+        self.exercise_rollback(collision=False)
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows handle renames")
+    def test_competing_dll_recovery(self):
+        self.exercise_rollback(collision=True)
+
+    def exercise_rollback(self, collision):
         # Exercise the Windows primitives independently of the Inno event hooks.
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateFileW.restype = ctypes.c_void_p
@@ -148,6 +191,7 @@ class InstallerTest(unittest.TestCase):
             root.mkdir()
             targets = [root / name for name in IMAGES]
             stages = [root / (name + ".new") for name in IMAGES]
+            backups = [root / (name + ".hoptern-rollback") for name in IMAGES]
             for path in targets + stages:
                 path.write_bytes(path.name.encode())
             original_ids = [path.stat().st_ino for path in targets]
@@ -158,16 +202,26 @@ class InstallerTest(unittest.TestCase):
                     with self.assertRaises(OSError) as error:
                         lock(path)
                     self.assertEqual(error.exception.winerror, 32)
-                    self.assertTrue(rename(originals[i], path.with_suffix(".old")))
-                    # Collision on the second rename cannot overwrite the first.
-                    self.assertEqual(bool(rename(staged[i], targets[0])), i == 0)
+                    self.assertTrue(rename(originals[i], backups[i]))
+                    if collision and i == 1:
+                        with path.open("xb") as competitor:
+                            competitor.write(b"smoke competitor")
+                        competitor_id = path.stat().st_ino
+                    self.assertEqual(bool(rename(staged[i], path)), not (collision and i == 1))
                 for i in (1, 0):
                     self.assertTrue(kernel.SetFileInformationByHandle(staged[i], 4, b"\1", 1))
                     self.assertTrue(kernel.CloseHandle(handles.pop()))
-                    self.assertTrue(rename(originals[i], targets[i]))
+                    self.assertEqual(bool(rename(originals[i], targets[i])), not (collision and i == 1))
             finally:
                 for handle in handles:
                     kernel.CloseHandle(handle)
+            if collision:
+                self.assertEqual(targets[1].stat().st_ino, competitor_id)
+                self.assertEqual(targets[1].read_bytes(), b"smoke competitor")
+                self.assertEqual(backups[1].stat().st_ino, original_ids[1])
+                # Follow the recovery instructions without replacing either file.
+                targets[1].rename(Path(tmp, "competitor"))
+                backups[1].rename(targets[1])
             self.assertCountEqual(root.iterdir(), targets)
             self.assertEqual([path.stat().st_ino for path in targets], original_ids)
             for target in targets:

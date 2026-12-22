@@ -78,8 +78,8 @@ function Test-HopternLaunch([string]$Directory, [scriptblock]$WhileRunning) {
     }
 }
 
-function Invoke-HopternInstaller([string]$Path, [string]$Options, [string]$Mode, [string]$BlockedBy) {
-    # Neither suppress dialogs nor enable logging on behalf of plain silent callers.
+function Invoke-HopternInstaller([string]$Path, [string]$Options, [string]$Mode, [string[]]$BlockedBy) {
+    # Exercise default logging, including when Setup cannot restore a file.
     $tempDir = (New-Item -ItemType Directory -Path (Join-Path $root ([guid]::NewGuid()))).FullName
     $environment = $stores + @{ TEMP = $tempDir; TMP = $tempDir }
     $arguments = "$Mode /NORESTART $Options"
@@ -93,9 +93,11 @@ function Invoke-HopternInstaller([string]$Path, [string]$Options, [string]$Mode,
         if ($BlockedBy) {
             Write-Host "Setup $Mode ($BlockedBy) exited with code $($process.ExitCode)"
             $logs = @(Get-ChildItem -LiteralPath $tempDir -File -Filter '*.txt')
-            if ($process.ExitCode -eq 0 -or $logs.Count -ne 1 -or
-                !(Select-String -LiteralPath $logs[0].FullName -SimpleMatch $BlockedBy -Quiet)) {
-                throw "Expected $Mode failure with diagnostic for $BlockedBy"
+            if ($process.ExitCode -eq 0 -or $logs.Count -ne 1) { throw "Expected $Mode failure and one log" }
+            foreach ($message in $BlockedBy) {
+                if (!(Select-String -LiteralPath $logs[0].FullName -SimpleMatch $message -Quiet)) {
+                    throw "Missing $Mode diagnostic for $message"
+                }
             }
         } elseif ($process.ExitCode -ne 0) {
             throw "Setup $Mode failed with code $($process.ExitCode)"
@@ -105,7 +107,7 @@ function Invoke-HopternInstaller([string]$Path, [string]$Options, [string]$Mode,
     }
 }
 
-function Test-BlockedUpgrade([string]$Reason, [Diagnostics.Process]$RunningApp, [string]$Fault) {
+function Test-BlockedUpgrade([string[]]$Reason, [Diagnostics.Process]$RunningApp, [string]$Fault) {
     $files = 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'SHA256SUMS'
     $before = @{}
     foreach ($name in $files) {
@@ -114,11 +116,25 @@ function Test-BlockedUpgrade([string]$Reason, [Diagnostics.Process]$RunningApp, 
     $entries = @(Get-ChildItem -LiteralPath $installed -Force -Name)
     foreach ($mode in '/SILENT', '/VERYSILENT') {
         if ($Fault) {
-            Invoke-HopternInstaller $faultSetup "/TASKS=desktopicon /NOCANCEL /Fault=$Fault" $mode $Reason
+            $options = "/TASKS=desktopicon /NOCANCEL /Fault=$Fault"
+            # Suppress only the intentional native [Dirs] error after publication.
+            if ($Fault -eq 'after') { $options += ' /SUPPRESSMSGBOXES' }
+            Invoke-HopternInstaller $faultSetup $options $mode $Reason
         } else {
             Invoke-HopternInstaller $setup '/TASKS=desktopicon' $mode $Reason
         }
         if ($RunningApp -and $RunningApp.HasExited) { throw "Setup $mode stopped Hoptern" }
+        if ($Fault -eq 'collision') {
+            $target = "$installed\ghostty-vt.dll"
+            $saved = "$target.hoptern-rollback"
+            if ([IO.File]::ReadAllText($target) -cne 'smoke competitor' -or
+                (Get-FileHash $saved).Hash -ne (Get-FileHash 'dist\ghostty-vt.dll').Hash) {
+                throw "Blocked $mode upgrade lost the competing DLL or the original"
+            }
+            # Rehearse the logged recovery with non-replacing moves inside the fixture.
+            [IO.File]::Move($target, (Join-Path $root ([guid]::NewGuid())))
+            [IO.File]::Move($saved, $target)
+        }
         if (Compare-Object $entries @(Get-ChildItem -LiteralPath $installed -Force -Name)) {
             throw "Blocked $mode upgrade left unexpected files"
         }
@@ -156,6 +172,7 @@ compile_failure_fixture(Path("dist").resolve(), Path(sys.argv[2]), sys.argv[3], 
 '@ $fixture $faultSetup $version $expected
 if ($LASTEXITCODE -ne 0) { throw 'Installer fixture build failed' }
 
+New-Item -ItemType Directory -Path $installed | Out-Null
 Test-HopternLaunch $portable {
     Invoke-HopternInstaller $fixture "/DIR=`"$installed`"" '/VERYSILENT'
 }
@@ -178,7 +195,9 @@ try {
 }
 Test-BlockedUpgrade 'Hoptern preflight: busy Hoptern.exe' -Fault exe
 Test-BlockedUpgrade 'Hoptern preflight: busy ghostty-vt.dll' -Fault dll
-Test-BlockedUpgrade 'smoke publication collision' -Fault collision
+Test-BlockedUpgrade @('Hoptern recovery required', "$installed\ghostty-vt.dll.hoptern-rollback",
+    " -> $installed\ghostty-vt.dll") -Fault collision
+Test-BlockedUpgrade 'smoke rollback after publication' -Fault after
 Test-HopternData check
 Test-HopternLaunch $portable {
     Invoke-HopternInstaller $setup '' '/SILENT'
@@ -204,6 +223,7 @@ Test-HopternLaunch $installed
 $uninstall = Start-Process "$installed\unins000.exe" -ArgumentList '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES' `
     -WorkingDirectory $root -Environment $stores -Wait -PassThru
 if ($uninstall.ExitCode -ne 0) { throw "Uninstaller failed with code $($uninstall.ExitCode)" }
+if (!(Test-Path -LiteralPath $installed -PathType Container)) { throw 'Uninstall removed a pre-existing directory' }
 if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path $desktop) -or (Test-Path "$installed\Hoptern.exe") -or
     (Test-Path "$installed\ghostty-vt.dll")) { throw 'Incomplete uninstall' }
 Test-HopternData check
