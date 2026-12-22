@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -113,6 +114,40 @@ func TestWireFormat(t *testing.T) {
 		make([]byte, plainLimit+1),
 	} {
 		rejectPayload(t, bad)
+	}
+}
+
+func TestCollectionPreflight(t *testing.T) {
+	// Test the check that runs before json.Unmarshal. A rejection during
+	// canonical re-encoding would already have allocated the merged maps.
+	check := func(raw string) bool {
+		return boundedJSON(json.NewDecoder(strings.NewReader(raw)), reflect.TypeFor[envelope]())
+	}
+	entries := make([]string, entryLimit)
+	for i := range entries {
+		entries[i] = `"` + strconv.Itoa(i) + `":{}`
+	}
+	auth := `"Auth":{` + strings.Join(entries, ",") + `}`
+	if !check("{"+auth+"}") || !check(`{"Auth":{"A":{},"a":{}}}`) {
+		t.Fatal("preflight rejected bounded, case-sensitive IDs")
+	}
+	keys := strings.ReplaceAll(strings.Join(entries[:keyCountLimit+1], ","), "{}", `""`)
+	for name, raw := range map[string]string{
+		"merged maps":         `{` + auth + `,"Auth":{"extra":{}}}`,
+		"case alias":          `{` + auth + `,"aUtH":{"extra":{}}}`,
+		"escaped field":       `{"Auth":{},"\u0041uth":{}}`,
+		"single alias":        `{"auth":{}}`,
+		"nested alias":        `{"Backup":{"Preferences":{"Keys":{},"\u212Aeys":{}}}}`,
+		"repeated parent":     `{"Backup":{"References":{}},"Backup":{"References":{}}}`,
+		"repeated map key":    `{"Auth":{"one":{},"one":{}}}`,
+		"secret alias":        `{"Auth":{"one":{"Password":"a","password":"b"}}}`,
+		"oversized key table": `{"Keys":{` + keys + `}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if check(raw) {
+				t.Fatal("ambiguous or oversized collection reached typed decoding")
+			}
+		})
 	}
 }
 

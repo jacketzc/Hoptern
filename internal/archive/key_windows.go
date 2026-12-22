@@ -24,6 +24,9 @@ func openKey(path string) (*os.File, error) {
 
 func singleLink(f *os.File, _ os.FileInfo) bool {
 	var info windows.ByHandleFileInformation
-	return windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info) == nil &&
-		info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 && info.NumberOfLinks == 1
+	return windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info) == nil && unlinkedKey(info)
+}
+
+func unlinkedKey(info windows.ByHandleFileInformation) bool {
+	return info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 && info.NumberOfLinks == 1
 }

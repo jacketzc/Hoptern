@@ -2,6 +2,8 @@ package archive
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
@@ -68,7 +70,11 @@ func validKey(raw []byte) bool {
 		return false
 	}
 	defer clear(block.Bytes)
-	signer, err := ssh.ParsePrivateKey(raw)
+	key, err := ssh.ParseRawPrivateKey(raw)
+	var signer ssh.Signer
+	if err == nil {
+		signer, err = ssh.NewSignerFromKey(key)
+	}
 	if block.Type != "OPENSSH PRIVATE KEY" {
 		return err == nil
 	}
@@ -85,22 +91,56 @@ func validKey(raw []byte) bool {
 		return false
 	}
 	if err == nil {
-		return bytes.Equal(k.Public, signer.PublicKey().Marshal())
+		if len(k.Private) < 8 || len(k.Private)%8 != 0 || !bytes.Equal(k.Public, signer.PublicKey().Marshal()) {
+			return false
+		}
+		if signer.PublicKey().Type() != ssh.KeyAlgoED25519 {
+			return true
+		}
+		// The OpenSSH parser copies the Ed25519 public suffix verbatim.
+		// Derive it from the seed and check the separate public field
+		// following the two check words in the private record as well.
+		ed, ok := key.(*ed25519.PrivateKey)
+		if !ok || len(*ed) != ed25519.PrivateKeySize {
+			return false
+		}
+		derived := ed25519.NewKeyFromSeed((*ed)[:ed25519.SeedSize])
+		defer clear(derived)
+		return derived.Equal(*ed) && bytes.HasPrefix(k.Private[8:], k.Public)
 	}
 	var missing *ssh.PassphraseMissingError
-	if !errors.As(err, &missing) || missing.PublicKey == nil {
-		return false
-	}
-	switch missing.PublicKey.Type() {
-	case ssh.KeyAlgoRSA, ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
-	default:
+	if !errors.As(err, &missing) || missing.PublicKey == nil || !bytes.Equal(k.Public, missing.PublicKey.Marshal()) {
 		return false
 	}
 	var opts struct {
 		Salt   []byte
 		Rounds uint32
 	}
-	return (k.Cipher == "aes256-ctr" || k.Cipher == "aes256-cbc") && len(k.Private) >= 64 && len(k.Private)%16 == 0 &&
+	return (k.Cipher == "aes256-ctr" || k.Cipher == "aes256-cbc") && len(k.Private)%16 == 0 &&
+		fitsPrivateRecord(missing.PublicKey, len(k.Private)) &&
 		k.KDF == "bcrypt" && ssh.Unmarshal(k.Options, &opts) == nil && len(opts.Salt) > 0 &&
 		opts.Rounds > 0 && opts.Rounds <= 2048
+}
+
+// A protected record must fit both check words, the public fields, the
+// private fields and at least the length prefix of an empty comment.
+func fitsPrivateRecord(pub ssh.PublicKey, size int) bool {
+	remaining := size - 8 - len(pub.Marshal()) - 4
+	switch pub.Type() {
+	case ssh.KeyAlgoED25519:
+		return remaining >= 4+ed25519.PrivateKeySize
+	case ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
+		return remaining >= 4+1 // nonzero scalar mpint
+	case ssh.KeyAlgoRSA:
+		// Four mpint lengths, at least one byte each for d and iqmp,
+		// and two prime factors whose combined size must fit n.
+		p, ok := pub.(ssh.CryptoPublicKey)
+		if !ok {
+			return false
+		}
+		key, ok := p.CryptoPublicKey().(*rsa.PublicKey)
+		return ok && remaining >= 4*4+2+key.Size()
+	default:
+		return false
+	}
 }

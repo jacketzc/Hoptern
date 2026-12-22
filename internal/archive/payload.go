@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -65,7 +66,7 @@ func marshalPayload(p Payload) ([]byte, error) {
 func unmarshalPayload(raw []byte) (Payload, error) {
 	// Limit collection sizes before allocating typed slices or maps. A
 	// small array of empty objects can expand into many large profiles.
-	if len(raw) > plainLimit || !boundedJSON(json.NewDecoder(bytes.NewReader(raw)), 0) {
+	if len(raw) > plainLimit || !boundedJSON(json.NewDecoder(bytes.NewReader(raw)), reflect.TypeFor[envelope]()) {
 		return Payload{}, errArchive
 	}
 	var e envelope
@@ -73,7 +74,7 @@ func unmarshalPayload(raw []byte) (Payload, error) {
 		return Payload{}, errArchive
 	}
 	// Version 1 uses the exact compact encoding emitted above. Reject
-	// duplicate or unknown fields, case aliases and lossy string decoding.
+	// noncanonical values and lossy string decoding.
 	canonical, err := marshalPayload(e.Payload)
 	defer clear(canonical)
 	if err != nil || !bytes.Equal(raw, canonical) {
@@ -82,26 +83,65 @@ func unmarshalPayload(raw []byte) (Payload, error) {
 	return e.Payload, nil
 }
 
-func boundedJSON(d *json.Decoder, depth int) bool {
+// Follow the nonrecursive v1 schema. Each collection has a single field
+// path, so rejecting repeated fields at every level makes its entry limit
+// cumulative even for maps that encoding/json would otherwise merge.
+func boundedJSON(d *json.Decoder, typ reflect.Type) bool {
 	t, err := d.Token()
-	if err != nil || depth > 8 {
+	if err != nil {
 		return false
 	}
-	if t != json.Delim('{') && t != json.Delim('[') {
-		return true
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
 	}
-	for n := 0; d.More(); n++ {
-		if n >= entryLimit {
-			return false
+	switch t {
+	case json.Delim('{'):
+		limit := entryLimit
+		if typ == reflect.TypeFor[map[string][]byte]() {
+			limit = keyCountLimit
 		}
-		if t == json.Delim('{') {
-			if _, err := d.Token(); err != nil {
+		seen := make(map[string]bool)
+		for d.More() {
+			token, err := d.Token()
+			name, ok := token.(string)
+			if err != nil || !ok || len(seen) >= limit || seen[name] {
+				return false
+			}
+			seen[name] = true
+			var child reflect.Type
+			switch typ.Kind() {
+			case reflect.Struct:
+				// v1 uses exported Go names verbatim. Only map keys
+				// (such as profile IDs) may differ solely by case.
+				field, ok := typ.FieldByName(name)
+				if !ok || !field.IsExported() || field.Anonymous {
+					return false
+				}
+				child = field.Type
+			case reflect.Map:
+				child = typ.Elem()
+			default:
+				return false
+			}
+			if !boundedJSON(d, child) {
 				return false
 			}
 		}
-		if !boundedJSON(d, depth+1) {
+	case json.Delim('['):
+		if (typ.Kind() != reflect.Array && typ.Kind() != reflect.Slice) || typ.Elem().Kind() == reflect.Uint8 {
 			return false
 		}
+		limit := entryLimit
+		if typ.Kind() == reflect.Array {
+			limit = typ.Len()
+		}
+		for n := 0; d.More(); n++ {
+			if n >= limit || !boundedJSON(d, typ.Elem()) {
+				return false
+			}
+		}
+	default:
+		return true
 	}
 	_, err = d.Token()
 	return err == nil

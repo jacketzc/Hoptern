@@ -2,8 +2,12 @@ package archive
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -94,4 +98,86 @@ func rejectKey(t *testing.T, path string) {
 	if b, err := ReadKey(path); err != errKey || b != nil {
 		t.Fatal("unsafe key selection accepted or underlying error exposed")
 	}
+}
+
+func TestOpenSSHConsistency(t *testing.T) {
+	const magic = "openssh-key-v1\x00"
+	corrupt := func(t *testing.T, raw []byte, mutate func(pub, priv []byte) []byte) {
+		t.Helper()
+		if !validKey(raw) {
+			t.Fatal("valid key rejected")
+		}
+		block, _ := pem.Decode(raw)
+		var k struct {
+			Cipher, KDF     string
+			Options         []byte
+			Count           uint32
+			Public, Private []byte
+		}
+		if err := ssh.Unmarshal(block.Bytes[len(magic):], &k); err != nil {
+			t.Fatal(err)
+		}
+		k.Private = mutate(k.Public, k.Private)
+		block.Bytes = append([]byte(magic), ssh.Marshal(k)...)
+		bad := pem.EncodeToMemory(block)
+		name := filepath.Join(t.TempDir(), "selected")
+		if err := os.WriteFile(name, bad, 0600); err != nil {
+			t.Fatal(err)
+		}
+		rejectKey(t, name)
+		// Give the damaged bytes a matching ID so only key validation
+		// can reject them on both export and import.
+		p := testPayload(t, bad)
+		if _, err := marshalPayload(p); err == nil {
+			t.Fatal("malformed key accepted on export")
+		}
+		wire, err := json.Marshal(envelope{format, version, p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rejectPayload(t, wire)
+	}
+	plain := testKey(t, false)
+	t.Run("Ed25519 seed", func(t *testing.T) {
+		corrupt(t, plain, func(pub, priv []byte) []byte {
+			priv[8+len(pub)+4] ^= 1 // check words, public fields, string length
+			return priv
+		})
+	})
+	t.Run("Ed25519 inner public", func(t *testing.T) {
+		corrupt(t, plain, func(pub, priv []byte) []byte {
+			priv[8+len(pub)-1] ^= 1
+			return priv
+		})
+	})
+	short := func(n int) func([]byte, []byte) []byte {
+		return func(_, priv []byte) []byte { return priv[:n] }
+	}
+	t.Run("protected Ed25519", func(t *testing.T) {
+		corrupt(t, testKey(t, true), short(128))
+	})
+	for curve, size := range map[elliptic.Curve]int{elliptic.P256(): 112, elliptic.P384(): 144, elliptic.P521(): 176} {
+		t.Run("protected "+curve.Params().Name, func(t *testing.T) {
+			key, err := ecdsa.GenerateKey(curve, rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, err := ssh.MarshalPrivateKeyWithPassphrase(key, "", []byte(testPassphrase))
+			if err != nil {
+				t.Fatal(err)
+			}
+			corrupt(t, pem.EncodeToMemory(block), short(size))
+		})
+	}
+	t.Run("protected RSA", func(t *testing.T) {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := ssh.MarshalPrivateKeyWithPassphrase(key, "", []byte(testPassphrase))
+		if err != nil {
+			t.Fatal(err)
+		}
+		corrupt(t, pem.EncodeToMemory(block), short(560))
+	})
 }
