@@ -98,18 +98,22 @@ func (a *app) projectFiles(t *tab, p *filePane) {
 			if ctx.Err() != nil || version != p.viewRev {
 				return
 			}
-			for _, name := range p.selected.PeekKeys() {
-				old, wasVisible := p.visible[name]
-				next, stillVisible := visible[name]
-				if !wasVisible || !stillVisible || !sameFileEntry(old, next.FileInfo, p.remote) {
-					p.selected.Delete(name)
-				}
-			}
-			p.visible = visible
-			p.rows.Set(entries)
+			p.applyRows(entries, visible)
 			p.projecting = false
 		})
 	})
+}
+
+func (p *filePane) applyRows(entries []fileEntry, visible map[string]fileEntry) {
+	for _, name := range p.selected.PeekKeys() {
+		old, wasVisible := p.visible[name]
+		next, stillVisible := visible[name]
+		if !wasVisible || !stillVisible || !sameFileEntry(old, next.FileInfo, p.remote) {
+			p.selected.Delete(name)
+		}
+	}
+	p.visible = visible
+	p.rows.Set(entries)
 }
 
 type fileColumn struct {
@@ -282,7 +286,12 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 		if e.IsDir() {
 			a.fileDropTarget(el, t, p, e.path)
 		}
-		ui.Row().Style(s.Height(s.Fill), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Height(s.Fill), s.Width(s.Fill), s.Align(s.Center), s.Background(func() s.Color {
+			if p.highlights.Has(e.path) && !p.selected.Has(e.path) {
+				return selected
+			}
+			return s.Transparent
+		})).Children(func() {
 			for i, col := range cols {
 				ui.Show(func() bool { return layout.Get()[i] > 0 }, func() {
 					ui.Row().Style(s.Width(func() s.Length { return s.Px(float32(layout.Get()[i])) }), s.Align(s.Center), s.NoShrink(true), s.PaddingX(6), s.Gap(5), s.Overflow(s.Clip)).Children(func() {
@@ -302,7 +311,27 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 		})
 	}).SelectMany(p.selected).RowHeight(28).RowWidth(total).ScrollWith(header).RowLabel(func(e fileEntry) string { return fileText(e.Name()) }).OnActivate(func(e fileEntry) { a.activateFile(t, p, e) }).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 	p.table = list.Element
+	p.list = list
+	scroll := ui.NewScrollState()
+	p.table.TrackScroll(scroll)
+	// Even selecting and clearing a row while a transfer is in flight
+	// means the user has taken control of this view.
+	ui.Effect(func() {
+		p.selected.Len()
+		p.address.Get()
+		p.filter.Get()
+		p.addressBox.FocusWithin()
+		p.filterBox.FocusWithin()
+		scroll.Y()
+		p.interaction++
+	})
 	p.table.ContextMenu(func(m *ui.Menu) { a.fileMenu(m, t, p, width()) }).OnKey(func(e ui.KeyEvent) bool { return a.fileKeys(t, &e) })
 	list.DragRows(func(rows []int) any { return fileDragStart(t, p, rows) })
-	list.DragLabel(func(rows []int) string { return fileText(p.rows.Peek()[rows[0]].Name()) })
+	list.DragLabel(func(rows []int) string {
+		name := fileText(p.rows.Peek()[rows[0]].Name())
+		if p.remote {
+			return a.tr("仅限双栏，拖出请用“下载”", "In-app only. Use Download to save locally") + " · " + name
+		}
+		return name
+	})
 }

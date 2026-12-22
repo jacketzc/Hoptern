@@ -91,6 +91,16 @@ func (a *app) transferQueue(t *tab, global bool) ui.Element {
 			if !global {
 				a.queueIcon("arrow-right", a.tr("打开全局传输", "Open global transfers"), a.openTransfers)
 			}
+			issues := ui.NewMemoFunc(func() []string { return queueIssues(scoped.Get(), v.host.Get()) }, slices.Equal)
+			ui.Show(func() bool { return len(issues.Get()) > 0 }, func() {
+				ui.Button(func() string { return fmt.Sprintf(a.tr("需要处理 · %d", "Review · %d"), len(issues.Get())) }).PopoverMenuButton(func(m *ui.Menu) {
+					for _, task := range scoped.Peek() {
+						if needsReview(task, v.host.Peek()) {
+							m.Item(a.queueStatus(task) + " · " + fileText(task.Destination)).OnClick(func() { a.queueDetails(task.ID) })
+						}
+					}
+				}, a.menuOptions())
+			})
 			a.queueToolbar(v, scoped.Peek, scope)
 		})
 		ui.Show(func() bool { return global || !v.collapsed.Get() }, func() {
@@ -263,7 +273,14 @@ func (a *app) queueList(v *queueView, tasks func() []transfer.Task, size ui.Read
 		}
 	})
 	rowTask := func(id string) transfer.Task { return byID.Get()[id] }
-	open := func(r queueRow) { a.queueDetails(r.id) }
+	open := func(r queueRow) {
+		task := rowTask(r.id)
+		if task.State == transfer.Completed && !task.Upload {
+			a.revealLocal(task.Destination)
+			return
+		}
+		a.queueDetails(r.id)
+	}
 	ui.List(rows, func(r queueRow) string { return r.id }, func(r queueRow, row ui.ListRow) {
 		task := ui.NewMemo(func() transfer.Task { return rowTask(r.id) })
 		a.queueRow(v, r, task.Get, size, global)
@@ -330,4 +347,24 @@ func queueProgress(task transfer.Task) float64 {
 		return 0
 	}
 	return float64(max(0, min(task.Offset, task.Size))) / float64(task.Size)
+}
+
+// Include collapsed descendants, preferring the actionable failure over a
+// parent that merely reports that one of its children failed.
+func queueIssues(tasks []transfer.Task, host string) []string {
+	var ids []string
+	for _, task := range tasks {
+		if needsReview(task, host) {
+			ids = append(ids, task.ID)
+		}
+	}
+	return ids
+}
+
+func needsReview(task transfer.Task, host string) bool {
+	if host != "" && task.Target.ID != host {
+		return false
+	}
+	return task.State == transfer.Conflict || task.State == transfer.Failed && task.Reason != transfer.ChildFailed ||
+		task.State == transfer.Paused && task.Reason == transfer.MissingLocal
 }

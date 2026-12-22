@@ -183,7 +183,21 @@ func TestFileTabLifetime(t *testing.T) {
 	a.open(peer.Profile, nil)
 	term := a.current.Peek()
 	wait(func() bool { return term.term != nil })
-	a.openFiles(term.p)
+	child := path.Join(peer.root, "child")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	term.term.Feed([]byte("\x1b]7;file://localhost" + child + "\x07"))
+	a.filesFromTerminal(term)
+	wait(func() bool { return page.files.remote.ready() && page.files.remote.dir == child })
+	term.term.Feed([]byte("\x1b]7;file://localhost" + child + "/missing\x07"))
+	a.filesFromTerminal(term)
+	wait(func() bool {
+		return page.files.remote.ready() && page.files.remote.dir == child && page.files.remote.status.Peek() != ""
+	})
+	term.term.Feed([]byte("\x1b]7;file://localhost" + peer.root + "\x07"))
+	a.filesFromTerminal(term)
+	wait(func() bool { return page.files.remote.ready() && page.files.remote.dir == peer.root })
 	w.Frame()
 	if a.current.Peek() != page || len(a.tabs) != 2 {
 		t.Fatal("did not reuse matching file tab")

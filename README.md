@@ -70,6 +70,24 @@ Cancel keeps partial files by default. For a single file still transferring, you
 
 New file and directory uploads work without hard links. Publication uses standard SFTP rename and relies on the server rejecting an existing destination. Servers that allow replacement leave a race between the final check and rename. SFTP cannot reliably restrict replacement to the approved object. For upload conflicts, rename the incoming file, skip it or cancel. Downloads can replace a checked regular file with confirmation. Batch decisions default to off. Only the original task can resume after identity, source, staging and both prefix checks.
 
+With focus in a file list, Enter opens the current row, Backspace goes up and Alt+Left or Alt+Right walks history. Ctrl+A selects visible rows, Ctrl+L edits the address, Ctrl+Shift+N creates a folder, F2 renames and Delete asks for confirmation. Esc leaves address or filter editing. Outside file lists Ctrl+Shift+N keeps its connection shortcut.
+
+The SSH tab and terminal context menus reuse the matching file tab. Hoptern reads the shell’s OSC 7 directory on request. Without a usable directory it shows the last location or home. The terminal menu is available when right-click paste is off. **Open terminal** and the remote folder menu start a new SSH login shell. SSH shell requests cannot set a starting directory. Hoptern displays the selected path and sends no commands.
+
+On Windows, use **Go** or Favorites for This PC, accessible drives, Desktop, Downloads, Documents, your user folder and UNC paths. To drag a remote item into another application, first use **Download to…**. The native drag interface needs local paths and cannot stream remote files to other applications.
+
+Completed transfers refresh the matching destination pane and briefly highlight visible arrivals. Double-click a completed download to reveal it in the system file manager. The task menu opens the destination folder, copies paths and clears finished records. **Review** opens a problem even inside a collapsed folder.
+
+After changing a directory download’s local path, resume the tree to rebuild folders and check previously completed files in the new location. Matching files stay in place. For each missing file choose **Download again** in its details. Different contents require a conflict decision. Original files and partials stay at the old location.
+
+On servers with hard links, moving or renaming a regular file can read its contents four times. These checks protect a concurrently replaced source and an existing destination.
+
+## Edit remote files
+
+Right-click a remote regular file and choose **Edit** or **Edit with…**. Pick a trusted text editor. Hoptern opens a private working copy and uses a safe text extension. Saving prompts you to upload under a new name. SFTP cannot safely replace a specific version, so the original remains untouched. If it changes, review the conflict before saving a separate file.
+
+Optional automatic upload applies only to this editing session. Each subsequent save uses a fresh suffix and creates a separate remote file. Closing the file tab leaves monitoring and transfers running. Use **Edit copies** to stop monitoring, find a retained copy or resume editing after restart. Disconnecting the profile or quitting ends automatic approval. Restart never uploads on its own. Copies remain in the data directory under `edits` and may contain sensitive content.
+
 ## Local paths
 
 Use drive paths such as `D:\文件` or UNC paths such as `\\server\share\folder` on Windows. The SFTP pane always uses case-sensitive POSIX names. For a reserved name or case conflict, open the transfer details and rename or skip. For a stopped top-level task, choose **Change local path** and enter an absolute path including the file or folder name. Resume explicitly. Changing the download path keeps the old partial and starts a new local file.

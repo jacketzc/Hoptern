@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo"
 	"github.com/jacketzc/Hoptern/internal/storage"
 )
 
@@ -57,8 +58,17 @@ func (a *app) placesJob(work func()) {
 
 func (a *app) loadPlaces(t *tab, p *filePane) {
 	f := t.files
+	open := func(previous string) {
+		if p.remote {
+			requested := f.requestedDir
+			f.requestedDir = ""
+			a.readPreferredFiles(t, p, requested, previous)
+			return
+		}
+		a.readFiles(t, p, previous)
+	}
 	if p.loaded || t.actual.ID == "" || a.dir == "" {
-		a.readFiles(t, p, p.dir)
+		open(p.dir)
 		return
 	}
 	p.loading = true
@@ -92,7 +102,7 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 					places.Directory = ""
 				}
 			}
-			a.readFiles(t, p, places.Directory)
+			open(places.Directory)
 		})
 	})
 }
@@ -122,4 +132,23 @@ func writePlaces(name string, places filePlaces) error {
 		return err
 	}
 	return storage.Write(name, append(b, '\n'))
+}
+
+// MyGo uses the shell item API on Windows and FileManager1 on Linux.
+// Never pass a foreign checkpoint path to the host desktop.
+func (a *app) revealLocal(name string) {
+	if !filepath.IsAbs(name) || filepath.Clean(name) != name || storage.ForeignPath(name) {
+		a.notice.Set(failure(a.tr("请先指定本机路径", "Choose a local path first")))
+		return
+	}
+	a.jobs.Go(func() {
+		_, err := os.Lstat(name)
+		a.post(func() {
+			if err != nil {
+				a.notice.Set(failure(fileText(err.Error())))
+				return
+			}
+			mygo.Shell.ShowItemInFolder(name)
+		})
+	})
 }

@@ -88,6 +88,13 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 		return false
 	}
 	t := a.current.Peek()
+	if t != nil && t.files != nil {
+		for _, p := range []*filePane{t.files.local, t.files.remote} {
+			if p.addressBox.FocusWithin() || p.filterBox.FocusWithin() {
+				return false
+			}
+		}
+	}
 	if t != nil && t.find != nil && t.find.Peek() {
 		return false
 	}

@@ -54,3 +54,9 @@ TestFileTraffic counts SFTP DATA and WRITE bytes separately from the private mar
 Keep only maintained source, tests, reusable build tools, licensed assets and current documentation under version control. Unit tests live beside their Go packages. Put generated outputs in `dist/` and transient run evidence or milestone notes in `.build/`. Keep receipts and review transcripts in the local development session. Add new packages, packaging files or workflows only with their first working use.
 
 For historical context, inspect the tree at [ec837914](https://github.com/jacketzc/Hoptern/tree/ec83791462040de605e9a4d3cf82548d19b92eff). Use `git show ec837914:M1-REPORT.md` or `git ls-tree -r ec837914 -- T0-R1 artifacts` from a clone with that history. These records are not required for a build.
+
+## File interaction checks
+
+Run the file and editor integration tests with the verified VT library and the normal race checks. `TestMoveTraffic` measures the two pairs of reads on the Linux hard-link fixture. `TestRelocateDownloadRestart` checks both real directories after restart. The editor tests use disposable loopback SSH servers and temporary files. MyGo event tests cover filtering, drop destinations, delayed completion and keyboard focus.
+
+Manual desktop checks require a disposable profile and temporary data roots on each platform. Open a text copy with the system association and a chosen editor, save twice while a transfer runs and recover a pending copy after restart. Test actual file manager drops into filtered subfolders and reveal completed downloads. On Windows also check This PC, known folders, removable drives and a controlled UNC share. A simulated drag or a cross-build does not cover the native desktop.

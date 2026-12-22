@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"slices"
 
 	s "github.com/egoist/mygo/style"
@@ -14,6 +15,8 @@ func (a *app) fileView(t *tab) ui.Element {
 		ui.Row().Style(s.Height(32), s.NoShrink(true), s.PaddingX(8), s.Align(s.Center), s.Gap(6), s.Background(side)).Children(func() {
 			icon("server", 16)
 			ui.Text(endpoint(t.p)).Style(s.Grow(1), s.SingleLine(true))
+			ui.Button(a.tr("打开终端", "Open terminal")).OnClick(func() { a.fileTerminal(t, "") })
+			a.menuTool("ellipsis", a.tr("编辑副本", "Edit copies")).PopoverMenuButton(func(m *ui.Menu) { a.editMenu(m, t) }, a.menuOptions())
 			ui.Text(t.state).Style(s.SingleLine(true)).Tooltip(t.state)
 			ui.Show(t.failed, func() { tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.reconnectFiles(t) }) })
 		})
@@ -26,9 +29,6 @@ func (a *app) fileView(t *tab) ui.Element {
 				ui.SplitPercent(f.split, func() { a.filePaneView(t, f.local) }, func() { a.filePaneView(t, f.remote) }).Reset(50).Limits(ui.SplitLimits{FirstMin: 100, SecondMin: 100}).Style(s.Width(s.Fill), s.Height(s.Fill))
 			})
 		})
-		if a.fileRev != nil && a.queue != nil {
-			ui.Effect(func() { a.fileRev.Get(); a.post(func() { a.refreshCompleted(t) }) })
-		}
 		a.queuePanel(t)
 	})
 }
@@ -52,7 +52,11 @@ func (a *app) filePlacesMenu(m *ui.Menu, t *tab, p *filePane) {
 		a.savePlaces(p)
 	})
 	m.Item(a.tr("主目录", "Home")).OnClick(func() { a.readFiles(t, p, "") })
-	m.Item("/").OnClick(func() { a.readFiles(t, p, "/") })
+	if p.remote || os.PathSeparator != '\\' {
+		m.Item("/").OnClick(func() { a.readFiles(t, p, "/") })
+	} else {
+		a.platformPlaces(m, t, p)
+	}
 	if len(p.favorites) > 0 {
 		m.Separator()
 	}
@@ -104,8 +108,10 @@ func (a *app) filePaneView(t *tab, p *filePane) {
 				a.readFiles(t, p, p.address.Peek())
 				p.table.Focus()
 			}).Style(s.Width(0), s.MinWidth(0), s.Grow(1))
+			p.addressBox.OnShortcut(0, ui.KeyEscape, func() { p.address.Set(p.dir); p.table.Focus() })
 			ui.Show(func() bool { return width() >= 240 }, func() {
 				p.filterBox = ui.TextInput(p.filter).Placeholder(a.tr("筛选", "Filter")).Search().OnChange(func() { a.projectFiles(t, p) }).OnSubmit(func() { p.table.Focus() }).Style(s.Width(s.Percent(35)), s.MinWidth(0))
+				p.filterBox.OnShortcut(0, ui.KeyEscape, func() { p.filter.Set(""); a.projectFiles(t, p); p.table.Focus() })
 			})
 		})
 		a.fileTable(t, p, width)
@@ -163,7 +169,7 @@ func (a *app) fileKeys(t *tab, e *ui.KeyEvent) bool {
 			a.fileAction(t, p, "rename")
 		case e.Mods == ui.Alt && e.Key == ui.KeyEnter:
 			a.fileAction(t, p, "properties")
-		case e.Mods == 0 && e.Key == ui.KeyF7:
+		case e.Mods == 0 && e.Key == ui.KeyF7, e.Mods == ui.Ctrl|ui.Shift && e.Key == ui.KeyN:
 			a.fileAction(t, p, "mkdir")
 		case e.Mods == 0 && e.Key == ui.KeyF6:
 			a.fileAction(t, p, "move")

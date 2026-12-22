@@ -20,6 +20,7 @@ import (
 )
 
 type app struct {
+	edits                            *editManager
 	runs                             map[string]*mappingRun
 	temporaryRules                   []profile.Mapping
 	mappingRev                       *ui.Signal[int]

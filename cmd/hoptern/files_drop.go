@@ -11,9 +11,10 @@ import (
 )
 
 type fileDrag struct {
-	source               *filePane
-	sourceRev, targetRev int
-	paths                []string
+	source                 *filePane
+	sourceRev, targetRev   int
+	sourceView, targetView int
+	paths                  []string
 }
 
 func fileDragStart(t *tab, p *filePane, indices []int) any {
@@ -21,7 +22,7 @@ func fileDragStart(t *tab, p *filePane, indices []int) any {
 	if !f.online || !p.ready() || !f.other(p).ready() || len(indices) == 0 {
 		return nil
 	}
-	d := fileDrag{source: p, sourceRev: p.rev, targetRev: f.other(p).rev}
+	d := fileDrag{source: p, sourceRev: p.rev, targetRev: f.other(p).rev, sourceView: p.viewRev, targetView: f.other(p).viewRev}
 	rows := p.rows.Peek()
 	for _, i := range indices {
 		if i < 0 || i >= len(rows) || rows[i].link() {
@@ -33,7 +34,8 @@ func fileDragStart(t *tab, p *filePane, indices []int) any {
 }
 
 func (d fileDrag) valid(f *filePage, target *filePane) bool {
-	return f.online && d.source == f.other(target) && d.source.ready() && target.ready() && d.source.rev == d.sourceRev && target.rev == d.targetRev
+	return f.online && d.source == f.other(target) && d.source.ready() && target.ready() && d.source.rev == d.sourceRev && target.rev == d.targetRev &&
+		d.source.viewRev == d.sourceView && target.viewRev == d.targetView
 }
 
 func (p *filePane) dropDir(folder string) string {
@@ -70,7 +72,7 @@ func (a *app) fileDropTarget(el ui.Element, t *tab, p *filePane, folder string) 
 		seq := p.hoverSeq
 		if on {
 			if !p.hovering {
-				p.hoverRev = p.rev
+				p.hoverRev, p.hoverView = p.rev, p.viewRev
 				p.hovering = true
 			}
 		} else {
@@ -80,9 +82,9 @@ func (a *app) fileDropTarget(el ui.Element, t *tab, p *filePane, folder string) 
 				}
 			})
 		}
-		over.Set(on && p.ready() && f.online && p.hoverRev == p.rev)
+		over.Set(on && p.ready() && f.online && p.hoverRev == p.rev && p.hoverView == p.viewRev)
 	}).OnFileDrop(func(paths []string) {
-		stale := p.hovering && p.hoverRev != p.rev
+		stale := p.hovering && (p.hoverRev != p.rev || p.hoverView != p.viewRev)
 		p.hovering = false
 		if stale || !el.Valid() {
 			return
@@ -94,6 +96,8 @@ func (a *app) fileDropTarget(el ui.Element, t *tab, p *filePane, folder string) 
 			}
 			sources[i] = filepath.Clean(name)
 		}
+		// Capture the visible object by its full path. A later projection can
+		// put a different folder at the same row while Lstat is running.
 		dest, rev := p.dropDir(folder), p.rev
 		if !p.ready() || !f.online || dest == "" || len(sources) == 0 {
 			return
@@ -112,7 +116,7 @@ func (a *app) fileDropTarget(el ui.Element, t *tab, p *filePane, folder string) 
 				dirs[source] = info.IsDir()
 			}
 			a.post(func() {
-				if a.current.Peek() == t && t.files == f && p.rev == rev && p.ready() && f.online {
+				if a.current.Peek() == t && t.files == f && p.rev == rev && p.ready() && f.online && p.dropDir(folder) == dest {
 					a.enqueueTyped(t, true, sources, dest, dirs)
 				}
 			})
