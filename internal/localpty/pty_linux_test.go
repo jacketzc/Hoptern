@@ -127,12 +127,16 @@ func TestA4IndependentTerminals(t *testing.T) {
 	send(t, b, "label=other; stty size\n")
 	until(t, b, "24 80\r\n")
 
-	send(t, a, "/bin/sh -c 'echo RUNNING; exec sleep 60'\n")
+	send(t, a, "/bin/sh -c 'echo RUNNING; read token; echo READY-$token; exec sleep 60'\n")
 	until(t, a, "RUNNING\r\n")
 	send(t, a, "\x1a") // Ctrl+Z
 	until(t, a, "test> ")
 	send(t, a, "fg\n")
+	// The shell can print the fg command before assigning the foreground
+	// process group. Confirm the resumed job can read before sending SIGINT.
 	until(t, a, "sleep 60")
+	send(t, a, "again\n")
+	until(t, a, "READY-again\r\n")
 	send(t, a, "\x03") // Ctrl+C
 	until(t, a, "test> ")
 	send(t, a, "echo \"$label:$?\"; exit 37\n")
