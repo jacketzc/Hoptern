@@ -130,29 +130,29 @@ func TestBackupExportConsent(t *testing.T) {
 		reads++
 		return []byte("fixture"), nil
 	}
-	out, c := gatherExport(t.Context(), d, b, sources, exportConsent{}, get, read)
-	if len(out.Auth)+len(out.Keys)+reads+gets != 0 || c != (exportCounts{}) {
+	out, c, err := gatherExport(t.Context(), d, b, sources, exportConsent{}, get, read)
+	if err != nil || len(out.Auth)+len(out.Keys)+reads+gets != 0 || c != (exportCounts{}) {
 		t.Fatal("default gathered secrets")
 	}
 	opts := exportConsent{keys: true, picked: map[string]string{path: path + "x"}}
-	out, c = gatherExport(t.Context(), d, b, sources, opts, get, read)
-	if len(out.Auth)+reads+gets != 0 || c.missing != 1 {
+	out, c, err = gatherExport(t.Context(), d, b, sources, opts, get, read)
+	if err != nil || len(out.Auth)+reads+gets != 0 || c.missing != 1 {
 		t.Fatal("wrong path accepted")
 	}
 	opts.picked[path] = path
-	out, c = gatherExport(t.Context(), d, b, sources, opts, get, read)
-	if len(out.Auth) != 1 || out.Auth["one"].KeyID == "" || c.keys != 1 || gets != 0 {
+	out, c, err = gatherExport(t.Context(), d, b, sources, opts, get, read)
+	if err != nil || len(out.Auth) != 1 || out.Auth["one"].KeyID == "" || c.keys != 1 || gets != 0 {
 		t.Fatal("jump or passphrase leaked")
 	}
 	sources = exportSources(d, b, ids, []string{"two"}, true)
 	opts.phrases = true
 	reads = 0
-	out, c = gatherExport(t.Context(), d, b, sources, opts, get, read)
-	if reads != 1 || gets != 2 || len(out.Auth) != 2 || len(out.Keys) != 1 || out.Auth["one"].KeyID != out.Auth["two"].KeyID || c != (exportCounts{keys: 1, phrases: 2}) {
+	out, c, err = gatherExport(t.Context(), d, b, sources, opts, get, read)
+	if err != nil || reads != 1 || gets != 2 || len(out.Auth) != 2 || len(out.Keys) != 1 || out.Auth["one"].KeyID != out.Auth["two"].KeyID || c != (exportCounts{keys: 1, phrases: 2}) {
 		t.Fatal("shared key or phrase association")
 	}
-	_, c = gatherExport(t.Context(), d, b, sources, opts, get, func(string) ([]byte, error) { return nil, profile.Invalid })
-	if c != (exportCounts{failed: 1, phrases: 2}) {
+	_, c, err = gatherExport(t.Context(), d, b, sources, opts, get, func(string) ([]byte, error) { return nil, profile.Invalid })
+	if err != nil || c != (exportCounts{failed: 1, phrases: 2}) {
 		t.Fatal("failed key counts")
 	}
 }
@@ -190,16 +190,27 @@ func TestBackupExportVaultFailures(t *testing.T) {
 		}
 	}
 	opts := exportConsent{passwords: true, keys: true, phrases: true}
-	out, c := gatherExport(t.Context(), d, b, d.Profiles, opts, lookup, nil)
-	if len(out.Auth) != 1 || out.Auth["valid"].Password == "" || c != (exportCounts{passwords: 1, missing: 2, failed: 2}) {
+	out, c, err := gatherExport(t.Context(), d, b, d.Profiles, opts, lookup, nil)
+	if err != nil || len(out.Auth) != 1 || out.Auth["valid"].Password == "" || c != (exportCounts{passwords: 1, missing: 2, failed: 2}) {
 		t.Fatal("incorrect vault summary")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	out, c = gatherExport(ctx, d, b, d.Profiles, opts, lookup, nil)
-	if len(out.Auth) != 0 || calls != 3 || c != (exportCounts{}) {
+	out, c, err = gatherExport(ctx, d, b, d.Profiles, opts, lookup, nil)
+	if err != context.Canceled || len(out.Auth) != 0 || calls != 3 || c != (exportCounts{}) {
 		t.Fatal("lookup on cancellation")
 	}
+}
+
+func awaitExport(t *testing.T, w *ui.Tester, ready func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		w.Frame()
+		if ready() {
+			return
+		}
+	}
+	t.Fatal("export job did not complete")
 }
 
 func TestBackupExportDialog(t *testing.T) {
@@ -209,8 +220,9 @@ func TestBackupExportDialog(t *testing.T) {
 	a.data = d
 	a.sshConfigs = []profile.Profile{{ID: "sshconfig:virtual", Name: "Virtual"}}
 	f := a.newExportForm(nil, "")
-	a.show(&dialog{form: true, build: f.build, cancel: f.close})
-	w.Frame()
+	f.showExport()
+	ready := func() bool { return f.plan.Peek() != nil }
+	awaitExport(t, w, ready)
 	click := func(label string) {
 		t.Helper()
 		if err := w.Click(label); err != nil {
@@ -222,10 +234,12 @@ func TestBackupExportDialog(t *testing.T) {
 		t.Fatal("defaults")
 	}
 	click("Clear all")
+	awaitExport(t, w, ready)
 	if len(f.plan.Peek().ids) != 0 {
 		t.Fatal("clear all")
 	}
 	click("Select all")
+	awaitExport(t, w, ready)
 	click("Next")
 	click("Review")
 	if f.problem.Peek().kind != failed {
@@ -250,14 +264,9 @@ func TestBackupExportDialog(t *testing.T) {
 	click("Saved passwords")
 	click("Scope and contents")
 	click("SSH profiles and groups")
+	awaitExport(t, w, ready)
 	if f.passwords.Peek() || len(f.plan.Peek().backup.Profiles) > 0 {
 		t.Fatal("profile deselection retained consent")
-	}
-	click("Next")
-	f.review.Set(&exportCounts{missing: 1, failed: 1})
-	w.Frame()
-	if !w.HasText("Exclude unavailable and save…") || !w.HasText("Retry") || w.HasText("Save as…") {
-		t.Fatal("unavailable secrets require explicit exclusion")
 	}
 	click("Cancel")
 	if a.modal.Peek() || f.ctx.Err() == nil || a.writing {

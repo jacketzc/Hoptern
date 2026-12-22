@@ -16,6 +16,7 @@ import (
 )
 
 type exportPlan struct {
+	parts       profile.BackupParts
 	ids, groups map[string]bool
 	backup      profile.Backup
 	jumps       []string
@@ -23,12 +24,29 @@ type exportPlan struct {
 }
 
 func (p *exportPlan) valid() bool {
+	if p == nil {
+		return false
+	}
 	b := p.backup
 	return p.err == nil && (len(b.Profiles)+len(b.Groups)+len(b.Mappings)+len(b.Favorites) > 0 || b.Preferences != nil)
 }
 
+// Dependencies belong to one dialog so an in-flight export never picks up
+// another dialog's choices or callbacks.
+type exportActions struct {
+	run     func(func())
+	project func(profile.BackupParts, map[string]bool, map[string]bool) (profile.Backup, []string, error)
+	get     exportLookup
+	readKey func(string) ([]byte, error)
+	encode  func(archive.Payload, string) ([]byte, error)
+	open    func(mygo.OpenDialogOptions) ([]string, error)
+	save    func(mygo.SaveDialogOptions) (string, error)
+}
+
 type exportForm struct {
 	*app
+	actions      exportActions
+	owner        *dialog
 	ctx          context.Context
 	cancel       context.CancelFunc
 	data         profile.Data
@@ -43,6 +61,7 @@ type exportForm struct {
 	picked                                             map[string]string
 
 	plan       *ui.Signal[*exportPlan]
+	pending    *exportPlan
 	problem    *ui.Signal[message]
 	busy       *ui.Signal[bool]
 	review     *ui.Signal[*exportCounts]
@@ -52,14 +71,27 @@ type exportForm struct {
 func (a *app) exportBackup() { a.exportSelection(nil, "") }
 
 func (a *app) exportSelection(ids map[string]bool, group string) {
-	f := a.newExportForm(ids, group)
-	a.show(&dialog{form: true, build: f.build, cancel: f.close})
+	a.newExportForm(ids, group).showExport()
+}
+
+func (f *exportForm) showExport() {
+	f.owner = &dialog{form: true, ctx: f.ctx, build: f.build, cancel: f.close}
+	f.show(f.owner)
+	f.refresh()
+}
+
+func (f *exportForm) active() bool {
+	return f.ctx.Err() == nil && f.modal.Peek() && len(f.dialogs) > 0 && f.dialogs[0] == f.owner
 }
 
 func (a *app) newExportForm(ids map[string]bool, group string) *exportForm {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &exportForm{
 		app: a, ctx: ctx, cancel: cancel, data: a.data,
+		actions: exportActions{
+			run: a.jobs.Go, project: a.data.ExportSelected, get: credential.New().Get,
+			readKey: archive.ReadKey, encode: archive.Encode, open: mygo.Dialog.Open, save: mygo.Dialog.Save,
+		},
 		group: group, fromFileMenu: ids == nil && group == "", tree: exportTree(a.data, ids, group),
 		page: ui.NewSignal(0), query: ui.NewSignal(""), password: ui.NewSignal(""), confirm: ui.NewSignal(""),
 		profiles: ui.NewSignal(true), favorites: ui.NewSignal(true), mappings: ui.NewSignal(true), prefs: ui.NewSignal(false),
@@ -67,12 +99,12 @@ func (a *app) newExportForm(ids map[string]bool, group string) *exportForm {
 		keys: ui.NewSignal(false), jumps: ui.NewSignal(false), reveal: ui.NewSignal(false),
 		plan: ui.NewSignal[*exportPlan](nil), problem: ui.NewSignal(message{}), busy: ui.NewSignal(false), review: ui.NewSignal[*exportCounts](nil),
 	}
-	f.refresh()
 	return f
 }
 
 func (f *exportForm) close() {
 	f.cancel()
+	f.pending = nil
 	f.password.Set("")
 	f.confirm.Set("")
 	f.ciphertext = nil
@@ -80,11 +112,41 @@ func (f *exportForm) close() {
 }
 
 func (f *exportForm) refresh() {
+	f.resetConsent()
 	p := &exportPlan{ids: map[string]bool{}, groups: map[string]bool{}}
 	f.tree.selection(p.ids, p.groups)
-	parts := profile.BackupParts{Profiles: f.profiles.Peek(), Favorites: f.favorites.Peek(), Mappings: f.mappings.Peek(), Preferences: f.prefs.Peek()}
-	p.backup, p.jumps, p.err = f.data.ExportSelected(parts, p.ids, p.groups)
-	f.plan.Set(p)
+	p.parts = profile.BackupParts{Profiles: f.profiles.Peek(), Favorites: f.favorites.Peek(), Mappings: f.mappings.Peek(), Preferences: f.prefs.Peek()}
+	// Keep at most one validation in flight and coalesce edits into the most
+	// recent snapshot. A previous plan must stop being exportable immediately.
+	f.plan.Set(nil)
+	running := f.pending != nil
+	f.pending = p
+	if !running {
+		f.project(p)
+	}
+}
+
+func (f *exportForm) project(p *exportPlan) {
+	f.actions.run(func() {
+		if f.ctx.Err() != nil {
+			return
+		}
+		p.backup, p.jumps, p.err = f.actions.project(p.parts, p.ids, p.groups)
+		f.post(func() {
+			if f.ctx.Err() != nil {
+				return
+			}
+			if f.pending != p {
+				f.project(f.pending)
+				return
+			}
+			f.pending = nil
+			f.plan.Set(p)
+		})
+	})
+}
+
+func (f *exportForm) resetConsent() {
 	// Consent never carries over to another selection or to plain JSON.
 	f.passwords.Set(false)
 	f.phrases.Set(false)
@@ -101,6 +163,9 @@ func (f *exportForm) refresh() {
 
 func (f *exportForm) summary() string {
 	p := f.plan.Get()
+	if p == nil {
+		return f.tr("正在校验导出范围…", "Checking selection…")
+	}
 	if !p.valid() {
 		return f.tr("请选择非空项目并检查引用", "Choose non-empty items and check references")
 	}
@@ -131,7 +196,11 @@ func (f *exportForm) build() {
 			if page == 0 {
 				f.scopePage()
 			} else {
-				f.securityPage()
+				ui.DynamicOn(f.plan.Get, func(p *exportPlan) {
+					if p != nil {
+						f.securityPage(p)
+					}
+				})
 			}
 		})
 		ui.Text(f.summary).Style(s.PaddingX(formInset()), s.PaddingY(6), s.TextColor(formHint), s.Width(s.Fill), s.NoShrink(true))
@@ -142,7 +211,7 @@ func (f *exportForm) build() {
 				if f.page.Get() == 0 {
 					primaryAction(f.tr("下一步", "Next")).OnClick(func() { f.page.Set(1) })
 				} else {
-					primaryAction(f.tr("查看摘要", "Review")).OnClick(f.prepare)
+					primaryAction(f.tr("查看摘要", "Review")).Disabled(func() bool { return f.plan.Get() == nil }).OnClick(f.prepare)
 				}
 			})
 		})
@@ -200,17 +269,20 @@ func (f *exportForm) showJumps(p *exportPlan) {
 		return
 	}
 	ui.Text(f.tr("自动加入的跳板机", "Required jump hosts")).Style(s.FontWeight(s.Semibold))
+	required := make(map[string]bool, len(p.jumps))
 	for _, id := range p.jumps {
-		if host, ok := f.data.Find(id); ok {
+		required[id] = true
+	}
+	for _, host := range f.data.Profiles {
+		if required[host.ID] {
 			exportHint(host.Group + " / " + host.Name + " · " + endpoint(host))
 		}
 	}
 }
 
-func (f *exportForm) securityPage() {
-	p := f.plan.Peek()
+func (f *exportForm) securityPage(p *exportPlan) {
 	f.showJumps(p)
-	ui.Checkbox(f.encrypted, f.tr("加密备份 (.hoptern)", "Encrypt backup (.hoptern)")).OnChange(f.refresh)
+	ui.Checkbox(f.encrypted, f.tr("加密备份 (.hoptern)", "Encrypt backup (.hoptern)")).OnChange(f.resetConsent)
 	disabled := func() bool { return !f.encrypted.Get() || p.err != nil || len(p.backup.Profiles) == 0 }
 	ui.Row().Style(s.Wrap(true), s.Gap(12), s.NoShrink(true)).Children(func() {
 		ui.Checkbox(f.passwords, f.tr("已保存的密码", "Saved passwords")).Disabled(disabled)
@@ -259,13 +331,19 @@ func (f *exportForm) securityPage() {
 }
 
 func (f *exportForm) pick(path string) {
+	if f.busy.Peek() || !f.active() {
+		return
+	}
 	opts := mygo.OpenDialogOptions{Parent: f.w, Title: f.tr("重新选择对应的私钥文件", "Reselect the matching private key"), ShowHiddenFiles: true}
 	f.busy.Set(true)
 	delete(f.picked, path)
-	f.jobs.Go(func() {
-		files, err := mygo.Dialog.Open(opts)
+	f.actions.run(func() {
+		if f.ctx.Err() != nil {
+			return
+		}
+		files, err := f.actions.open(opts)
 		f.post(func() {
-			if f.ctx.Err() != nil {
+			if !f.active() {
 				return
 			}
 			f.busy.Set(false)
@@ -281,7 +359,7 @@ func (f *exportForm) pick(path string) {
 
 func (f *exportForm) prepare() {
 	p := f.plan.Peek()
-	if f.busy.Peek() || f.ctx.Err() != nil {
+	if f.busy.Peek() || !f.active() || p == nil {
 		return
 	}
 	if !p.valid() {
@@ -301,25 +379,25 @@ func (f *exportForm) prepare() {
 	opts := exportConsent{passwords: f.passwords.Peek(), phrases: f.phrases.Peek(), keys: f.keys.Peek(), jumps: f.jumps.Peek(), picked: maps.Clone(f.picked)}
 	f.busy.Set(true)
 	f.ciphertext = nil
-	f.jobs.Go(func() {
+	f.actions.run(func() {
 		sources := exportSources(f.data, p.backup, p.ids, p.jumps, opts.jumps)
-		payload, counts := gatherExport(f.ctx, f.data, p.backup, sources, opts, credential.New().Get, archive.ReadKey)
-		defer func() {
-			for _, key := range payload.Keys {
-				clear(key)
-			}
-		}()
-		if f.ctx.Err() != nil {
-			return
+		payload, counts, err := gatherExport(f.ctx, f.data, p.backup, sources, opts, f.actions.get, f.actions.readKey)
+		var raw []byte
+		if err == nil && f.ctx.Err() == nil {
+			raw, err = f.actions.encode(payload, password)
 		}
-		raw, err := archive.Encode(payload, password)
+		clearExportSecrets(payload)
 		f.post(func() {
-			if f.ctx.Err() != nil {
+			if !f.active() {
 				return
 			}
 			f.busy.Set(false)
 			if err != nil {
 				f.review.Set(nil)
+				if err == errExportLimit {
+					f.problem.Set(failure(f.tr("超出备份限制，请减少连接、凭据或私钥", "Archive limit exceeded. Select fewer connections, credentials or keys.")))
+					return
+				}
 				f.problem.Set(failure(f.tr("加密失败，请检查内容和大小", "Encryption failed. Check contents and size.")))
 				return
 			}
@@ -362,7 +440,7 @@ func (f *exportForm) reviewPage(page *ui.Signal[int], counts exportCounts) {
 }
 
 func (f *exportForm) saveAs() {
-	if f.busy.Peek() || f.ctx.Err() != nil {
+	if f.busy.Peek() || !f.active() || f.review.Peek() == nil {
 		return
 	}
 	p := f.plan.Peek()
@@ -375,10 +453,13 @@ func (f *exportForm) saveAs() {
 	name := exportFilename(f.data, p.ids, p.groups, f.group, all || f.prefs.Peek(), encrypted, time.Now())
 	opts := mygo.SaveDialogOptions{Parent: f.w, Title: f.tr("导出配置", "Export configuration"), DefaultPath: name, Filters: filters, CreateDirectories: true}
 	f.busy.Set(true)
-	f.jobs.Go(func() {
-		file, err := mygo.Dialog.Save(opts)
+	f.actions.run(func() {
+		if f.ctx.Err() != nil {
+			return
+		}
+		file, err := f.actions.save(opts)
 		f.post(func() {
-			if f.ctx.Err() != nil || !f.modal.Peek() {
+			if !f.active() {
 				return
 			}
 			if err != nil || file == "" {
@@ -394,7 +475,7 @@ func (f *exportForm) saveAs() {
 			f.close()
 			f.finish()
 			a := f.app
-			a.jobs.Go(func() {
+			f.actions.run(func() {
 				var err error
 				if encrypted {
 					err = saveEncrypted(file, raw, roots...)

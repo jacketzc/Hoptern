@@ -52,13 +52,42 @@ func exportSources(d profile.Data, b profile.Backup, ids map[string]bool, jumps 
 
 type exportLookup func(context.Context, string, string, string) (string, error)
 
-func gatherExport(ctx context.Context, d profile.Data, b profile.Backup, sources []profile.Profile, opts exportConsent, get exportLookup, readKey func(string) ([]byte, error)) (archive.Payload, exportCounts) {
+// Mirror the private version 1 limits in internal/archive/payload.go. Encode
+// validates again, but waiting until then would retain an unbounded collection.
+const (
+	exportEntryLimit    = 4096
+	exportSecretLimit   = 16 << 10
+	exportSecretsLimit  = 8 << 20
+	exportKeyCountLimit = 256
+	exportKeysLimit     = 8 << 20
+)
+
+var errExportLimit = errors.New("export exceeds archive limits")
+
+func clearExportSecrets(p archive.Payload) {
+	for _, raw := range p.Keys {
+		clear(raw)
+	}
+	clear(p.Keys)
+	clear(p.Auth)
+}
+
+func gatherExport(ctx context.Context, d profile.Data, b profile.Backup, sources []profile.Profile, opts exportConsent, get exportLookup, readKey func(string) ([]byte, error)) (archive.Payload, exportCounts, error) {
+	if max(len(sources), len(b.Profiles), len(b.Groups), len(b.Mappings), len(b.Favorites), len(b.References)) > exportEntryLimit ||
+		b.Preferences != nil && max(len(b.Preferences.Keys), len(b.Preferences.LocalArgs)) > exportEntryLimit {
+		return archive.Payload{}, exportCounts{}, errExportLimit
+	}
 	out := archive.Payload{Backup: b, Auth: map[string]archive.Secret{}, Keys: map[string][]byte{}}
+	abort := func(err error) (archive.Payload, exportCounts, error) {
+		clearExportSecrets(out)
+		return archive.Payload{}, exportCounts{}, err
+	}
 	var counts exportCounts
+	var keyBytes, secretBytes int
 	keyIDs := map[string]string{}
 	for _, p := range sources {
-		if ctx.Err() != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return abort(err)
 		}
 		var secret archive.Secret
 		method := p.Method()
@@ -75,6 +104,8 @@ func gatherExport(ctx context.Context, d profile.Data, b profile.Backup, sources
 					counts.missing++
 				case err != nil:
 					counts.failed++
+				case len(value) > exportSecretLimit || len(value) > exportSecretsLimit-secretBytes:
+					return abort(errExportLimit)
 				case method == "password":
 					secret.Password = value
 					counts.passwords++
@@ -82,6 +113,7 @@ func gatherExport(ctx context.Context, d profile.Data, b profile.Backup, sources
 					secret.Passphrase = value
 					counts.phrases++
 				}
+				secretBytes += len(secret.Password) + len(secret.Passphrase)
 			}
 		}
 		if method == "key" && opts.keys && ctx.Err() == nil {
@@ -91,10 +123,20 @@ func gatherExport(ctx context.Context, d profile.Data, b profile.Backup, sources
 				if !selectedKey(p.KeyPath, file) {
 					counts.missing++
 				} else if raw, err := readKey(file); err != nil || len(raw) == 0 {
+					clear(raw)
 					counts.failed++
 				} else {
 					id = archive.KeyID(raw)
-					out.Keys[id] = raw
+					switch {
+					case out.Keys[id] != nil:
+						clear(raw)
+					case len(out.Keys) >= exportKeyCountLimit || len(raw) > exportKeysLimit-keyBytes:
+						clear(raw)
+						return abort(errExportLimit)
+					default:
+						out.Keys[id] = raw
+						keyBytes += len(raw)
+					}
 				}
 				keyIDs[p.KeyPath] = id
 			}
@@ -104,6 +146,9 @@ func gatherExport(ctx context.Context, d profile.Data, b profile.Backup, sources
 			out.Auth[p.ID] = secret
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return abort(err)
+	}
 	counts.keys = len(out.Keys)
-	return out, counts
+	return out, counts, nil
 }
