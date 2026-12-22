@@ -32,6 +32,8 @@ type record struct {
 	Scanned             bool
 	PausedBy            string
 	Policy              string
+	RecheckLocal        bool `json:",omitempty"`
+	RescanLocal         bool `json:",omitempty"`
 	createdHere         bool // only true on the exclusive creator attempt
 }
 
@@ -91,25 +93,39 @@ func newJob(r Request, batch, parent, route string) *job {
 }
 
 func (m *Manager) Enqueue(requests []Request) error {
+	_, err := m.enqueue(requests)
+	return err
+}
+
+// EnqueueTracked returns the stable task ID before a caller starts observing
+// progress. Matching by pathname is ambiguous across consecutive saves.
+func (m *Manager) EnqueueTracked(request Request) (string, error) {
+	return m.enqueue([]Request{request})
+}
+
+func (m *Manager) enqueue(requests []Request) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closing {
-		return os.ErrClosed
+		return "", os.ErrClosed
 	}
 	for _, r := range requests {
 		if r.Target.ID == "" || !r.validPaths() {
-			return errors.New("invalid transfer target or absolute path")
+			return "", errors.New("invalid transfer target or absolute path")
 		}
 		if m.blocked[r.Target.ID] {
-			return errors.New("reconnect before transferring")
+			return "", errors.New("reconnect before transferring")
 		}
 	}
 	batch := newID()
+	var id string
 	for _, r := range requests {
-		m.jobs = append(m.jobs, newJob(r, batch, "", fingerprint(r.Target)))
+		j := newJob(r, batch, "", fingerprint(r.Target))
+		m.jobs = append(m.jobs, j)
+		id = j.ID
 	}
 	m.schedule()
-	return nil
+	return id, nil
 }
 
 func (m *Manager) Snapshot() []Task {
@@ -299,7 +315,7 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			if m.blocked[j.Target.ID] || j.mismatch || fingerprint(j.Target) != j.Route || (j.State != Failed && j.State != Paused && j.State != Disconnected) {
 				continue
 			}
-			if j != selected && !batch && j.State == Paused && j.PausedBy != id {
+			if j != selected && j.State == Paused && (j.Reason == MissingLocal || !batch && j.PausedBy != id) {
 				continue
 			}
 			j.State, j.failures, j.PausedBy = Queued, 0, ""
@@ -441,7 +457,15 @@ func (m *Manager) schedule() {
 		}
 		return
 	}
+	// Relocated descendants must wait until their new parent exists.
+	rescanning := make(map[string]bool)
 	for _, j := range m.jobs {
+		if j.RescanLocal {
+			rescanning[j.ID] = true
+		}
+		if rescanning[j.Parent] {
+			continue
+		}
 		if busy >= 4 {
 			return
 		}
@@ -502,8 +526,10 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 		case err == nil:
 			j.State, j.Reason = Completed, ""
 			if r.Directory {
-				j.Scanned, j.State = true, Running
+				j.Scanned, j.State, j.RescanLocal = true, Running, false
 			}
+		case errors.Is(err, errMissingLocal):
+			j.State, j.Reason, j.PausedBy = Paused, err.Error(), j.ID
 		case errors.Is(err, errConflict):
 			j.State, j.Reason = Conflict, err.Error()
 			if j.Policy == "skip" {
@@ -623,6 +649,11 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	if !r.Upload && !r.Committing && destinationBase(r.Destination) != filepath.Base(r.Destination) {
 		r.NameConflict = true
 		return errors.Join(errConflict, errors.New("文件名大小写冲突，请改名或跳过 / Name differs only by case, rename or skip"))
+	}
+	if r.RecheckLocal {
+		if done, err := checkRelocated(ctx, r, src, dst); done || err != nil {
+			return err
+		}
 	}
 	if r.Committing {
 		done, err := dst.recoverCommit(ctx, r, m.publicationBarrier(ctx, publish))

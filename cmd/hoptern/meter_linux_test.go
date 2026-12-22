@@ -13,6 +13,7 @@ import (
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/transfer"
+	"github.com/pkg/sftp"
 )
 
 func TestFileTraffic(t *testing.T) {
@@ -103,5 +104,54 @@ func checkFileComparison(t *testing.T, dir string, peer *filePeer, req transfer.
 	}
 	if _, err := transfer.CompareSHA256(t.Context(), session.Client, local, remoteName+".absent"); err == nil {
 		t.Fatal("missing remote file must report failure")
+	}
+}
+
+func TestMoveTraffic(t *testing.T) {
+	t.Run("hardlink", func(t *testing.T) { measureMove(t, true) })
+	t.Run("standard", func(t *testing.T) {
+		if err := sftp.SetSFTPExtensions("posix-rename@openssh.com"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := sftp.SetSFTPExtensions("hardlink@openssh.com", "posix-rename@openssh.com", "statvfs@openssh.com"); err != nil {
+				t.Error(err)
+			}
+		})
+		measureMove(t, false)
+	})
+}
+
+func measureMove(t *testing.T, links bool) {
+	dir := t.TempDir()
+	peer := loopbackFiles(t, dir)
+	meter := &fileMeter{}
+	peer.meter.Store(meter)
+	pool := remote.NewFilePool(dir)
+	defer pool.Close()
+	s, err := pool.Open(t.Context(), destination(profile.Data{}, peer.Profile), remote.Prompts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Release()
+	src := filepath.Join(peer.root, "source")
+	if err := os.WriteFile(src, make([]byte, meterSize), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if remote.SupportsHardlink(s.Client) != links {
+		t.Fatal("unexpected hard-link negotiation")
+	}
+	info, err := s.Client.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := moveFile(t.Context(), s.Client, fileEntry{info, src}, src+".new"); err != nil {
+		t.Fatal(err)
+	}
+	meter.Lock()
+	defer meter.Unlock()
+	t.Logf("move size=%d read=%d write=%d", meterSize, meter.payloadRead, meter.payloadWrite)
+	if meter.payloadRead > 4*meterSize || !links && meter.payloadRead != 0 || meter.payloadWrite != 0 {
+		t.Fatal("unexpected validation traffic")
 	}
 }

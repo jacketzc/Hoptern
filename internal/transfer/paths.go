@@ -86,7 +86,7 @@ func (p Paths) valid(name string) bool {
 }
 
 func (r Request) validPaths() bool {
-	return Paths(!r.Upload).valid(r.Source) && Paths(r.Upload).valid(r.Destination)
+	return (r.ExpectedDigest == "" || r.Upload && !r.SourceDir && validHex(r.ExpectedDigest, 64)) && Paths(!r.Upload).valid(r.Source) && Paths(r.Upload).valid(r.Destination)
 }
 
 func (r Request) renamed(value string) string {

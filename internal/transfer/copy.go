@@ -551,6 +551,9 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 }
 
 func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, publish func() error, original os.FileInfo) error {
+	if r.ExpectedDigest != "" && r.Digest != r.ExpectedDigest {
+		return errors.New("editor snapshot changed, cancel and review the local copy")
+	}
 	var err error
 	if err = src.checkParents(r.Source); err != nil {
 		return err
@@ -592,7 +595,7 @@ func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, pu
 	if err = dst.conflict(ctx, r); err != nil {
 		return err
 	}
-	r.Committing = true
+	r.Committing, r.Phase = true, Publish
 	if err = publish(); err != nil {
 		return err
 	}

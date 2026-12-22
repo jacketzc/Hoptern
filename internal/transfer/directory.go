@@ -7,6 +7,8 @@ import (
 	"os"
 )
 
+const ChildFailed = "one or more child transfers failed"
+
 // Parents precede children, so one reverse pass resolves nested directories.
 // Scanned parents never occupy a connection while waiting for children.
 func (m *Manager) settleDirectories() {
@@ -20,7 +22,7 @@ func (m *Manager) settleDirectories() {
 				j.State, j.Reason = Completed, ""
 			case j.State == Paused || j.State == Disconnected:
 			case failed[j.ID]:
-				j.State, j.Reason = Failed, "one or more child transfers failed"
+				j.State, j.Reason = Failed, ChildFailed
 			default:
 				j.State, j.Reason = Running, ""
 			}

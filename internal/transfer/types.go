@@ -24,12 +24,14 @@ type Request struct {
 	SourceDir           bool   `json:",omitempty"`
 	Source, Destination string // absolute paths including final name
 	HostKey, JumpKey    string
+	ExpectedDigest      string `json:",omitempty"` // approved editor snapshot
 }
 
 // Phase is transient. A recovered worker always starts fresh verification.
 type Phase string
 
 const (
+	Publish        Phase = "publish"
 	CheckPrefix    Phase = "prefix"
 	CheckSource    Phase = "source"
 	CheckStage     Phase = "staging"

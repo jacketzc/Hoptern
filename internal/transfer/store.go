@@ -53,6 +53,10 @@ func (r record) valid() bool {
 	default:
 		return false
 	}
+	if r.RecheckLocal && (r.Upload || r.SourceDir || r.Temp != "" || r.Digest != "" && !validHex(r.Digest, 64)) ||
+		r.RescanLocal && (r.Upload || !r.SourceDir || r.Scanned) {
+		return false
+	}
 	if r.RenameStage && (!r.Upload || r.Nonce == "" || r.Witness != "") {
 		return false
 	}
@@ -63,7 +67,7 @@ func (r record) valid() bool {
 		return false
 	}
 	if r.Temp == "" {
-		return r.Offset == 0 && !r.Committing
+		return !r.Committing && (r.Offset == 0 || !r.Upload && r.State == Completed && r.Offset == r.Size && validHex(r.Digest, 64))
 	}
 	if r.Upload && r.Nonce != "" {
 		id := strings.TrimSuffix(strings.TrimPrefix(path.Base(path.Dir(r.Temp)), ".hoptern-"), ".stage")

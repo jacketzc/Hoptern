@@ -116,3 +116,18 @@ func TestRegular(t *testing.T) {
 		checkFile(t, r.Destination, []byte("original"))
 	}
 }
+
+func TestApprovedSnapshot(t *testing.T) {
+	m := queue(t, t.TempDir(), fixture)
+	r := request(t, true, []byte("unapproved"))
+	r.ExpectedDigest = fingerprint("another payload")
+	id, err := m.EnqueueTracked(r)
+	must(t, err)
+	task := await(t, m, 0, state(Failed))
+	if task.ID != id || task.InCommit || m.Relocate(id, r.Source) == nil {
+		t.Fatal("lost approval binding")
+	}
+	if _, err := os.Stat(r.Destination); !os.IsNotExist(err) {
+		t.Fatal("published unapproved bytes")
+	}
+}

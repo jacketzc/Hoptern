@@ -264,7 +264,9 @@ func moveFile(ctx context.Context, c *sftp.Client, e fileEntry, to string) error
 	if !e.Mode().IsRegular() || !remote.SupportsHardlink(c) {
 		return renameRemoteNew(ctx, c, e, to)
 	}
-	// Keep exclusive creation where the server supports regular file links.
+	// RENAME alone can clobber a competing destination on a replacing
+	// server. SFTP v3 has no inode comparison or conditional unlink, so
+	// retain both content checks when exclusive linking is available.
 	// Link creates the destination exclusively in a single server operation.
 	if err := c.Link(e.path, to); err != nil {
 		if _, statErr := c.Lstat(to); statErr == nil {

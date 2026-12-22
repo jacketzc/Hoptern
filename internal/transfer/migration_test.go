@@ -9,6 +9,7 @@ import (
 
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 )
 
 func TestMigrateAndRelocate(t *testing.T) {
@@ -109,8 +110,108 @@ func TestRelocatePartiallyCompletedTree(t *testing.T) {
 	}
 	pending.Committing = false
 	must(t, m.Relocate(root.ID, dir))
-	if done.State != Completed || done.Destination != filepath.Join(dir, "已改名") || done.Temp != "" ||
+	if root.Scanned || !done.RecheckLocal || done.State != Paused || done.Destination != filepath.Join(dir, "已改名") || done.Temp != "" ||
 		pending.State != Paused || !pending.NameConflict || !m.snapshotForDisk().validRecords() {
 		t.Fatal("relocation lost completed name, conflict or checkpoint consistency")
+	}
+}
+
+// Exercise the actual on-disk destinations, including a conflict-renamed
+// child. A snapshot alone cannot prove that a download was published.
+func TestRelocateDownloadRestart(t *testing.T) {
+	for _, kind := range []string{"empty", "absent", "different", "identical"} {
+		t.Run(kind, func(t *testing.T) {
+			src, a, b, data := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+			if kind == "absent" {
+				b = filepath.Join(b, "new")
+			}
+			first := []byte("original")
+			for _, name := range []string{"one", "two"} {
+				must(t, os.WriteFile(filepath.Join(src, name), first, 0600))
+				must(t, os.WriteFile(filepath.Join(a, name), []byte("old"), 0600))
+			}
+			m := queue(t, data, fixture)
+			req := Request{Target: remote.Target{ID: "test"}, HostKey: "test", SourceDir: true, Source: sftptest.Path(src), Destination: a}
+			must(t, m.Enqueue([]Request{req}))
+			one, two := await(t, m, 1, state(Conflict)), await(t, m, 2, state(Conflict))
+			if filepath.Base(one.Destination) != "one" {
+				one, two = two, one
+			}
+			must(t, m.Action(one.ID, "rename", "renamed", false))
+			index := 1
+			if m.Snapshot()[1].ID != one.ID {
+				index = 2
+			}
+			await(t, m, index, state(Completed))
+			checkFile(t, filepath.Join(a, "renamed"), first)
+			root := m.Snapshot()[0]
+			// Start the second download and pause after the first byte.
+			m.SetLimit(1)
+			must(t, m.Action(two.ID, "overwrite", "", false))
+			await(t, m, 3-index, func(j Task) bool { return j.State == Running && j.Offset > 0 && j.Offset < j.Size })
+			must(t, m.Action(root.ID, "pause", "", false))
+			shutdown(t, m)
+			m = queue(t, data, fixture)
+			m.SetLimit(0)
+			if task := m.Snapshot()[3-index]; task.State != Paused || task.Offset == 0 {
+				t.Fatal("missing paused checkpoint")
+			}
+			partial := m.jobs[3-index].Temp
+			must(t, m.Relocate(root.ID, b))
+			shutdown(t, m)
+			name := filepath.Join(b, "renamed")
+			var existing os.FileInfo
+			switch kind {
+			case "different":
+				must(t, os.WriteFile(name, []byte("modified"), 0600))
+			case "identical":
+				must(t, os.WriteFile(name, first, 0600))
+				var err error
+				existing, err = os.Stat(name)
+				must(t, err)
+			}
+			m = queue(t, data, fixture)
+			m.RestoreTargets(map[string]remote.Target{"test": req.Target})
+			m.Reconnect(req.Target)
+			if tasks := m.Snapshot(); len(tasks) != 3 || tasks[index].State != Paused || tasks[3-index].ID != two.ID || tasks[3-index].State != Paused {
+				t.Fatal("lost paused children")
+			}
+			must(t, m.Action(root.ID, "resume", "", false))
+			await(t, m, 3-index, state(Completed))
+			checkFile(t, filepath.Join(b, "two"), first)
+			switch kind {
+			case "different":
+				await(t, m, index, state(Conflict))
+				checkFile(t, name, []byte("modified"))
+				must(t, m.Action(one.ID, "overwrite", "", false))
+			case "identical":
+				await(t, m, index, state(Completed))
+				now, err := os.Stat(name)
+				must(t, err)
+				if !os.SameFile(existing, now) {
+					t.Fatal("republished identical file")
+				}
+			default:
+				await(t, m, index, func(task Task) bool { return task.State == Paused && task.Reason == errMissingLocal.Error() })
+				if m.Snapshot()[0].State == Completed {
+					t.Fatal("false completion")
+				}
+				if _, err := os.Stat(name); !os.IsNotExist(err) {
+					t.Fatal("downloaded without confirmation")
+				}
+				must(t, m.Action(one.ID, "resume", "", false))
+			}
+			finished := await(t, m, 0, state(Completed))
+			if finished.Offset != int64(2*len(first)) || len(m.Snapshot()) != 3 {
+				t.Fatal("incorrect directory totals")
+			}
+			checkFile(t, name, first)
+			checkFile(t, filepath.Join(a, "renamed"), first)
+			checkFile(t, filepath.Join(a, "one"), []byte("old"))
+			checkFile(t, filepath.Join(a, "two"), []byte("old"))
+			if st, err := os.Stat(partial); err != nil || st.Size() == 0 {
+				t.Fatal("old partial removed")
+			}
+		})
 	}
 }
