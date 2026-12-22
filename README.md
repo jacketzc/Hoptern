@@ -4,18 +4,18 @@
 
 Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. It supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation, independent terminal tabs, TCP port mappings and SFTP transfers.
 
-## Install 0.1.0
+## Install 0.1.1
 
-Hoptern 0.1.0 targets Ubuntu 24.04 LTS and 26.04 on amd64 (GTK 4.14+) and Windows 11 x64.
+Hoptern 0.1.1 targets Ubuntu 24.04 LTS and 26.04 on amd64 (GTK 4.14+) and Windows 11 x64.
 
-Once 0.1.0 is published, download the four packages below and `SHA256SUMS` from the same [GitHub release](https://github.com/jacketzc/Hoptern/releases). To verify a build before publication, sign in to GitHub and check the commit SHA. For a successful [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) run, extract **Hoptern-packages**. For PR testing, extract **packages-linux** and **packages-windows** from the same [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) run into separate folders. Each manifest covers the packages inside its Actions archive.
+Once 0.1.1 is published, download the four packages below and `SHA256SUMS` from the same [GitHub release](https://github.com/jacketzc/Hoptern/releases). To verify a build before publication, sign in to GitHub and check the commit SHA. For a successful [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) run, extract **Hoptern-packages**. For PR testing, extract **packages-linux** and **packages-windows** from the same [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) run into separate folders. Each manifest covers the packages inside its Actions archive.
 
 | File | Use |
 | --- | --- |
-| `hoptern_0.1.0_amd64.deb` | Run `sudo apt install ./hoptern_0.1.0_amd64.deb`, then open Hoptern from Applications or run `hoptern`. |
-| `hoptern-0.1.0-linux-amd64.tar.gz` | Extract with `tar -xzf hoptern-0.1.0-linux-amd64.tar.gz`, enter the extracted folder and run `./hoptern`. |
-| `Hoptern-0.1.0-x64-Setup.exe` | Install for the current user. The installer creates a Start menu entry and offers a desktop shortcut. |
-| `Hoptern-0.1.0-windows-x64.zip` | Extract all files to a new folder and run `Hoptern.exe`. |
+| `hoptern_0.1.1_amd64.deb` | Run `sudo apt install ./hoptern_0.1.1_amd64.deb`, then open Hoptern from Applications or run `hoptern`. |
+| `hoptern-0.1.1-linux-amd64.tar.gz` | Extract with `tar -xzf hoptern-0.1.1-linux-amd64.tar.gz`, enter the extracted folder and run `./hoptern`. |
+| `Hoptern-0.1.1-x64-Setup.exe` | Install for the current user. The installer creates a Start menu entry and offers a desktop shortcut. |
+| `Hoptern-0.1.1-windows-x64.zip` | Extract all files to a new folder and run `Hoptern.exe`. |
 
 Verify the download **before** installing or extracting the inner packages. Run `sha256sum -c SHA256SUMS` on Linux or the following in PowerShell from the directory containing the manifest.
 
@@ -27,6 +27,8 @@ Get-Content SHA256SUMS | ForEach-Object {
 ```
 
 Keep the program beside `libghostty-vt.so` or `ghostty-vt.dll`. The inner `SHA256SUMS` covers the program, library and `LICENSES.txt`. The application verifies the library at startup. See the [build guide](docs/DEVELOPMENT.md#build) for source builds and third-party notices. There is no automatic update or code-signing step.
+
+Windows Setup checks the selected installation folder. If prompted, save your work, quit Hoptern from the notification area and click Retry. You can also cancel and install later.
 
 **Upgrade and removal.** Quit fully, including the tray, before installing a newer package or switching portable folders. All editions use the same [user directories](docs/DEVELOPMENT.md#local-data). Back them up first. Remove the DEB with `sudo apt remove hoptern`, use Windows Settings → Apps → Installed apps, or remove only the extracted program files. Uninstall leaves profiles, trust, vault entries, checkpoints, logs and edits in place. For explicit cleanup, first save unuploaded copies from `edits`, resolve transfers and clear saved secrets in the profile editor. Quit and review the linked directories before manually removing only the Hoptern files you no longer need. A JSON export alone cannot restore that data.
 
@@ -53,9 +55,15 @@ Opening an M1 configuration preserves IDs and settings. Once saved in version 2,
 
 ## Backups and desktop preferences
 
-Choose **File → Export backup** to write a versioned, unencrypted `Hoptern-Backup-YYYYMMDD.json`. Select SSH profiles and groups, favorite connections, port mappings or preferences. The file may include hosts, usernames, key paths, programs and arguments. Keep secrets out of arguments. It excludes private key contents, passwords, passphrases, vault references, host trust, recent connections, file browsing history, tasks, edit copies and logs. Keep backups outside the active configuration and data folders. The size limit is 16 MiB. File manager bookmarks stay local.
+Choose **File → Export backup** or right-click a saved connection, batch selection or group. Search by name, host or user. Required jump hosts are listed separately. Preferences are optional. Save outside the active configuration and data folders.
 
-**File → Import backup** previews duplicates and paths to review. Skip duplicates by default, rename copies or confirm overwrite. Replace missing local paths on the second tab or update them later. A backup of favorites or mappings alone requires matching local profiles. Review programs and arguments before trusting preferences. Imported rules have both automatic starts disabled. Stop affected sessions, transfers and mappings before changing a live destination. Importing never opens a session.
+Encrypted `.hoptern` files require a new password of at least 12 characters. Spaces matter. A lost password cannot be recovered. Saved passwords, private keys and passphrases are opt-in each time. Include jump secrets separately and reselect each key file. A key and its passphrase in one archive share the same backup password. Plain JSON (up to 16 MiB) omits these secrets and vault references but can expose hosts, users, paths, programs and arguments. Neither format transfers host trust, tasks, edit copies, logs or history.
+
+Use **File → Import backup** or drop files onto Connections. Review the selection, group, paths, programs and arguments. Skip duplicates by default, rename copies or confirm overwrite. Replacing credentials needs separate consent. Favorites or mappings alone need matching local profiles. Imported mappings have both automatic starts disabled. Import opens no connections. Stop affected sessions, transfers and mappings before changing their targets.
+
+Windows restores secrets to Credential Manager and keys to the data folder under `keys`. Unencrypted keys rely on local file permissions. Removing the last reference offers to delete a managed key. Keeping it is the default. If the vault is unavailable, retry or restore configuration only.
+
+**Xshell** import accepts selected `.xsh` files, a Sessions folder or compatible ZIP-based `.xts` exports. Version 7 and 8 support has been tested with synthetic sessions only. If an archive fails, select the session files or folder. Hoptern ignores saved secrets, scripts, key paths and proprietary settings. Batch edit the selected rows to provide usernames, authentication or a jump host. Supply missing users and resolve unknown routes or deselect those rows. Pending authentication blocks connection until edited.
 
 **Settings → General** restores window geometry, sidebar and file split by default. Terminal font size is independent of UI zoom. Session history stays closed. Tray support and hiding on close are opt-in. Linux needs a StatusNotifier host, which may require a desktop extension. Wayland controls window placement. If the tray is unavailable, closing follows the normal quit flow. Hiding keeps tasks running. **File → Quit** and **Quit** in the tray show one summary of live terminals, unfinished transfers, mappings and pending edits when applicable. Cancel keeps work running.
 

@@ -80,3 +80,11 @@ Version 1 backup JSON uses an explicit projection of connection and preference f
 MyGo stores normal bounds, display scale and maximization in the configuration directory's `window-state.json`. The profile snapshot retains sidebar state, shared file split and group folds. Recreating views never starts historical shells. A registered tray can keep the window hidden. Losing the tray host restores it. Only complete exit stops the queue and transports. The quit dialog samples working copies from disk independently of the watcher and treats unreadable copies as pending. Cancel does not revoke permissions or stop tasks.
 
 Application lifecycle events and manually enabled terminal recordings use separate files in the private data directory's `logs` folder. A bounded per-shell channel copies output only while authorized. A stalled recorder stops on overflow so terminal traffic can continue. Desktop completion notices use counts only.
+
+## Encrypted backups and recovery
+
+The version 1 JSON projection stays independent of the age envelope. The envelope associates optional secrets with source IDs and indexes key bytes by content. Authentication and parsing finish before preview. The merge plan allocates target IDs once per commit attempt. The writer accepts secrets only for authorized, non-skipped targets. The application checks affected live routes again before enqueuing the write.
+
+The profile snapshot commits a restore. A separate local journal tracks pending vault operations and app-created key files across a crash. Recovery compares journal records with committed references before compensation. Managed key cleanup requires local ownership records and checks for remaining references. External keys stay outside that lifecycle.
+
+Xshell input is a separate projection of allowlisted connection fields. Unknown routes require a user decision. Pending authentication is persistable but fails SSH validation. Only a user-selected key can become a local association through batch editing.

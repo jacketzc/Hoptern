@@ -4,18 +4,18 @@
 
 Hoptern 是一款轻量级桌面 SSH 工作台，使用 Go、MyGo Native UI 和 libghostty-vt。它支持连接分组与搜索、密码、私钥、SSH Agent 和交互认证、主机指纹确认、多标签终端、断线重连、TCP 端口映射、SFTP 传输、主题和缩放。
 
-## 安装 0.1.0
+## 安装 0.1.1
 
-Hoptern 0.1.0 面向 Ubuntu 24.04 LTS 和 26.04 amd64（GTK 4.14 及以上）及 Windows 11 x64。
+Hoptern 0.1.1 面向 Ubuntu 24.04 LTS 和 26.04 amd64（GTK 4.14 及以上）及 Windows 11 x64。
 
-0.1.0 发布后，请从 [GitHub Releases](https://github.com/jacketzc/Hoptern/releases) 的同一版本下载下表四个包和 `SHA256SUMS`。发布前验证构建时，请登录 GitHub 并核对提交 SHA。检查正式构建时，从 [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) 的成功运行记录下载并解压 **Hoptern-packages**。测试 PR 时，从 [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) 的同一次运行下载 **packages-linux** 和 **packages-windows**，分别解压到不同目录。每份清单校验的是对应 Actions 压缩包内的安装包和便携包。
+0.1.1 发布后，请从 [GitHub Releases](https://github.com/jacketzc/Hoptern/releases) 的同一版本下载下表四个包和 `SHA256SUMS`。发布前验证构建时，请登录 GitHub 并核对提交 SHA。检查正式构建时，从 [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) 的成功运行记录下载并解压 **Hoptern-packages**。测试 PR 时，从 [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) 的同一次运行下载 **packages-linux** 和 **packages-windows**，分别解压到不同目录。每份清单校验的是对应 Actions 压缩包内的安装包和便携包。
 
 | 文件 | 用法 |
 | --- | --- |
-| `hoptern_0.1.0_amd64.deb` | 运行 `sudo apt install ./hoptern_0.1.0_amd64.deb`，从应用菜单或用 `hoptern` 命令启动。 |
-| `hoptern-0.1.0-linux-amd64.tar.gz` | 运行 `tar -xzf hoptern-0.1.0-linux-amd64.tar.gz`，进入解压目录后运行 `./hoptern`。 |
-| `Hoptern-0.1.0-x64-Setup.exe` | 为当前用户安装，默认无需管理员权限。安装器创建开始菜单入口，可选桌面快捷方式。 |
-| `Hoptern-0.1.0-windows-x64.zip` | 完整解压至新目录，运行 `Hoptern.exe`。 |
+| `hoptern_0.1.1_amd64.deb` | 运行 `sudo apt install ./hoptern_0.1.1_amd64.deb`，从应用菜单或用 `hoptern` 命令启动。 |
+| `hoptern-0.1.1-linux-amd64.tar.gz` | 运行 `tar -xzf hoptern-0.1.1-linux-amd64.tar.gz`，进入解压目录后运行 `./hoptern`。 |
+| `Hoptern-0.1.1-x64-Setup.exe` | 为当前用户安装，默认无需管理员权限。安装器创建开始菜单入口，可选桌面快捷方式。 |
+| `Hoptern-0.1.1-windows-x64.zip` | 完整解压至新目录，运行 `Hoptern.exe`。 |
 
 **安装或解压内层包前先校验**。在清单所在目录，Linux 运行 `sha256sum -c SHA256SUMS`，Windows 在 PowerShell 中运行以下命令。
 
@@ -27,6 +27,8 @@ Get-Content SHA256SUMS | ForEach-Object {
 ```
 
 程序须与 `libghostty-vt.so` 或 `ghostty-vt.dll` 放在同一目录。内层 `SHA256SUMS` 核验程序、原生库和 `LICENSES.txt`。启动时程序会校验原生库。源码构建和第三方许可见[构建指南](docs/DEVELOPMENT.md#build)。当前无自动更新或代码签名步骤。
+
+Windows 安装器会检查所选安装目录。若出现占用提示，请保存工作，从通知区域退出 Hoptern，单击“重试”，也可取消后再安装。
 
 **升级与卸载**。先完整退出（包括托盘），再安装新版或切换便携目录。各版本共用[用户目录](docs/DEVELOPMENT.md#local-data)，请先备份。DEB 用 `sudo apt remove hoptern` 卸载，Windows 在设置 → 应用 → 已安装的应用中卸载，便携版只移除解压出的程序文件。卸载保留档案、主机信任、系统凭据、断点、日志和编辑副本。需要彻底清理时，请先另存 `edits` 中未上传的文件、处理未完成任务，在档案编辑器中清除保存的凭据。退出后核对上述目录，只手动移除确认不再需要的 Hoptern 文件。仅导出 JSON 无法恢复这些数据。
 
@@ -53,9 +55,15 @@ Get-Content SHA256SUMS | ForEach-Object {
 
 ## 配置备份与桌面偏好
 
-通过**文件 → 导出配置**选择 SSH 档案及分组、收藏的连接、端口映射和偏好。默认文件名为 `Hoptern-Backup-YYYYMMDD.json`。JSON 带版本号，未经加密，可能包含主机、用户名、私钥路径、程序和参数。请保存在当前配置和数据目录之外，文件上限为 16 MiB。文件管理器书签留在本机。请妥善保管备份，不要将秘密填入参数。备份不包含私钥内容、密码、口令、系统凭据引用、主机信任、最近连接、文件浏览历史、任务、编辑副本和日志。
+选择**文件 → 导出配置**，或右键单击已保存的连接、批量选择或分组。可按名称、地址或用户名搜索，必要的跳板机会单独列出。偏好默认不导出。请将备份保存在当前配置和数据目录之外。
 
-**文件 → 导入配置**会预览重复项和待重选路径。默认跳过重复项，也可重命名副本或确认覆盖。缺失的本地路径可在第二个页签替换，也可稍后修改。单独恢复收藏或映射时，本机须有匹配档案。信任偏好前请检查程序和参数。导入不会发起连接，导入的映射会关闭两种自动启动选项。修改运行中的目标前，请先停止受影响的会话、传输和映射。
+加密的 `.hoptern` 备份需设置至少 12 个字符的密码。空格会保留，密码遗失无法恢复。每次导出都需单独勾选已保存的密码、私钥和私钥口令。跳板机的秘密需另行授权，私钥文件需重新选择。私钥与口令放入同一备份时由同一密码保护。普通 JSON 上限 16 MiB，不含这些秘密及凭据库引用，但地址、用户名、路径、程序和参数可能敏感。两种格式都不迁移主机信任、任务、编辑副本、日志和历史记录。
+
+选择**文件 → 导入配置**或将文件拖到连接树。核对勾选范围、分组、路径、程序和参数。默认跳过重复项，也可重命名副本或确认覆盖。覆盖凭据需另行授权。单独导入收藏或映射时，本机须有匹配档案。导入不会发起连接，导入的映射会关闭两种自动启动选项。更改目标前请先停止受影响的会话、传输和映射。
+
+Windows 将凭据恢复到凭据管理器，将私钥恢复到数据目录的 `keys` 下。未加口令的私钥依靠本机文件权限保护。最后一个引用移除后，程序会询问是否删除托管私钥，默认保留。凭据库不可用时可重试或仅恢复配置。
+
+**Xshell** 支持多选 `.xsh`、选择 Sessions 目录或导入兼容的 ZIP 类 `.xts`。版本 7 和 8 目前仅用合成会话验证。若无法识别容器，请改选会话文件或目录。程序忽略保存的秘密、脚本、私钥路径和专有设置。可批量补充用户名、认证或跳板机。缺少用户名或路线不明时需补齐或取消勾选。认证待补时须先编辑才能连接。
 
 **设置 → 常规**默认恢复窗口、侧栏和文件分栏。终端字号独立于界面缩放。启动时不重开历史会话。系统托盘和关闭窗口时隐藏均需手动启用。Linux 需要支持 StatusNotifier 的桌面环境或扩展，Wayland 下窗口位置由合成器决定。托盘不可用时，关闭窗口会进入正常退出流程。隐藏窗口后任务继续运行。**文件 → 退出**和托盘的**退出**会在有待处理工作时一次汇总活动终端、未完成传输、运行映射和未上传副本，取消后工作继续。
 
