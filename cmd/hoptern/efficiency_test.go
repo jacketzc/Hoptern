@@ -66,6 +66,18 @@ func TestFindAndRestoreFocus(t *testing.T) {
 	wait(func() bool { return a.current.Peek().term != nil })
 	tab := a.current.Peek()
 	term := tab.term
+	// ConPTY sends an initial screen clear. Wait for the interactive
+	// prompt before feeding synthetic scrollback into the live terminal.
+	if os.PathSeparator == '\\' {
+		wait(func() bool {
+			for row := 0; row < term.Viewport().Rows; row++ {
+				if strings.HasSuffix(strings.TrimSpace(term.RowText(row)), ">") {
+					return true
+				}
+			}
+			return false
+		})
+	}
 	background, ctx := a.newTab(profile.Profile{}, nil)
 	background.local = &localConfig{path: testShell(), dir: home}
 	w.Frame()

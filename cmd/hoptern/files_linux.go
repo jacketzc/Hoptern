@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	errStaleEntry   = unix.ESTALE
-	errNotDirectory = unix.ENOTDIR
-	errLink         = unix.ELOOP
+	errPinnedDirectory = unix.EBUSY
+	errStaleEntry      = unix.ESTALE
+	errNotDirectory    = unix.ENOTDIR
+	errLink            = unix.ELOOP
 )
 
 func openLocalEntry(name string, directory bool) (*os.File, error) {

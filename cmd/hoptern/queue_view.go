@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"path"
+
 	"slices"
 	"strconv"
 	"strings"
@@ -276,7 +276,7 @@ func (a *app) queueList(v *queueView, tasks func() []transfer.Task, size ui.Read
 	})
 }
 
-func queueName(task transfer.Task) string { return fileText(path.Base(task.Source)) }
+func queueName(task transfer.Task) string { return fileText(filePaths(!task.Upload).Base(task.Source)) }
 
 func (a *app) queueRow(v *queueView, row queueRow, live func() transfer.Task, size ui.Reader[ui.Size], global bool) {
 	ui.Row().Style(s.Height(32), s.Width(s.Fill), s.PaddingX(6), s.Gap(6), s.Align(s.Center)).Children(func() {

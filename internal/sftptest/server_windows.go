@@ -71,13 +71,24 @@ func (s *server) Filecmd(r *sftp.Request) error {
 		return nil
 	case "Mkdir":
 		return os.Mkdir(name, 0700)
-	case "Link":
-		return os.Link(name, r.Target)
-	case "Rename":
+	case "Link", "Rename":
 		if _, err := os.Lstat(r.Target); err == nil {
 			return os.ErrExist
 		}
-		return os.Rename(name, r.Target)
+		op := os.Link
+		if r.Method == "Rename" {
+			op = os.Rename
+		}
+		if err := op(name, r.Target); err != nil {
+			return err
+		}
+		if mode, ok := s.modes.Load(name); ok {
+			s.modes.Store(r.Target, mode)
+			if r.Method == "Rename" {
+				s.modes.Delete(name)
+			}
+		}
+		return nil
 	case "Remove", "Rmdir":
 		return os.Remove(name)
 	}

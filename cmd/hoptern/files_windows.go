@@ -10,9 +10,10 @@ import (
 )
 
 var (
-	errStaleEntry   = errors.New("file changed, refresh the directory")
-	errNotDirectory = errors.New("not a directory")
-	errLink         = errors.New("unsafe link")
+	errPinnedDirectory = windows.ERROR_SHARING_VIOLATION
+	errStaleEntry      = errors.New("file changed, refresh the directory")
+	errNotDirectory    = errors.New("not a directory")
+	errLink            = errors.New("unsafe link")
 )
 
 func openLocalEntry(name string, directory bool) (*os.File, error) {

@@ -319,8 +319,12 @@ func TestFilesCopyStageReplacement(t *testing.T) {
 			item := path.Join(temp, "item")
 			if replace == "directory" {
 				if err := os.Rename(temp, temp+".moved"); err != nil {
-					if filepath.Separator == '\\' && errors.Is(err, os.ErrPermission) {
-						t.Skip("Windows pins the open directory")
+					if errors.Is(err, errPinnedDirectory) {
+						// NTFS denies this substitution while the root is open.
+						if !stage.inPlace() || !stage.owns(stage.created[0]) {
+							t.Fatal("pinned stage changed")
+						}
+						return
 					}
 					t.Fatal(err)
 				}

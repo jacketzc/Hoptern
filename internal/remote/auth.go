@@ -71,7 +71,10 @@ func agentSigners(ctx context.Context) ([]ssh.Signer, func(), error) {
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	closeAgent := func() { stop(); conn.Close() }
-	signers, err := agent.NewClient(conn).Signers()
+	// Use the agent client's serialized request/reply mode. Concurrent
+	// reads and writes on a Windows pipe race on os.File's shared offset.
+	// This scope still owns Close, including cancellation of a blocked read.
+	signers, err := agent.NewClient(struct{ io.ReadWriter }{conn}).Signers()
 	if err != nil {
 		closeAgent()
 		return nil, nil, errAgent

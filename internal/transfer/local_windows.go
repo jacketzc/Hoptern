@@ -147,6 +147,12 @@ func (fs filesystem) commitLocal(ctx context.Context, r *record) error {
 		if _, err = prefix(ctx, f, r.Size, r.Digest); err != nil {
 			return err
 		}
+		// Reject a mutation during the digest before starting another
+		// potentially long scan of the approved destination.
+		st, e := localFile{f}.Stat()
+		if e != nil || !sameLocal(before, st) || st.Size() != r.Size {
+			return errors.New("partial changed during final verification")
+		}
 		if err = fs.conflict(ctx, r); err != nil {
 			r.Committing = false
 			return err
