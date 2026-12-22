@@ -4,31 +4,31 @@
 
 Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. The Linux and Windows x64 preview supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation, independent terminal tabs, TCP port mappings and SFTP transfers.
 
-## Download a candidate
+## Install 0.1.0-rc.1
 
-In [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml), open a successful run for the desired commit and download **Hoptern-windows-amd64** or **Hoptern-linux-amd64**. Sign in to GitHub to download artifacts. Extract the entire archive. Each contains a program, its terminal library, third-party notices and `SHA256SUMS`. No installer is needed.
+This release candidate targets Ubuntu 24.04 LTS and 26.04 amd64 with GTK 4.14+ and Windows 11 x64. For a completed [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) run, sign in to GitHub, check the commit and extract **Hoptern-packages**. Before the first packaging run, [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) provides **packages-linux** and **packages-windows** separately for successful jobs. Each download has checksums for the files inside the Actions archive.
 
-### Windows 11 x64
+| File | Use |
+| --- | --- |
+| `hoptern_0.1.0-rc.1_amd64.deb` | Run `sudo apt install ./hoptern_0.1.0-rc.1_amd64.deb`, then open Hoptern from Applications or run `hoptern`. |
+| `hoptern-0.1.0-rc.1-linux-amd64.tar.gz` | Extract with `tar -xzf hoptern-0.1.0-rc.1-linux-amd64.tar.gz`, enter the extracted folder and run `./hoptern`. |
+| `Hoptern-0.1.0-rc.1-x64-Setup.exe` | Install for the current user. The installer creates a Start menu entry and offers a desktop shortcut. |
+| `Hoptern-0.1.0-rc.1-windows-x64.zip` | Extract all files to a new folder and run `Hoptern.exe`. |
 
-Run `Hoptern.exe` beside `ghostty-vt.dll`. To build locally with Go 1.27.5, Python 3 and PowerShell, run the following from the repository root.
+Verify the download **before** installing or extracting the inner packages. Run `sha256sum -c SHA256SUMS` on Linux or the following in PowerShell from the directory containing the manifest.
 
 ```powershell
-.\scripts\build-windows.ps1
-.\dist\Hoptern.exe
+Get-Content SHA256SUMS | ForEach-Object {
+    $hash, $file = $_ -split '  ', 2
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash -ne $hash) { throw $file }
+}
 ```
 
-### Linux x86-64
+Keep the program beside `libghostty-vt.so` or `ghostty-vt.dll`. The inner `SHA256SUMS` covers the program, library and `LICENSES.txt`. The application verifies the library at startup. See the [build guide](docs/DEVELOPMENT.md#build) for source builds and third-party notices. There is no automatic update or code-signing step.
 
-For an extracted candidate run `sha256sum -c SHA256SUMS`, then `chmod +x hoptern` and `./hoptern` on a GTK 4 desktop.
+**Upgrade and removal.** Quit fully, including the tray, before installing a newer package or switching portable folders. All editions use the same [user directories](docs/DEVELOPMENT.md#local-data). Back them up first. Remove the DEB with `sudo apt remove hoptern`, use Windows Settings → Apps → Installed apps, or remove only the extracted program files. Uninstall leaves profiles, trust, vault entries, checkpoints, logs and edits in place. For explicit cleanup, first save unuploaded copies from `edits`, resolve transfers and clear saved secrets in the profile editor. Quit and review the linked directories before manually removing only the Hoptern files you no longer need. A JSON export alone cannot restore that data.
 
-Use a graphical desktop with GTK 4, Go 1.27.5, Bash, Python 3 and standard Linux build utilities. The first build needs access to the Go dependencies and the native library unless already cached.
-
-```sh
-bash scripts/build-linux.sh
-./dist/hoptern
-```
-
-Keep `libghostty-vt.so` beside the executable. The build script verifies the downloaded library. The executable checks the local library before loading it.
+[Workspace](docs/images/workspace-linux.png) · [Port mappings](docs/images/mappings-linux.png) — Linux candidate on a virtual display with synthetic profiles.
 
 ## First connection
 

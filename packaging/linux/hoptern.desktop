@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Hoptern
+GenericName=SSH Client
+GenericName[zh_CN]=SSH 客户端
+Comment=Open terminal sessions, transfer files and forward ports
+Comment[zh_CN]=打开终端会话、传输文件和转发端口
+Exec=/usr/bin/hoptern
+Icon=hoptern
+Terminal=false
+StartupWMClass=hoptern
+Categories=Network;RemoteAccess;
+Keywords=SSH;SFTP;Terminal;
