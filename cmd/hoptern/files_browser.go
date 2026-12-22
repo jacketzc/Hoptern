@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 	"github.com/pkg/sftp"
-	"golang.org/x/sys/unix"
 )
 
 type filePage struct {
@@ -144,10 +143,6 @@ func (a *app) startBrowser(t *tab) {
 	})
 }
 
-func fileNameOK(name string) bool {
-	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
-}
-
 // Some servers implement REALPATH as lexical cleanup. Resolve links before
 // processing ".." on those paths, retaining one round trip for normal paths.
 func remoteDirectory(ctx context.Context, c *sftp.Client, dir string) (string, error) {
@@ -179,11 +174,11 @@ func remoteDirectory(ctx context.Context, c *sftp.Client, dir string) (string, e
 			continue
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
-			return "", unix.ENOTDIR
+			return "", errNotDirectory
 		}
 		links++
 		if links > 40 {
-			return "", unix.ELOOP
+			return "", errLink
 		}
 		target, err := c.ReadLink(next)
 		if err != nil {
@@ -212,7 +207,8 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 			return "", nil, err
 		}
 	}
-	if !path.IsAbs(dir) {
+	paths := filePaths(client != nil)
+	if !paths.IsAbs(dir) {
 		return "", nil, os.ErrInvalid
 	}
 	if client != nil {
@@ -223,7 +219,7 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 	if err != nil {
 		return "", nil, err
 	}
-	if !path.IsAbs(dir) || dir != path.Clean(dir) {
+	if !paths.IsAbs(dir) || dir != paths.Clean(dir) {
 		return "", nil, os.ErrInvalid
 	}
 	var infos []os.FileInfo
@@ -233,7 +229,7 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 		// Check the type at open time. The resolved path may have changed
 		// to a FIFO or a symlink since EvalSymlinks returned.
 		var d *os.File
-		d, err = os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+		d, err = openLocalEntry(dir, true)
 		if err == nil {
 			defer d.Close()
 			infos, err = d.Readdir(-1)
@@ -249,11 +245,11 @@ func listFiles(ctx context.Context, client *sftp.Client, dir string) (string, []
 			return "", nil, ctx.Err()
 		}
 		name := info.Name()
-		if !fileNameOK(name) || seen[name] {
+		if !paths.ValidName(name) || seen[name] {
 			return "", nil, os.ErrInvalid
 		}
 		seen[name] = true
-		entries = append(entries, fileEntry{info, path.Join(dir, name)})
+		entries = append(entries, fileEntry{info, paths.Join(dir, name)})
 	}
 	return dir, entries, ctx.Err()
 }
@@ -279,9 +275,11 @@ func (a *app) navigateFiles(t *tab, p *filePane, dir string, step int) {
 	if p.remote {
 		client = f.lease.Client
 	}
-	if dir != "" && !path.IsAbs(dir) && p.dir != "" {
+	paths := filePaths(p.remote)
+	if dir != "" && !paths.IsAbs(dir) && p.dir != "" {
 		// Joining lexically here would collapse "link/.." too early.
-		dir = strings.TrimSuffix(p.dir, "/") + "/" + dir
+		sep := paths.Separator()
+		dir = strings.TrimSuffix(p.dir, sep) + sep + dir
 	}
 	fallback := p.dir == "" || dir == p.dir
 	a.jobs.Go(func() {
@@ -289,7 +287,11 @@ func (a *app) navigateFiles(t *tab, p *filePane, dir string, step int) {
 		var warning string
 		if err != nil && fallback && ctx.Err() == nil {
 			warning = err.Error()
-			for _, next := range []string{"", "/"} {
+			root := "/"
+			if !p.remote {
+				root = filepath.VolumeName(dir) + string(os.PathSeparator)
+			}
+			for _, next := range []string{"", root} {
 				if next == dir {
 					continue
 				}
@@ -402,7 +404,7 @@ func (a *app) refreshCompleted(t *tab) {
 		if p.loading {
 			continue
 		}
-		if path.Dir(task.Destination) == p.dir {
+		if filePaths(task.Upload).Dir(task.Destination) == p.dir {
 			if !p.ready() || p.hovering || p.addressBox.FocusWithin() || p.address.Peek() != p.dir {
 				continue
 			}

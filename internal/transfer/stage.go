@@ -8,7 +8,6 @@ import (
 	"path"
 	"time"
 
-	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/pkg/sftp"
 )
 
@@ -32,9 +31,6 @@ func (fs filesystem) privateDir(dir string) error {
 }
 
 func (fs filesystem) newRemotePartial(r *record) (file, error) {
-	if !remote.SupportsHardlink(fs.client) {
-		return nil, errNoReplace
-	}
 	name := remotePartial(r.Destination, newID())
 	dir := path.Dir(name)
 	if err := fs.client.Mkdir(dir); err != nil {
@@ -76,12 +72,7 @@ func (fs filesystem) newRemotePartial(r *record) (file, error) {
 		f.Close()
 		return nil, err
 	}
-	witness := newID()
-	if err = fs.client.Link(name, path.Join(dir, witness)); err != nil {
-		f.Close()
-		return nil, err
-	}
-	r.Temp, r.Owner, r.Nonce, r.Witness = name, owner, nonce, witness
+	r.Temp, r.Owner, r.Nonce, r.RenameStage = name, owner, nonce, true
 	return f, nil
 }
 
@@ -110,7 +101,7 @@ func (r *record) checkTrailer(f file) error {
 	return nil
 }
 
-// SFTP v3 has no inode or link count. Where hardlinks are supported, an
+// Legacy uploads have no portable inode or link count. Their
 // independent private link also detects a byte-for-byte copy of the trailer.
 // Change only the witness timestamp, then observe the transition through
 // the open payload handle. A substituted payload is never modified.
@@ -181,7 +172,15 @@ func (fs filesystem) remoteHandle(r *record) (file, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = r.checkTrailer(f); err == nil {
+	if err = r.checkTrailer(f); err == nil && r.RenameStage {
+		// A normal private stage contains exactly one entry. Reject unexpected
+		// names, including displaced payloads, before any resumed writes.
+		var entries []os.FileInfo
+		entries, err = fs.client.ReadDir(path.Dir(r.Temp))
+		if err == nil && (len(entries) != 1 || entries[0].Name() != "payload") {
+			err = errStage
+		}
+	} else if err == nil {
 		err = fs.checkWitness(r, f)
 	}
 	if err != nil {
@@ -196,23 +195,13 @@ func (fs filesystem) remoteHandle(r *record) (file, error) {
 // trim can therefore be recognized without ever resuming payload writes.
 func (fs filesystem) seal(ctx context.Context, r *record) error {
 	if r.Sealed {
-		if err := fs.verify(ctx, r.Temp, r, false); err != nil {
-			return err
-		}
-		f, err := fs.open(r.Temp, os.O_RDONLY)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		return fs.checkWitness(r, f)
+		return errStage
 	}
 	f, err := fs.remoteHandle(r)
 	if err != nil {
 		return err
 	}
-	if _, err = prefix(ctx, f, r.Size, r.Digest); err == nil {
-		err = ctx.Err()
-	}
+	err = ctx.Err()
 	if err == nil {
 		err = f.Truncate(r.Size)
 	}
@@ -289,69 +278,55 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record, persist, prog
 	if !r.Sealed || r.Nonce == "" {
 		return errStage
 	}
-	dir := path.Dir(r.Temp)
-	if err := fs.privateDir(dir); err != nil {
+	if err := fs.checkSealedName(r); err != nil {
 		return err
 	}
-	st, err := fs.stat(r.Temp)
-	if err != nil {
+	if !r.RenameStage {
+		// M4 checkpoints also bind the payload to an independent name.
+		f, err := fs.open(r.Temp, os.O_RDONLY)
+		if err != nil {
+			return err
+		}
+		if err = errors.Join(fs.checkWitness(r, f), f.Close()); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err = r.owns(st); err != nil {
-		return err
-	}
-	if st.Size() != r.Size {
-		return errStage
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	// The final destination scan can take time. Reopen the sealed stage
-	// afterwards and verify both contents and independent hard-link identity.
-	if err := fs.seal(ctx, r); err != nil {
-		return err
-	}
-	// Rebind the payload name after the potentially long digest check.
-	if err = fs.checkSealedName(r); err != nil {
-		return err
-	}
-	f, err := fs.open(r.Temp, os.O_RDONLY)
-	if err != nil {
-		return err
-	}
-	err = fs.checkWitness(r, f)
-	f.Close()
-	if err != nil {
-		return err
-	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if err = fs.checkSealedName(r); err != nil {
-		return err
-	}
-	// POSIX rename cannot condition replacement on the approved identity.
-	// Even a stale overwrite request must never displace a competing name.
 	if r.Replace {
 		return errRemoteReplace
 	}
-	if err := fs.client.Link(r.Temp, r.Destination); err != nil {
-		if networkError(err) || ctx.Err() != nil {
-			return err
-		}
-		if _, e := fs.stat(r.Destination); e == nil {
+	if err := fs.conflict(ctx, r); err != nil {
+		if errors.Is(err, errConflict) {
 			r.Committing = false
-			return errRemoteReplace
 		}
 		return err
 	}
-	// Persist the acknowledged Link before another network round trip.
+	// SSH_FXP_RENAME requires a missing destination in SFTP v3. Never
+	// substitute posix-rename, which explicitly permits replacement.
+	if err := fs.client.Rename(r.Temp, r.Destination); err != nil {
+		if !networkError(err) && ctx.Err() == nil {
+			if conflict := fs.conflict(ctx, r); errors.Is(conflict, errConflict) {
+				r.Committing = false
+				return conflict
+			}
+		}
+		return err
+	}
 	r.Published = true
 	if err := persist(); err != nil {
 		return err
 	}
-	if err = fs.verify(ctx, r.Destination, r, false); err != nil {
+	final, err := fs.stat(r.Destination)
+	if err != nil {
 		return err
+	}
+	if err = r.owns(final); err != nil {
+		return err
+	}
+	if final.Size() != r.Size {
+		return errStage
 	}
 	r.Phase = CheckCleanup
 	if err := progress(); err != nil {
@@ -385,7 +360,7 @@ func (fs filesystem) cleanStage(ctx context.Context, r *record) (err error) {
 		return err
 	}
 	var names []string
-	if !r.Replace {
+	if !r.Replace && !r.RenameStage {
 		names = append(names, r.Temp)
 	}
 	if r.Witness != "" {

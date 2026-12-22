@@ -9,12 +9,12 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/pkg/sftp"
-	"golang.org/x/sys/unix"
 )
 
 func fileLink(c *sftp.Client, name string) (string, error) {
@@ -34,8 +34,16 @@ func fileLstat(c *sftp.Client, name string) (os.FileInfo, error) {
 // The browser resolves explicitly opened links before handing off a directory.
 // Never implicitly redirect an operation through a link or a ".." component.
 func checkFileDir(c *sftp.Client, dir string) error {
-	if !path.IsAbs(dir) || path.Clean(dir) != dir {
+	paths := filePaths(c != nil)
+	if !paths.IsAbs(dir) || paths.Clean(dir) != dir {
 		return os.ErrInvalid
+	}
+	if c == nil {
+		f, err := openLocalEntry(dir, true)
+		if err != nil {
+			return err
+		}
+		return f.Close()
 	}
 	if dir == "/" {
 		return nil
@@ -48,7 +56,7 @@ func checkFileDir(c *sftp.Client, dir string) error {
 			return err
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("%q: %w", current, unix.ENOTDIR)
+			return fmt.Errorf("%q: %w", current, errNotDirectory)
 		}
 	}
 	return nil
@@ -62,7 +70,7 @@ func checkFileEntry(c *sftp.Client, e fileEntry) error {
 		return err
 	}
 	if !sameFileEntry(e, now, c != nil) {
-		return unix.ESTALE
+		return errStaleEntry
 	}
 	return nil
 }
@@ -81,13 +89,14 @@ func runFileOp(ctx context.Context, c *sftp.Client, op, dir, value string, entri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	paths := filePaths(c != nil)
 	var mode uint64
 	switch op {
 	case "touch", "mkdir", "rename":
-		if !fileNameOK(value) {
+		if !paths.ValidName(value) {
 			return os.ErrInvalid
 		}
-		name := path.Join(dir, value)
+		name := paths.Join(dir, value)
 		switch op {
 		case "mkdir":
 			if c != nil {
@@ -116,8 +125,8 @@ func runFileOp(ctx context.Context, c *sftp.Client, op, dir, value string, entri
 		if op == "copy" && c != nil {
 			return errors.ErrUnsupported
 		}
-		if value != "/" {
-			value = strings.TrimSuffix(value, "/")
+		if value != paths.Dir(value) {
+			value = strings.TrimSuffix(value, paths.Separator())
 		}
 		if err := checkFileDir(c, value); err != nil {
 			return err
@@ -136,12 +145,14 @@ func runFileOp(ctx context.Context, c *sftp.Client, op, dir, value string, entri
 		return os.ErrInvalid
 	}
 	if c != nil && (op == "move" || op == "rename") {
-		if err := remoteMoveSupport(c, entries); err != nil {
-			return err
+		for _, e := range entries {
+			if e.FileInfo == nil || (!e.Mode().IsRegular() && !e.IsDir() && !e.link()) {
+				return errors.ErrUnsupported
+			}
 		}
 	}
 	for _, e := range entries {
-		if e.FileInfo == nil || !fileNameOK(e.Name()) || e.path != path.Join(dir, e.Name()) {
+		if e.FileInfo == nil || !paths.ValidName(e.Name()) || e.path != paths.Join(dir, e.Name()) {
 			return os.ErrInvalid
 		}
 		if err := ctx.Err(); err != nil {
@@ -160,18 +171,18 @@ func runFileOp(ctx context.Context, c *sftp.Client, op, dir, value string, entri
 					err = removeSFTPEntry(ctx, c, e)
 				}
 			case "move":
-				err = moveFile(ctx, c, e, path.Join(value, e.Name()))
+				err = moveFile(ctx, c, e, paths.Join(value, e.Name()))
 			case "rename":
-				err = moveFile(ctx, c, e, path.Join(dir, value))
+				err = moveFile(ctx, c, e, paths.Join(dir, value))
 			case "copy":
 				err = copyLocalEntry(ctx, e, value)
 			case "chmod":
 				if e.Mode()&os.ModeSymlink != 0 {
-					err = unix.ELOOP
+					err = errLink
 				} else if c != nil {
 					err = c.Chmod(e.path, os.FileMode(mode))
 				} else {
-					err = unix.Fchmodat(unix.AT_FDCWD, e.path, uint32(mode), unix.AT_SYMLINK_NOFOLLOW)
+					err = chmodLocalEntry(e.path, os.FileMode(mode))
 				}
 			}
 		}
@@ -182,23 +193,31 @@ func runFileOp(ctx context.Context, c *sftp.Client, op, dir, value string, entri
 	return nil
 }
 
-var (
-	errRemoteMove  = fmt.Errorf("remote move requires hardlink@openssh.com v1: %w", errors.ErrUnsupported)
-	errRemoteEntry = fmt.Errorf("no atomic no-replace rename for remote directories or links: %w", errors.ErrUnsupported)
-)
-
-// Reject mixed selections before the first mutation. Neither ordinary v3
-// rename nor posix-rename promises exclusive creation for these types.
-func remoteMoveSupport(c *sftp.Client, entries []fileEntry) error {
-	for _, e := range entries {
-		if e.FileInfo == nil || !e.Mode().IsRegular() {
-			return errRemoteEntry
-		}
+// SFTP v3 RENAME specifies failure for an existing destination. Some
+// servers implement a replacing rename instead. Recheck the name immediately
+// before the request, never use posix-rename, and do not infer atomicity.
+func renameRemoteNew(ctx context.Context, c *sftp.Client, e fileEntry, to string) error {
+	if err := checkFileDir(c, path.Dir(e.path)); err != nil {
+		return err
 	}
-	if !remote.SupportsHardlink(c) {
-		return errRemoteMove
+	if err := checkFileDir(c, path.Dir(to)); err != nil {
+		return err
 	}
-	return nil
+	if err := checkFileEntry(c, e); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := c.Lstat(to); err == nil {
+		return os.ErrExist
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := c.Rename(e.path, to); err != nil {
+		return err
+	}
+	return checkFileEntry(c, fileEntry{e.FileInfo, to})
 }
 
 // SFTP v3 timestamps only resolve seconds. A newly linked destination
@@ -228,7 +247,7 @@ func verifyMove(ctx context.Context, c *sftp.Client, e fileEntry, to string) err
 			return err
 		}
 		if !bytes.Equal(a[:n], b[:n]) {
-			return unix.ESTALE
+			return errStaleEntry
 		}
 		off += n
 	}
@@ -240,9 +259,12 @@ func verifyMove(ctx context.Context, c *sftp.Client, e fileEntry, to string) err
 
 func moveFile(ctx context.Context, c *sftp.Client, e fileEntry, to string) error {
 	if c == nil {
-		return unix.Renameat2(unix.AT_FDCWD, e.path, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+		return renameLocalEntry(nil, e.path, to)
 	}
-	// Some SFTP servers replace existing names even with standard Rename.
+	if !e.Mode().IsRegular() || !remote.SupportsHardlink(c) {
+		return renameRemoteNew(ctx, c, e, to)
+	}
+	// Keep exclusive creation where the server supports regular file links.
 	// Link creates the destination exclusively in a single server operation.
 	if err := c.Link(e.path, to); err != nil {
 		if _, statErr := c.Lstat(to); statErr == nil {
@@ -284,7 +306,7 @@ func retireMoveSource(ctx context.Context, c *sftp.Client, e fileEntry, to strin
 		return err
 	}
 	if !info.IsDir() || info.Mode().Perm() != 0700 {
-		return unix.ESTALE
+		return errStaleEntry
 	}
 	claimed := path.Join(dir, rand.Text())
 	if err = ctx.Err(); err != nil {
@@ -322,7 +344,7 @@ func removeSFTPEntry(ctx context.Context, c *sftp.Client, e fileEntry) error {
 		return err
 	}
 	if resolved != e.path {
-		return unix.ESTALE
+		return errStaleEntry
 	}
 	for _, child := range entries {
 		// Check the parent before each removal, even if another client
@@ -346,10 +368,10 @@ func removeSFTPEntry(ctx context.Context, c *sftp.Client, e fileEntry) error {
 // Keep incomplete local copies private. Only publish the new name once
 // the whole tree has been copied, without replacing any existing object.
 func copyLocalEntry(ctx context.Context, e fileEntry, dest string) error {
-	if dest == e.path || strings.HasPrefix(dest, e.path+"/") {
+	if dest == e.path || strings.HasPrefix(dest, e.path+string(os.PathSeparator)) {
 		return os.ErrInvalid
 	}
-	final := path.Join(dest, e.Name())
+	final := filepath.Join(dest, e.Name())
 	if _, err := os.Lstat(final); err == nil {
 		return os.ErrExist
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -364,7 +386,7 @@ func copyLocalEntry(ctx context.Context, e fileEntry, dest string) error {
 		return err
 	}
 	if !identity.IsDir() {
-		return unix.ESTALE
+		return errStaleEntry
 	}
 	root, err := os.OpenRoot(temp)
 	if err != nil {
@@ -377,7 +399,7 @@ func copyLocalEntry(ctx context.Context, e fileEntry, dest string) error {
 	}
 	defer dir.Close()
 	if opened, err := dir.Stat(); err != nil || !os.SameFile(identity, opened) {
-		return unix.ESTALE
+		return errStaleEntry
 	}
 	stage := copyStage{root: root, identity: identity}
 	defer stage.cleanup()
@@ -402,13 +424,13 @@ func (s *copyStage) publish(ctx context.Context, dir *os.File, name, final strin
 			return err
 		}
 		if !s.owns(s.created[i]) {
-			return unix.ESTALE
+			return errStaleEntry
 		}
 	}
 	if !s.inPlace() {
-		return unix.ESTALE
+		return errStaleEntry
 	}
-	if err := unix.Renameat2(int(dir.Fd()), name, unix.AT_FDCWD, final, unix.RENAME_NOREPLACE); err != nil {
+	if err := renameLocalEntry(dir, name, final); err != nil {
 		return err
 	}
 	s.created = nil
@@ -433,7 +455,7 @@ func (s *copyStage) cleanup() {
 		}
 	}
 	if s.inPlace() {
-		unix.Unlinkat(unix.AT_FDCWD, s.root.Name(), unix.AT_REMOVEDIR)
+		removeLocalDirectory(s.root.Name())
 	}
 }
 
@@ -444,13 +466,7 @@ func (s *copyStage) copyLocalTree(ctx context.Context, e fileEntry, to string) e
 	if !e.IsDir() && !e.Mode().IsRegular() {
 		return fmt.Errorf("%q: %w", e.Name(), errors.ErrUnsupported)
 	}
-	// Keep regular-file opens nonblocking until the descriptor can be
-	// checked. Directory opens can reject a replacement FIFO outright.
-	flags := os.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	if e.IsDir() {
-		flags |= unix.O_DIRECTORY
-	}
-	src, err := os.OpenFile(e.path, flags, 0)
+	src, err := openLocalEntry(e.path, e.IsDir())
 	if err != nil {
 		return err
 	}
@@ -460,7 +476,7 @@ func (s *copyStage) copyLocalTree(ctx context.Context, e fileEntry, to string) e
 		return err
 	}
 	if info.Mode().Type() != e.Mode().Type() || !os.SameFile(info, e.FileInfo) {
-		return unix.ESTALE
+		return errStaleEntry
 	}
 	if e.IsDir() {
 		if err := s.root.Mkdir(to, 0700); err != nil {
@@ -471,7 +487,7 @@ func (s *copyStage) copyLocalTree(ctx context.Context, e fileEntry, to string) e
 			return err
 		}
 		if !created.IsDir() {
-			return unix.ESTALE
+			return errStaleEntry
 		}
 		entry := fileEntry{created, to}
 		s.created = append(s.created, entry)
@@ -480,13 +496,13 @@ func (s *copyStage) copyLocalTree(ctx context.Context, e fileEntry, to string) e
 			return err
 		}
 		for _, child := range children {
-			next := fileEntry{FileInfo: child, path: path.Join(e.path, child.Name())}
-			if err := s.copyLocalTree(ctx, next, path.Join(to, child.Name())); err != nil {
+			next := fileEntry{FileInfo: child, path: filepath.Join(e.path, child.Name())}
+			if err := s.copyLocalTree(ctx, next, filepath.Join(to, child.Name())); err != nil {
 				return err
 			}
 		}
 		if !s.owns(entry) {
-			return unix.ESTALE
+			return errStaleEntry
 		}
 		return s.root.Chmod(to, e.Mode().Perm())
 	}
@@ -505,7 +521,7 @@ func (s *copyStage) copyLocalTree(ctx context.Context, e fileEntry, to string) e
 		return err
 	}
 	if n != e.Size() {
-		return unix.ESTALE
+		return errStaleEntry
 	}
 	return checkFileEntry(nil, e)
 }

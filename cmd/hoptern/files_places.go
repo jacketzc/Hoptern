@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -61,7 +61,7 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 	}
 	p.loading = true
 	ctx := f.ctx
-	name := path.Join(a.dir, fmt.Sprintf("places-%x-%t.json", sha256.Sum256([]byte(t.actual.ID)), p.remote))
+	name := filepath.Join(a.dir, fmt.Sprintf("places-%x-%t.json", sha256.Sum256([]byte(t.actual.ID)), p.remote))
 	rev := p.rev
 	a.placesJob(func() {
 		var places filePlaces
@@ -80,11 +80,11 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 			} else {
 				p.storage = name
 				for _, dir := range places.Favorites {
-					if validPlace(dir) {
+					if p.validPlace(dir) {
 						p.favorites = append(p.favorites, dir)
 					}
 				}
-				if !validPlace(places.Directory) {
+				if !p.validPlace(places.Directory) {
 					places.Directory = ""
 				}
 			}
@@ -93,13 +93,13 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 	})
 }
 
-func validPlace(dir string) bool {
-	return path.IsAbs(dir) && utf8.ValidString(dir) && !strings.ContainsRune(dir, 0)
+func (p *filePane) validPlace(dir string) bool {
+	return filePaths(p.remote).IsAbs(dir) && utf8.ValidString(dir) && !strings.ContainsRune(dir, 0)
 }
 
 func (a *app) savePlaces(p *filePane) {
 	name := p.storage
-	if name == "" || !validPlace(p.dir) {
+	if name == "" || !p.validPlace(p.dir) {
 		return
 	}
 	snapshot := filePlaces{p.dir, slices.Clone(p.favorites)}
@@ -113,7 +113,7 @@ func (a *app) savePlaces(p *filePane) {
 }
 
 func writePlaces(name string, places filePlaces) error {
-	file, err := os.CreateTemp(path.Dir(name), ".places-*")
+	file, err := os.CreateTemp(filepath.Dir(name), ".places-*")
 	if err != nil {
 		return err
 	}

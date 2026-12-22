@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -43,12 +44,15 @@ func validHex(s string, n int) bool {
 
 func (r record) valid() bool {
 	if !validHex(r.ID, 32) || !validHex(r.Batch, 32) || !validHex(r.Route, 64) || r.Target.ID == "" || r.Target != redact(r.Target) ||
-		!validPath(r.Source) || !validPath(r.Destination) || r.Offset < 0 || r.Offset > r.Size {
+		!r.validPaths() || r.Offset < 0 || r.Offset > r.Size {
 		return false
 	}
 	switch r.State {
 	case Queued, Waiting, Running, Verifying, Paused, Disconnected, Conflict, Failed, Completed, Canceled:
 	default:
+		return false
+	}
+	if r.RenameStage && (!r.Upload || r.Nonce == "" || r.Witness != "") {
 		return false
 	}
 	if r.Published && (!r.Committing || !r.Sealed || r.Temp == "") {
@@ -66,8 +70,8 @@ func (r record) valid() bool {
 			r.Temp == remotePartial(r.Destination, id) && path.Dir(r.Temp) != r.Destination && !r.Directory &&
 			r.HostKey != "" && validHex(r.Digest, 64) && (!r.Committing || r.Offset == r.Size)
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(path.Base(r.Temp), ".hoptern-"), ".part")
-	return validHex(id, 32) && r.Temp == partial(r.Destination, id) && r.Temp != r.Destination && !r.Directory &&
+	id := strings.TrimSuffix(strings.TrimPrefix(Paths(r.Upload).Base(r.Temp), ".hoptern-"), ".part")
+	return validHex(id, 32) && r.Temp == Paths(r.Upload).partial(r.Destination, id) && r.Temp != r.Destination && !r.Directory &&
 		r.HostKey != "" && validHex(r.Digest, 64) && (!r.Committing || r.Offset == r.Size)
 }
 
@@ -108,7 +112,7 @@ func (data manifest) validRecords() bool {
 		if r.Parent != "" {
 			p, ok := seen[r.Parent]
 			if !ok || !p.Directory || p.Route != r.Route || r.Upload != p.Upload || p.Batch != r.Batch ||
-				path.Dir(r.Source) != p.Source || path.Dir(r.Destination) != p.Destination {
+				Paths(!r.Upload).Dir(r.Source) != p.Source || Paths(r.Upload).Dir(r.Destination) != p.Destination {
 				return false
 			}
 		}
@@ -131,7 +135,7 @@ func (m *Manager) load() error {
 	if err = os.Chmod(m.dir, 0700); err != nil {
 		return err
 	}
-	name := path.Join(m.dir, "tasks.json")
+	name := filepath.Join(m.dir, "tasks.json")
 	data, err := readManifest(name)
 	if err != nil {
 		backup, e := readManifest(name + ".bak")
@@ -193,7 +197,7 @@ func atomicSave(dir, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path.Join(dir, name))
+	return os.Rename(f.Name(), filepath.Join(dir, name))
 }
 
 func (m *Manager) save() error {

@@ -242,7 +242,7 @@ func TestServerSideCopy(t *testing.T) {
 	}
 	defer s.Release()
 	if s.CopyData == nil {
-		t.Skip("server lacks copy-data or hardlink")
+		t.Skip("server lacks copy-data v1")
 	}
 	src, dst := filepath.Join(peer.root, "file"), filepath.Join(peer.root, "copies")
 	if err = os.Mkdir(dst, 0700); err != nil {

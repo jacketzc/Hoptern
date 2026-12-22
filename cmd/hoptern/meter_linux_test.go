@@ -13,27 +13,27 @@ import (
 	"time"
 
 	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 	"golang.org/x/crypto/ssh"
 )
 
 // Count only SFTP DATA and WRITE string lengths at the loopback subsystem.
-// A single fixture transfer uses sequential opens. No SSH framing, metadata
+// A meter belongs to a single subsystem session. No SSH framing, metadata
 // or protocol headers enter the totals. Split and coalesced frames are legal.
 type fileMeter struct {
 	sync.Mutex
-	final                     string
-	upload, openedFinal       bool
-	opens, finalOpen          int
 	payloadRead, payloadWrite int
-	verifyRead, cleanupRead   int
 	markerRead, markerWrite   int
+	firstWrite                int64
+	readBeforeWrite           int
 }
 
 type meterChannel struct {
 	ssh.Channel
 	meter               *fileMeter
 	requests, responses []byte
+	markerRequests      map[uint32]bool
 }
 
 func (c *meterChannel) Read(b []byte) (int, error) {
@@ -60,33 +60,39 @@ func (c *meterChannel) frames(buf *[]byte, b []byte, request bool) {
 		}
 		p := (*buf)[4:n]
 		*buf = (*buf)[n:]
+		id := binary.BigEndian.Uint32(p[1:])
 		switch {
-		case request && p[0] == 3: // SSH_FXP_OPEN
-			m.opens++
-			if string(p[9:9+u32(p[5:])]) == m.final {
-				m.openedFinal = true
-				m.finalOpen = m.opens
+		case request && p[0] == 5: // SSH_FXP_READ
+			pos := 9 + u32(p[5:])
+			if binary.BigEndian.Uint64(p[pos:]) == meterSize {
+				if c.markerRequests == nil {
+					c.markerRequests = make(map[uint32]bool)
+				}
+				c.markerRequests[id] = true
 			}
 		case request && p[0] == 6: // SSH_FXP_WRITE
 			pos := 9 + u32(p[5:])
+			offset := binary.BigEndian.Uint64(p[pos:])
 			size := u32(p[pos+8:])
-			if binary.BigEndian.Uint64(p[pos:]) == meterSize {
+			if offset == meterSize {
 				m.markerWrite += size
 			} else {
+				if m.payloadWrite == 0 {
+					m.firstWrite = int64(offset)
+					m.readBeforeWrite = m.payloadRead
+				}
 				m.payloadWrite += size
 			}
 		case !request && p[0] == 103: // SSH_FXP_DATA
 			size := u32(p[5:])
-			switch {
-			case !m.upload && m.opens == 1:
-				m.payloadRead += size
-			case m.upload && size == 32:
+			if c.markerRequests[id] {
 				m.markerRead += size
-			case m.upload && m.openedFinal && m.opens > m.finalOpen:
-				m.cleanupRead += size
-			default:
-				m.verifyRead += size
+			} else {
+				m.payloadRead += size
 			}
+		}
+		if !request {
+			delete(c.markerRequests, id)
 		}
 	}
 }
@@ -106,7 +112,7 @@ func TestFileTraffic(t *testing.T) {
 			if err := os.WriteFile(req.Source, data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			meter := &fileMeter{upload: req.Upload, final: req.Destination}
+			meter := &fileMeter{}
 			peer.meter.Store(meter)
 			q := testTransfers(t, dir)
 			if err := q.Enqueue([]transfer.Request{req}); err != nil {
@@ -120,25 +126,66 @@ func TestFileTraffic(t *testing.T) {
 				if j.State != transfer.Completed {
 					continue
 				}
-				got, err := os.ReadFile(req.Destination)
-				if err != nil || !bytes.Equal(got, data) {
-					t.Fatal("payload mismatch", err)
-				}
 				meter.Lock()
-				defer meter.Unlock()
-				t.Logf("%s size=%d sha256=%x payloadRead=%d payloadWrite=%d verifyRead=%d cleanupRead=%d markerRead=%d markerWrite=%d totalRead=%d totalWrite=%d", direction, len(data), sha256.Sum256(got), meter.payloadRead, meter.payloadWrite, meter.verifyRead, meter.cleanupRead, meter.markerRead, meter.markerWrite, meter.payloadRead+meter.verifyRead+meter.cleanupRead+meter.markerRead, meter.payloadWrite+meter.markerWrite)
-				if req.Upload && (meter.payloadWrite != meterSize || meter.verifyRead != 3*meterSize || meter.cleanupRead != 2*meterSize || meter.markerRead != 64 || meter.markerWrite != 32) {
-					t.Fatal("unexpected upload verification traffic")
+				read, write := meter.payloadRead, meter.payloadWrite
+				markerRead, markerWrite := meter.markerRead, meter.markerWrite
+				meter.Unlock()
+				wantRead, wantWrite := meterSize, 0
+				local, remoteName := req.Destination, req.Source
+				if req.Upload {
+					wantRead, wantWrite = 0, meterSize
+					local, remoteName = req.Source, req.Destination
 				}
-				if !req.Upload && (meter.payloadRead != meterSize || meter.verifyRead != meterSize || meter.cleanupRead != 0 || meter.payloadWrite != 0) {
-					t.Fatal("unexpected download verification traffic")
+				t.Logf("%s payloadRead=%d payloadWrite=%d verifyRead=%d markerRead=%d markerWrite=%d totalRead=%d totalWrite=%d",
+					direction, min(read, wantRead), write, max(0, read-wantRead), markerRead, markerWrite, read+markerRead, write+markerWrite)
+				if peer.sessions.Load() != 1 || read != wantRead || write != wantWrite || markerRead > 128 || markerWrite > 32 ||
+					!req.Upload && (markerRead != 0 || markerWrite != 0) {
+					t.Fatal("expected exactly one payload pass and bounded staging metadata")
 				}
-				if peer.sessions.Load() != 1 || meter.payloadRead+meter.payloadWrite != meterSize || meter.verifyRead < meterSize {
-					t.Fatal("unexpected traffic")
-				}
+
+				// Acceptance and user-requested verification are outside normal traffic.
+				checkFileComparison(t, dir, peer, req, local, remoteName, data)
 				return
 			}
 			t.Fatal("transfer did not finish")
 		})
+	}
+}
+
+func checkFileComparison(t *testing.T, dir string, peer *filePeer, req transfer.Request, local, remoteName string, data []byte) {
+	t.Helper()
+	got, err := os.ReadFile(req.Destination)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatal("payload mismatch", err)
+	}
+	t.Logf("size=%d sha256=%x", len(got), sha256.Sum256(got))
+	compare := &fileMeter{}
+	peer.meter.Store(compare)
+	pool := remote.NewFilePool(dir)
+	defer pool.Close()
+	session, err := pool.Open(t.Context(), req.Target, remote.Prompts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Release()
+	if same, err := transfer.CompareSHA256(t.Context(), session.Client, local, remoteName); err != nil || !same {
+		t.Fatal("identical files", err)
+	}
+	compare.Lock()
+	read, write := compare.payloadRead+compare.markerRead, compare.payloadWrite+compare.markerWrite
+	compare.Unlock()
+	t.Logf("manual SHA-256 remoteRead=%d remoteWrite=%d", read, write)
+	if read != meterSize || write != 0 {
+		t.Fatal("comparison must read the full remote file once without writing")
+	}
+	got[len(got)-1] ^= 1
+	if err := os.WriteFile(local, got, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if same, err := transfer.CompareSHA256(t.Context(), session.Client, local, remoteName); err != nil || same {
+		t.Fatal("same-size mismatch", err)
+	}
+	if _, err := transfer.CompareSHA256(t.Context(), session.Client, local, remoteName+".absent"); err == nil {
+		t.Fatal("missing remote file must report failure")
 	}
 }

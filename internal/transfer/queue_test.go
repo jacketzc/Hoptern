@@ -195,44 +195,44 @@ func TestNoAtomicOverwrite(t *testing.T) {
 	r := request(t, true, []byte("new"))
 	must(t, os.WriteFile(r.Destination, []byte("old"), 0600))
 	must(t, m.Enqueue([]Request{r}))
-	j := await(t, m, 0, state(Failed))
-	if !j.UploadUnavailable || !strings.Contains(j.Reason, "no-replace") || m.Action(j.ID, "overwrite", "", false) == nil || m.Action(j.ID, "rename", "safe", false) == nil {
-		t.Fatal("unsafe upload choice", j.Reason)
+	j := await(t, m, 0, state(Conflict))
+	if j.FirstWriteOffset != -1 || m.Action(j.ID, "overwrite", "", false) == nil {
+		t.Fatal("unsafe overwrite")
 	}
+	must(t, m.Action(j.ID, "rename", "safe", false))
+	await(t, m, 0, state(Completed))
 	checkFile(t, r.Destination, []byte("old"))
-	for i, folder := range []bool{false, true} {
-		next := request(t, true, []byte("source"))
-		if folder {
-			next.Source = t.TempDir()
-			next.SourceDir = true
-			must(t, os.Mkdir(path.Join(next.Source, "nested"), 0700))
-		}
-		must(t, m.Enqueue([]Request{next}))
-		failed := await(t, m, i+1, state(Failed))
-		if !failed.UploadUnavailable || failed.FirstWriteOffset != -1 || failed.Offset != 0 {
-			t.Fatal("sent data before capability check")
-		}
-		if _, err := os.Lstat(next.Destination); !errors.Is(err, os.ErrNotExist) {
-			t.Fatal("created unsupported destination", err)
-		}
-	}
+	checkFile(t, path.Join(path.Dir(r.Destination), "safe"), []byte("new"))
+
+	folder := request(t, true, nil)
+	folder.Source = t.TempDir()
+	folder.SourceDir = true
+	must(t, os.WriteFile(path.Join(folder.Source, "nested"), []byte("data"), 0600))
+	must(t, m.Enqueue([]Request{folder}))
+	await(t, m, 1, state(Completed))
+	checkFile(t, path.Join(folder.Destination, "nested"), []byte("data"))
+
 	download := request(t, false, []byte("still available"))
 	must(t, m.Enqueue([]Request{download}))
 	await(t, m, 3, state(Completed))
 	checkFile(t, download.Destination, []byte("still available"))
-	// Inject a competing creation after the last absence check. The v3
-	// server implements ordinary rename with a replacing os.Rename.
+
+	// A competing creation after initial admission must not be displaced.
 	l, err := fixture(t.Context(), r.Target)
 	must(t, err)
 	defer l.Release()
 	fs := filesystem{l.Client}
-	staged := record{Task: Task{Request: r}, Temp: r.Source, Sealed: true}
-	staged.Destination = path.Join(path.Dir(j.Destination), "safe")
-	if _, err = fs.stat(staged.Destination); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
+	staged := record{Task: Task{Request: r, Size: 3}}
+	staged.Destination = path.Join(path.Dir(r.Destination), "race")
+	must(t, fs.conflict(t.Context(), &staged))
+	f, err := fs.newRemotePartial(&staged)
+	must(t, err)
+	_, err = f.WriteAt([]byte("new"), 0)
+	must(t, err)
+	must(t, f.Close())
+	must(t, fs.seal(t.Context(), &staged))
 	must(t, os.WriteFile(staged.Destination, []byte("competitor"), 0600))
-	if !errors.Is(fs.commit(t.Context(), &staged, func() error { return nil }, func() error { return nil }), errNoReplace) {
+	if !errors.Is(fs.commit(t.Context(), &staged, func() error { return nil }, func() error { return nil }), errConflict) {
 		t.Fatal("publication must fail closed")
 	}
 	checkFile(t, staged.Destination, []byte("competitor"))

@@ -85,7 +85,7 @@ func TestFileResume(t *testing.T) {
 				if !req.Upload {
 					req.Source, req.Destination = req.Destination, req.Source
 				}
-				data := make([]byte, 2*1024*1024)
+				data := make([]byte, meterSize)
 				rand.Read(data)
 				if err := os.WriteFile(req.Source, data, 0600); err != nil {
 					t.Fatal(err)
@@ -129,6 +129,10 @@ func TestFileResume(t *testing.T) {
 				if old == nil {
 					t.Fatal("no SSH transport")
 				}
+				// Attach only to the next subsystem so pre-interruption bytes
+				// cannot mask a restart from offset zero.
+				resumed := &fileMeter{}
+				peer.meter.Store(resumed)
 				switch scenario {
 				case "network":
 					if err := (*old).Close(); err != nil {
@@ -161,13 +165,26 @@ func TestFileResume(t *testing.T) {
 					if peer.socket.Load() == old || peer.sessions.Load() != 2 || j.ID != checkpoint.ID || j.VerifiedOffset < checkpoint.Offset || j.VerifiedOffset >= j.Size || j.FirstWriteOffset != j.VerifiedOffset {
 						t.Fatalf("invalid resume: checkpoint=%d verified=%d firstWrite=%d sessions=%d", checkpoint.Offset, j.VerifiedOffset, j.FirstWriteOffset, peer.sessions.Load())
 					}
+					if j.Offset != int64(len(data)) || j.Size != j.Offset || j.VerifiedOffset <= 0 {
+						t.Fatal("inconsistent final progress")
+					}
+					resumed.Lock()
+					first, written, read := resumed.firstWrite, resumed.payloadWrite, resumed.payloadRead
+					prefixRead := resumed.readBeforeWrite
+					resumed.Unlock()
+					if req.Upload && (first != j.VerifiedOffset || int64(written) != j.Size-first || int64(prefixRead) < j.VerifiedOffset) {
+						t.Fatalf("unexpected resumed SFTP traffic: verified=%d first=%d written=%d prefixRead=%d", j.VerifiedOffset, first, written, prefixRead)
+					}
+					if !req.Upload && (written != 0 || int64(read) < j.Size) {
+						t.Fatalf("expected source prefix and remaining data: read=%d written=%d", read, written)
+					}
 					got, err := os.ReadFile(req.Destination)
 					if err != nil || len(got) != len(data) || sha256.Sum256(got) != sha256.Sum256(data) {
 						t.Fatal("content mismatch")
 					}
 					var events [4096]byte
 					n, err := unix.Read(fd, events[:])
-					// Upload can publish via a hard link, download via renameat2.
+					// Count destination events for either creation or rename.
 					if err != nil {
 						t.Fatal(err)
 					}

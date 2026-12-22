@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern"
 	"github.com/jacketzc/Hoptern/assets"
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
@@ -429,7 +430,7 @@ func (a *app) status() {
 		ui.Text(func() string {
 			t := a.current.Get()
 			if t == nil {
-				return "Hoptern   ·   v0.1.0 M4"
+				return "Hoptern   ·   v" + hoptern.Version()
 			}
 			if t.local != nil || t.mappingFilter != nil || t.globalQueue() {
 				return t.state.Get()

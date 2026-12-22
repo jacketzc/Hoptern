@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"time"
 
@@ -162,18 +161,19 @@ func (a *app) enqueueFiles(t *tab, upload bool, sources []string, destDir string
 	a.enqueueTyped(t, upload, sources, destDir, nil)
 }
 func (a *app) enqueueTyped(t *tab, upload bool, sources []string, destDir string, dirs map[string]bool) {
-	if !slices.Contains(a.tabs, t) || !t.files.online || !a.currentRoute(t.actual) || !path.IsAbs(destDir) {
+	if !slices.Contains(a.tabs, t) || !t.files.online || !a.currentRoute(t.actual) || !filePaths(upload).IsAbs(destDir) {
 		a.notice.Set(failure(a.tr("请检查连接和目标目录", "Check the connection and destination folder")))
 		return
 	}
 	lease := t.files.lease
-	if upload && !remote.SupportsHardlink(lease.Client) {
-		a.notice.Set(failure(a.uploadUnavailable()))
-		return
-	}
 	batch := make([]transfer.Request, 0, len(sources))
 	for _, source := range sources {
-		batch = append(batch, transfer.Request{Target: t.actual, Source: source, SourceDir: dirs[source], Destination: path.Join(destDir, path.Base(source)), Upload: upload, HostKey: lease.HostKey, JumpKey: lease.JumpKey})
+		name := filePaths(!upload).Base(source)
+		if !filePaths(upload).ValidName(name) {
+			a.notice.Set(failure(a.tr("目标文件名无效", "Invalid destination name")))
+			return
+		}
+		batch = append(batch, transfer.Request{Target: t.actual, Source: source, SourceDir: dirs[source], Destination: filePaths(upload).Join(destDir, name), Upload: upload, HostKey: lease.HostKey, JumpKey: lease.JumpKey})
 	}
 	if err := a.queue.Enqueue(batch); err != nil {
 		a.notice.Set(failure(err.Error()))

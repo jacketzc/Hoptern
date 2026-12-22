@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-
-	"golang.org/x/sys/unix"
 )
 
 type Profile struct {
@@ -150,12 +148,8 @@ func Load(dir string) (Data, *os.File, error) {
 	if e := os.Chmod(dir, 0700); e != nil {
 		return d, nil, e
 	}
-	f, e := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	f, e := lockProfile(filepath.Join(dir, "lock"))
 	if e != nil {
-		return d, nil, e
-	}
-	if e = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); e != nil {
-		f.Close()
 		return d, nil, e
 	}
 	path := filepath.Join(dir, "profiles.json")

@@ -41,7 +41,7 @@ type Task struct {
 	Phase             Phase `json:"-"`
 	InCommit          bool  `json:"-"`
 	CanClean          bool  `json:"-"`
-	UploadUnavailable bool  `json:",omitempty"`
+	UploadUnavailable bool  `json:",omitempty"` // Retained for v1 manifest checksums.
 
 	Request
 	ID, Batch, Parent, State, Reason  string

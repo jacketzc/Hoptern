@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern"
 	"github.com/jacketzc/Hoptern/assets"
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
@@ -78,7 +79,7 @@ func (a *app) menus() {
 			m.Item(a.tr("关于 Hoptern", "About Hoptern")).OnClick(func() {
 				a.show(&dialog{build: func() {
 					icon("hoptern", 40)
-					ui.Text("Hoptern   v0.1.0 M4\nLightweight SSH Workspace")
+					ui.Text("Hoptern   v" + hoptern.Version() + "\nLightweight SSH Workspace")
 					ui.Text(a.tr("复制 / 粘贴", "Copy / paste") + "  Ctrl+Shift+C / V")
 					ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
 				}})

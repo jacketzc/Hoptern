@@ -2,7 +2,7 @@ package main
 
 import (
 	"os"
-	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -40,7 +40,7 @@ func (p *filePane) dropDir(folder string) string {
 	if folder == "" {
 		return p.dir
 	}
-	if e, ok := p.visible[folder]; ok && e.IsDir() && path.Dir(folder) == p.dir {
+	if e, ok := p.visible[folder]; ok && e.IsDir() && filePaths(p.remote).Dir(folder) == p.dir {
 		return folder
 	}
 	return ""
@@ -89,10 +89,10 @@ func (a *app) fileDropTarget(el ui.Element, t *tab, p *filePane, folder string) 
 		}
 		sources := slices.Clone(paths)
 		for i, name := range sources {
-			if !path.IsAbs(name) || strings.ContainsRune(name, 0) || path.Clean(name) == "/" {
+			if !filepath.IsAbs(name) || strings.ContainsRune(name, 0) || filepath.Clean(name) == filepath.Dir(name) {
 				return
 			}
-			sources[i] = path.Clean(name)
+			sources[i] = filepath.Clean(name)
 		}
 		dest, rev := p.dropDir(folder), p.rev
 		if !p.ready() || !f.online || dest == "" || len(sources) == 0 {

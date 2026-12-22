@@ -1,10 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -14,10 +14,6 @@ import (
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 )
-
-func (a *app) uploadUnavailable() string {
-	return a.tr("服务器缺少安全上传所需的硬链接扩展（hardlink@openssh.com v1）。可下载或改用支持该扩展的服务器。", "Uploads require hardlink@openssh.com v1. Downloads remain available. Choose another server for uploads.")
-}
 
 func (a *app) queueStatus(t transfer.Task) string {
 	if t.State == transfer.Verifying {
@@ -47,9 +43,6 @@ func (a *app) queueStatus(t transfer.Task) string {
 		default:
 			return a.tr("已取消 · 保留临时文件", "Canceled · files kept")
 		}
-	}
-	if t.State == transfer.Failed && t.UploadUnavailable {
-		return a.tr("不支持上传", "Upload unavailable")
 	}
 	return a.queueState(t.State)
 }
@@ -158,6 +151,9 @@ func (a *app) queueTaskMenu(m *ui.Menu, id string) {
 		label = a.tr("处理冲突", "Resolve conflict")
 	}
 	m.Item(label).OnClick(func() { a.queueDetails(id) })
+	if task.State == transfer.Completed && !task.Directory {
+		m.Item(a.tr("完整比对 SHA-256", "Compare SHA-256")).OnClick(func() { a.compareTask(task) })
+	}
 	m.Separator()
 	for _, action := range queueActions {
 		if queueCan(task, action) {
@@ -306,17 +302,13 @@ func queueTimestamp(t time.Time) string {
 	return t.Local().Format("2006-01-02 15:04:05 MST")
 }
 
-func queueBasenameValid(name string) bool {
-	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
-}
-
 func (a *app) queueDetails(id string) {
 	task, ok := a.queueFind(id)
 	if !ok {
 		return
 	}
 	conflict := task.State == transfer.Conflict
-	restart := task.State == transfer.Failed && !task.Directory && !task.UploadUnavailable && !task.InCommit
+	restart := task.State == transfer.Failed && !task.Directory && !task.InCommit
 	title := a.tr("传输详情", "Transfer details")
 	if conflict {
 		title = a.tr("处理传输冲突", "Resolve transfer conflict")
@@ -337,7 +329,7 @@ func (a *app) queueDetails(id string) {
 			batch := applyBatch.Peek()
 			if action == "rename" {
 				value = name.Peek()
-				if !queueBasenameValid(value) || value == path.Base(task.Destination) {
+				if !filePaths(task.Upload).ValidName(value) || value == filePaths(task.Upload).Base(task.Destination) {
 					problem.Set(a.tr("请输入不同的有效文件名，不能包含路径。", "Enter a different, valid file name without a path."))
 					return
 				}
@@ -374,9 +366,7 @@ func (a *app) queueDetails(id string) {
 				}
 				ui.Text(destinationInfo).Style(s.TextColor(muted))
 			}
-			if task.UploadUnavailable && task.State == transfer.Failed {
-				ui.Text(a.uploadUnavailable()).Style(s.TextColor(danger))
-			} else if task.Reason != "" {
+			if task.Reason != "" {
 				ui.Text(fileText(task.Reason)).Style(s.TextColor(danger))
 			}
 		})
@@ -405,4 +395,45 @@ func (a *app) queueDetails(id string) {
 			}
 		})
 	}})
+}
+
+// Use a separate lease. This action cannot unblock a disconnected profile,
+// resume another task, or borrow a browser channel.
+func (a *app) compareTask(task transfer.Task) {
+	if !a.currentRoute(task.Target) || a.closing {
+		a.notice.Set(failure(a.tr("比对失败，档案已变更", "Comparison failed, profile changed")))
+		return
+	}
+	p, _ := a.saved(task.Target.ID)
+	prompts := a.prompts(a.data, p, "")
+	a.notice.Set(message{text: a.tr("正在完整比对 SHA-256…", "Comparing SHA-256…")})
+	a.jobs.Go(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		lease, err := a.filePool.Open(ctx, task.Target, prompts)
+		var same bool
+		if err == nil {
+			defer lease.Release()
+			if lease.HostKey == "" || lease.HostKey != task.HostKey || lease.JumpKey != task.JumpKey {
+				err = errors.New("file connection identity mismatch")
+			} else {
+				local, remoteName := task.Source, task.Destination
+				if !task.Upload {
+					local, remoteName = remoteName, local
+				}
+				same, err = transfer.CompareSHA256(ctx, lease.Client, local, remoteName)
+			}
+		}
+		a.post(func() {
+			name := fileText(task.Destination)
+			switch {
+			case err != nil:
+				a.notice.Set(failure(a.tr("SHA-256 比对失败", "SHA-256 comparison failed") + " · " + name + " · " + fileText(err.Error())))
+			case !same:
+				a.notice.Set(failure(a.tr("SHA-256 不同", "SHA-256 differs") + " · " + name))
+			default:
+				a.notice.Set(message{text: a.tr("SHA-256 相同", "SHA-256 matches") + " · " + name})
+			}
+		})
+	})
 }
