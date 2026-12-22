@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +121,55 @@ func TestZIPConflictingNames(t *testing.T) {
 			// Only the local header changes. The central name, sizes and CRC stay valid.
 			copy(raw[30:], tc.local)
 			reject(t, first, fixture(t, root, "mismatch.xts", raw))
+		})
+	}
+}
+
+func TestZIPConflictingPayloadMetadata(t *testing.T) {
+	const prefix = session7 + "User=test\nMethod=Agent\n"
+	const full = prefix + "ProxyJump=other\n"
+	// CreateRaw writes the checksum and sizes in the local header without
+	// a trailing data descriptor.
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	dst, err := w.CreateRaw(&zip.FileHeader{
+		Name: "route.xsh", Method: zip.Store, CRC32: crc32.ChecksumIEEE([]byte(full)),
+		CompressedSize64: uint64(len(full)), UncompressedSize64: uint64(len(full)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.Write([]byte(full)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	root := t.TempDir()
+	rows, err := Read([]string{fixture(t, root, "valid.xts", raw)})
+	if err != nil || len(rows) != 1 || rows[0].Problem != "" || !rows[0].NeedsJump || rows[0].Profile.Auth != "agent" {
+		t.Fatal("expected the complete stored session to require a jump choice")
+	}
+
+	first := fixture(t, root, "first.xsh", []byte(session8))
+	for name, modify := range map[string]func([]byte){
+		"local CRC":               func(b []byte) { b[14] ^= 1 },
+		"local compressed size":   func(b []byte) { b[18] ^= 1 },
+		"local uncompressed size": func(b []byte) { b[22] ^= 1 },
+		"hidden jump": func(b []byte) {
+			// The central directory describes a shorter, independently valid
+			// session ending immediately before the route setting.
+			central := b[bytes.Index(b, []byte("PK\x01\x02")):]
+			binary.LittleEndian.PutUint32(central[16:], crc32.ChecksumIEEE([]byte(prefix)))
+			binary.LittleEndian.PutUint32(central[20:], uint32(len(prefix)))
+			binary.LittleEndian.PutUint32(central[24:], uint32(len(prefix)))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := bytes.Clone(raw)
+			modify(bad)
+			reject(t, first, fixture(t, root, "conflict.xts", bad))
 		})
 	}
 }

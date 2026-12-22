@@ -203,6 +203,7 @@ func (b *batch) archive(f *os.File, size int64) bool {
 // accepting only single-disk, classic ZIP within the selection budget.
 func validZIPDirectory(raw []byte, budget int) bool {
 	const endLen, centralLen, localLen = 22, 46, 30
+	const dataDescriptorFlag = 1 << 3
 	if len(raw) < endLen || !bytes.HasPrefix(raw, []byte("PK\x03\x04")) {
 		return false
 	}
@@ -247,6 +248,11 @@ func validZIPDirectory(raw []byte, budget int) bool {
 			int(le.Uint16(local[26:])) != nameLen || body > len(local) ||
 			le.Uint32(dir[20:]) > uint32(len(local)-body) ||
 			!bytes.Equal(local[localLen:localLen+nameLen], dir[centralLen:centralLen+nameLen]) {
+			return false
+		}
+		// Without a data descriptor both headers must agree on CRC-32 and
+		// both sizes. A shorter central entry could hide a trailing route.
+		if le.Uint16(dir[8:])&dataDescriptorFlag == 0 && !bytes.Equal(local[14:26], dir[16:28]) {
 			return false
 		}
 		dir = dir[length:]
