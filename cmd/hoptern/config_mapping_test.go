@@ -295,3 +295,67 @@ func TestConfigRemovedFilter(t *testing.T) {
 		t.Fatal("deleted host left invisible filter")
 	}
 }
+
+func TestConfigDisabledJump(t *testing.T) {
+	a, w := fixtureWindow(t)
+	for _, directive := range []string{"ProxyJump=none", "ProxyJump none", "ProxyJump = NONE"} {
+		text := configHost + directive + "\n DynamicForward 1080\nHost none\n HostName 127.0.0.5\nHost fixture\n ProxyJump gateway\n"
+		reloadForwards(t, a, text)
+		p := a.sshConfigs[0]
+		if p.JumpID != "" || a.destination(p).Jump.ID != "" {
+			t.Errorf("%s enabled a hop", directive)
+		}
+		a.cloneProfile(p)
+		w.Frame()
+		if w.HasText("ProxyJump removed. Direct is selected. Choose Jump host to pick a saved profile.") {
+			t.Error("unexpected jump warning")
+		}
+		jumpClick(t, w, "Cancel")
+	}
+	text := configHost + " ProxyJump gate\n DynamicForward 1080\n"
+	reloadForwards(t, a, text)
+	r := a.sshConfigMappings[0]
+	run := &mappingRun{rule: r, target: a.destination(a.sshConfigs[0]), live: &remote.Mapping{}, cancel: func() {}}
+	a.runs[r.ID] = run
+	reloadForwards(t, a, strings.Replace(text, "ProxyJump gate", "ProxyJump=none", 1))
+	if !run.stopping || a.destination(a.sshConfigs[0]).Jump.ID != "" || len(a.sshConfigs) != 1 {
+		t.Fatal("did not retire previous jump route")
+	}
+}
+
+func TestConfigWildcardJump(t *testing.T) {
+	const text = `Host first
+ ProxyJump one@127.0.0.2:2222
+ DynamicForward 1080
+Host second
+ ProxyJump two@127.0.0.2:2223
+ DynamicForward 1081
+Host third
+ ProxyJump 127.0.0.9
+ DynamicForward 1082
+Host 127.0.0.* !127.0.0.9
+ HostName 127.0.0.3
+ User default
+ Port 2022
+Host 127.0.0.*
+ HostName 127.0.0.6
+`
+	a, _ := fixtureWindow(t)
+	reloadForwards(t, a, text)
+	for i, r := range a.sshConfigMappings {
+		target := a.destination(a.sshConfigs[i])
+		if i < 2 && (target.Jump.Host != "127.0.0.3" || target.Jump.Port != 2222+i || target.Jump.User != []string{"one", "two"}[i]) || i == 2 && target.Jump.Host != "127.0.0.6" {
+			t.Error("wrong wildcard hop", i)
+		}
+		a.runs[r.ID] = &mappingRun{rule: r, target: target, live: &remote.Mapping{}, cancel: func() {}}
+	}
+	reloadForwards(t, a, strings.Replace(text, "127.0.0.3", "127.0.0.4", 1))
+	if len(a.sshConfigMappings) != 3 {
+		t.Fatal("unexpected forwards")
+	}
+	for i, r := range a.sshConfigMappings {
+		if a.runs[r.ID].stopping != (i < 2) {
+			t.Error("wrong cancellation after wildcard hop change", i)
+		}
+	}
+}

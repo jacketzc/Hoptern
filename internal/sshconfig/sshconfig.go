@@ -102,7 +102,7 @@ func LoadWithForwards(path string) ([]profile.Profile, map[string][]Forward, err
 		gateway, found := byName[alias]
 		if !found {
 			// Preserve the generated alias for a hop without its own Host.
-			gateway.profile = makeProfile(alias, nil)
+			gateway.profile = makeProfile(alias, resolve(alias, blocks))
 			if uses[alias] == 1 {
 				applyJump(&gateway.profile, user, port)
 			}
@@ -299,6 +299,11 @@ func makeProfile(alias string, values map[string]string) profile.Profile {
 }
 
 func parseJump(value string) (alias, user string, port int) {
+	// Resolve the first value before interpreting "none", so a later
+	// wildcard default cannot re-enable a disabled jump.
+	if strings.EqualFold(value, "none") {
+		return "", "", 0
+	}
 	first := strings.TrimSpace(strings.Split(value, ",")[0])
 	if i := strings.LastIndex(first, "@"); i >= 0 {
 		user, first = first[:i], first[i+1:]
