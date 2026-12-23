@@ -31,6 +31,8 @@ type Backup struct {
 	Mappings        []Mapping         `json:",omitempty"`
 	References      map[string]string `json:",omitempty"`
 	Preferences     *Settings         `json:",omitempty"`
+	// Selection metadata stays local to the import, outside the wire format.
+	implicitJumps []string
 }
 
 type backupProfile struct {
@@ -222,7 +224,7 @@ func (b Backup) Subset(ids map[string]bool, prefix string, flatten bool) (Backup
 	if err != nil {
 		return Backup{}, nil, err
 	}
-	out := Backup{Version: b.Version}
+	out := Backup{Version: b.Version, implicitJumps: slices.Clone(added)}
 	if b.Preferences != nil {
 		s := portableSettings(*b.Preferences)
 		out.Preferences = &s
@@ -477,6 +479,14 @@ func (b Backup) Plan(base Data, policy DuplicatePolicy) (ImportPlan, error) {
 			}
 		}
 		p.ID, p.JumpID = ids[source], ids[p.JumpID]
+		if p.KeyPath != "" && slices.Contains(b.implicitJumps, source) {
+			// An archived path can itself grant access to an existing local
+			// key, even through an alias. Never assign it to a dependency
+			// unless the same login already has that exact local binding.
+			if old, ok := base.Find(p.ID); !ok || base.Binding(old) != base.Binding(p) {
+				p.Auth, p.AuthHint, p.KeyPath = "pending", "key", ""
+			}
+		}
 		next = next.With(p, false)
 	}
 	for _, id := range b.Favorites {

@@ -7,10 +7,10 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/archive"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"golang.org/x/crypto/ssh"
@@ -121,6 +121,43 @@ func TestImportJumpKeyConsent(t *testing.T) {
 	if r := v.request(); len(r.keys) != 0 || len(r.auth) != 0 || required().keySources != "" {
 		t.Fatal("configuration-only import retained key material")
 	}
+
+	// Hold preview calculation while several edits replace its queued
+	// snapshot. Import must check the current selection against the old
+	// confirmation even before the latest preview can reset the checkbox.
+	a, w := fixtureWindow(t)
+	v.configOnly.Set(false)
+	v.previewBusy = true
+	policies := []string{"Skip", "Rename", "Overwrite"}
+	policy := ui.NewSignal(policies[0])
+	a.show(&dialog{form: true, build: func() { a.importRows(v, policy, policies, nil) }})
+	w.Frame()
+	for _, checked := range []bool{true, false, true} {
+		v.checked["J"].Set(checked)
+		w.Frame()
+	}
+	if v.pendingPreview == nil || !v.keyConsent.Peek() {
+		t.Fatal("expected queued preview and original approval")
+	}
+	problem := ui.NewSignal(message{})
+	a.applyBackup(v.snapshot(), profile.Skip, nil, problem, v.request())
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && a.writing; {
+		w.Frame()
+		time.Sleep(time.Millisecond)
+	}
+	if a.writing || problem.Peek().text != "Confirm key protection or public listeners in the preview" || len(a.data.Profiles) != 0 {
+		t.Fatal("immediate submission was not stopped by the stale approval")
+	}
+	run := v.pendingPreview
+	v.pendingPreview = nil
+	run()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && v.previewBusy; {
+		w.Frame()
+		time.Sleep(time.Millisecond)
+	}
+	if v.previewBusy || v.keyConsent.Peek() || v.required.Peek() != required() {
+		t.Fatal("latest preview did not revoke the stale approval")
+	}
 }
 
 func TestImportJumpPreview(t *testing.T) {
@@ -162,10 +199,88 @@ func TestImportJumpPreview(t *testing.T) {
 	if err := w.Click("Import"); err != nil {
 		t.Fatal(err)
 	}
-	wait(func() bool { return !a.writing && !a.modal.Peek() })
-	if len(a.tabs) != 0 || len(a.runs) != 0 || len(a.data.Profiles) != 2 || !strings.Contains(a.notice.Peek().text, "Passwords or passphrases 0 · Key links 0") {
+	wait(func() bool { return !a.writing && w.HasText("Profiles saved 2 (pending 1)") })
+	if len(a.tabs) != 0 || len(a.runs) != 0 || len(a.data.Profiles) != 2 || !w.HasText("Passwords or passphrases 0 · Key links 0") {
 		t.Fatal("incorrect import result or unexpected connection")
 	}
+}
+
+func TestImportJumpReexport(t *testing.T) {
+	dir, root := t.TempDir(), t.TempDir()
+	base, lock, err := profile.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Close()
+	path := localImportKey(t, "shared.pem", false)
+	key, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyID := archive.KeyID(key)
+	src := jumpImportSource()
+	src.Keys = map[string][]byte{keyID: key}
+	for i, p := range src.Backup.Profiles {
+		src.Backup.Profiles[i].Auth, src.Backup.Profiles[i].KeyPath = "key", path
+		src.Auth[p.ID] = archive.Secret{KeyID: keyID}
+	}
+	original, req := jumpImportPlan(t, newImportView(src), base, profile.Skip)
+	var journal restoreJournal
+	vault := &restoreVault{}
+	saved, err := journal.commit(req, dir, root, vault)
+	if err != nil || len(journal.Keys) != 1 {
+		t.Fatal("initial shared key restore failed", err)
+	}
+	jump, target := original.IDs["J"], original.IDs["T"]
+	local, _ := saved.Find(jump)
+	src.Backup = saved.Backup(profile.BackupParts{Profiles: true})
+	src.Auth = map[string]archive.Secret{jump: {KeyID: keyID}, target: {KeyID: keyID}}
+	v := newImportView(src)
+	v.checked[jump].Set(false)
+	for _, mode := range []profile.DuplicatePolicy{profile.Skip, profile.Overwrite} {
+		plan, _ := jumpImportPlan(t, v, saved, mode)
+		if p, ok := plan.Data.Find(jump); !ok || p.KeyPath != local.KeyPath || p.Method() != "key" {
+			t.Fatal("unchanged local jump lost its confirmed key")
+		}
+	}
+	for _, alias := range []bool{false, true} {
+		if alias {
+			sep := string(os.PathSeparator)
+			v.src.Backup.Profiles[0].KeyPath = filepath.Dir(local.KeyPath) + sep + "." + sep + filepath.Base(local.KeyPath)
+		}
+		plan, req := jumpImportPlan(t, v, saved, profile.Rename)
+		d, err := journal.commit(req, dir, root, vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, _ := d.Find(plan.IDs[jump])
+		p, _ := d.Find(plan.IDs[target])
+		if j.ID == "" || j.KeyPath != "" || j.Method() != "pending" || j.AuthHint != "key" {
+			t.Errorf("renamed implicit jump inherited a usable private key (alias %t)", alias)
+		}
+		if p.JumpID != j.ID || p.KeyPath != local.KeyPath || len(journal.Keys) != 1 || len(vault.put) != 0 {
+			t.Fatal("target lost key reuse or jump route")
+		}
+	}
+}
+
+func TestImportJumpDuplicateBadge(t *testing.T) {
+	a, w := fixtureWindow(t)
+	src := jumpImportSource()
+	delete(src.Auth, "T")
+	a.data = a.data.With(profile.Profile{ID: "local", Name: "Gateway", Host: "127.0.0.1", Port: 2221, User: "jump", Auth: "password"}, false)
+	src.Backup.Profiles[0].Name = " Gateway "
+	a.previewImport(src, nil)
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		w.Frame()
+		if w.HasText("Duplicates 1") && w.HasText("Passwords or passphrases 0") {
+			if w.HasText("Includes authentication data") {
+				t.Fatal("skipped jump advertised authentication data")
+			}
+			return
+		}
+	}
+	t.Fatal("duplicate preview did not settle")
 }
 
 func jumpImportPlan(t *testing.T, v *importView, base profile.Data, mode profile.DuplicatePolicy) (profile.ImportPlan, writeRequest) {
@@ -283,7 +398,7 @@ func TestImportJumpCredentials(t *testing.T) {
 					t.Fatal("missing profile")
 				}
 				if source == "J" && !tc.checkJump {
-					if p.CredentialRef != "" || p.Binding != "" || p.KeyPath != input.Backup.Profiles[0].KeyPath {
+					if p.CredentialRef != "" || p.Binding != "" || p.KeyPath != "" || tc.jumpKey && (p.Auth != "pending" || p.AuthHint != "key") {
 						t.Error("unchecked jump acquired a credential or managed key")
 					}
 					continue

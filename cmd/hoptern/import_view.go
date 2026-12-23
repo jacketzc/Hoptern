@@ -67,6 +67,10 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 		req := v.request()
 		sel := v.snapshot()
 		base := a.data
+		badges := make(map[string]*ui.Signal[bool], len(req.auth))
+		for id := range req.auth {
+			badges[id] = ui.NewSignal(false)
+		}
 		summary := ui.NewSignal(a.tr("正在计算…", "Calculating…"))
 		ui.Text(summary.Get).Style(s.Width(s.Fill))
 		// Coalesce rapid selection changes. At most one plan per dialog is
@@ -92,6 +96,10 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 						v.expose.Set(false)
 						v.keyConsent.Set(false)
 						v.required.Set(required)
+					}
+					for src, badge := range badges {
+						id := plan.IDs[src]
+						badge.Set(err == nil && (secrets[id] != "" || keys[id] != nil))
 					}
 					switch {
 					case v.src.xshell && len(sel.ids) == 0:
@@ -158,13 +166,9 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			if p.JumpID != "" {
 				status = append(status, a.tr("经由 ", "via ")+names[p.JumpID])
 			}
-			_, includeAuth := req.auth[p.ID]
 			for _, q := range a.data.Profiles {
-				if q.ID == p.ID || q.Group == group && q.Name == p.Name {
+				if q.ID == p.ID || q.Group == group && q.Name == strings.TrimSpace(p.Name) {
 					status = append(status, policy.Peek())
-					if mode == profile.Skip || mode == profile.Overwrite && !req.replace {
-						includeAuth = false
-					}
 					break
 				}
 				if q.Host == p.Host && q.Port == p.Port && q.User == p.User && q.Name != p.Name {
@@ -177,9 +181,6 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			if version := v.src.xshellRows[p.ID].version; version != "" {
 				status = append(status, "Xshell "+version)
 			}
-			if includeAuth {
-				status = append(status, a.tr("含认证数据", "Includes authentication data"))
-			}
 			label := fmt.Sprintf("%s · /%s · %s@%s:%d · %s · %s", p.Name, group, p.User, p.Host, p.Port, auth, strings.Join(status, ", "))
 			if v.src.xshell {
 				address := fmt.Sprintf("%s:%d", p.Host, p.Port)
@@ -188,7 +189,20 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				}
 				label = strings.TrimPrefix(group+"/"+p.Name, "/") + " · " + address + " · " + strings.Join(status, " · ")
 			}
-			ui.Checkbox(v.checked[p.ID], label).Tooltip(label).Style(s.Width(s.Fill))
+			row := func(text string) {
+				ui.Checkbox(v.checked[p.ID], text).Tooltip(text).Style(s.Width(s.Fill))
+			}
+			if badge := badges[p.ID]; badge != nil {
+				ui.Dynamic(func() {
+					if badge.Get() {
+						row(label + ", " + a.tr("含认证数据", "Includes authentication data"))
+					} else {
+						row(label)
+					}
+				})
+			} else {
+				row(label)
+			}
 			if local != nil && v.checked[p.ID].Peek() {
 				a.xshellKeyChoice(local, p.ID)
 			}
