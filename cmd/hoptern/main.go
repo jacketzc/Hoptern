@@ -30,6 +30,8 @@ type app struct {
 	fileRoutes                       map[string]remote.Target
 	filePool                         *remote.FilePool
 	sshConfigs                       []profile.Profile
+	sshConfigMappings                []profile.Mapping
+	sshConfigApproved                map[string]string
 	sshConfigFolded                  bool
 	recentExpanded                   *ui.Signal[bool]
 	queue                            *transfer.Manager
