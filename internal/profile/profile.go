@@ -195,11 +195,22 @@ func Load(dir string) (Data, *os.File, error) {
 		var saved Data
 		// Pre-fill only new fields. Missing legacy dimensions still fail validation.
 		saved.Settings.RestoreWindow = true
-		saved.Settings.Tray, saved.Settings.HideOnClose = trayDefault, trayDefault
-		e = json.Unmarshal(b, &saved)
+		saved.Settings.Tray = trayDefault
+		// Only default a missing hide preference when the tray is enabled.
+		// Keep explicit choices separate from the defaults for new profiles.
+		var input struct {
+			*Data
+			Settings struct {
+				*Settings
+				HideOnClose *bool
+			}
+		}
+		input.Data, input.Settings.Settings = &saved, &saved.Settings
+		e = json.Unmarshal(b, &input)
 		if e == nil {
-			if !saved.Settings.Tray {
-				saved.Settings.HideOnClose = false
+			saved.Settings.HideOnClose = trayDefault && saved.Settings.Tray
+			if input.Settings.HideOnClose != nil {
+				saved.Settings.HideOnClose = *input.Settings.HideOnClose
 			}
 			if saved.Settings.GlobalTransfers == 0 && saved.Settings.HostTransfers == 0 && saved.Settings.Notifications == "" {
 				saved.Settings.GlobalTransfers, saved.Settings.HostTransfers, saved.Settings.Notifications = 4, 2, "batch"

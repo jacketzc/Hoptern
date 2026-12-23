@@ -137,10 +137,13 @@ func TestTrayPreferences(t *testing.T) {
 	for _, tc := range []struct {
 		fields string
 		tray   bool
+		hide   bool
 	}{
-		{`"Tray":false`, false},
-		{`"Tray":true,"HideOnClose":false`, true},
-		{`"HideOnClose":false`, runtime.GOOS == "windows"},
+		{`"Tray":false`, false, false},
+		{`"Tray":true`, true, runtime.GOOS == "windows"},
+		{`"Tray":false,"HideOnClose":true`, false, true},
+		{`"Tray":true,"HideOnClose":false`, true, false},
+		{`"HideOnClose":false`, runtime.GOOS == "windows", false},
 	} {
 		dir := t.TempDir()
 		raw := `{"Version":2,"Settings":{"Zoom":100,"Points":12,` + tc.fields + `}}`
@@ -152,7 +155,7 @@ func TestTrayPreferences(t *testing.T) {
 			t.Fatal(err)
 		}
 		lock.Close()
-		if d.Settings.Tray != tc.tray || d.Settings.HideOnClose {
+		if d.Settings.Tray != tc.tray || d.Settings.HideOnClose != tc.hide {
 			t.Errorf("unexpected close behavior for %s", tc.fields)
 		}
 	}
