@@ -72,12 +72,13 @@ func TestZIPKeyFilenames(t *testing.T) {
 		member{"UserKeys/.pri", "opaque", 0},
 		member{"a.xsh", auth + "team..pri", 0},
 		member{"b.xsh", auth + "team .pri", 0},
-		member{"c.xsh", auth + "sample.pri", 0})
+		member{"c.xsh", auth + "sample.pri", 0},
+		member{"d.xsh", auth + "team.", 0})
 	rows, count, err := ReadPreview([]string{fixture(t, t.TempDir(), "keys.xts", raw)})
-	if err != nil || count != 4 || len(rows) != 3 {
-		t.Fatalf("expected four keys and three sessions, got %d, %d, %v", count, len(rows), err)
+	if err != nil || count != 4 || len(rows) != 4 {
+		t.Fatalf("expected four keys and four sessions, got %d, %d, %v", count, len(rows), err)
 	}
-	for i, want := range []int{1, 1, 2} {
+	for i, want := range []int{1, 1, 2, 1} {
 		if rows[i].Evidence.KeyMatches != want || (rows[i].Profile.AuthHint == "key") != (want == 1) {
 			t.Errorf("wrong key match for session %d", i)
 		}

@@ -140,7 +140,8 @@ func (a *authFields) observe(key, value string, keys map[string]int) {
 		a.Passphrase = true
 	case "userkey":
 		a.UserKey = true
-		if len(value) > 4096 || !validName(value) {
+		// The label can end in a dot even though the filename cannot.
+		if len(value) > 4096 || value == "." || value == ".." || !validName(value+".pri") {
 			a.ambiguous = true
 			a.KeyUnresolved = true
 			return
