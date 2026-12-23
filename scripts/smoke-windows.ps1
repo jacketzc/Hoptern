@@ -47,6 +47,10 @@ function Test-HopternLaunch([string]$Directory, [scriptblock]$WhileRunning) {
         LOCALAPPDATA = "$homeDir\Local"
         MYGO_GHOSTTY_VT = $null
     }
+    # CloseMainWindow must exit even when the runner has a working tray.
+    $config = Join-Path $environment.APPDATA 'Hoptern'
+    New-Item -ItemType Directory -Path $config -Force | Out-Null
+    Set-Content -LiteralPath "$config\profiles.json" -Encoding utf8NoBOM -Value '{"Version":2,"Settings":{"Zoom":100,"Points":12,"Tray":true,"HideOnClose":false}}'
     $app = Start-Process "$Directory\Hoptern.exe" -WorkingDirectory $homeDir -Environment $environment -PassThru
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -62,7 +66,7 @@ function Test-HopternLaunch([string]$Directory, [scriptblock]$WhileRunning) {
             }
         }
         if ($app.Modules.FileName -notcontains "$Directory\ghostty-vt.dll" -or
-            !(Test-Path "$homeDir\Local\Hoptern\Cache") -or !(Test-Path "$homeDir\Roaming\Hoptern")) {
+            !(Test-Path "$homeDir\Local\Hoptern\Cache") -or !(Test-Path -LiteralPath "$config\lock")) {
             throw 'Hoptern did not use the bundled DLL and isolated user stores'
         }
         if ($WhileRunning) {

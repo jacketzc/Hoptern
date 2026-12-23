@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -158,7 +159,11 @@ func (d Data) With(p Profile, remove bool) Data {
 
 // Keep an exclusive lock for the application lifetime to prevent lost updates.
 func Load(dir string) (Data, *os.File, error) {
-	d := Data{Version: 2, Settings: Settings{Zoom: 100, Points: 12, RestoreWindow: true, GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch"}}
+	const trayDefault = runtime.GOOS == "windows"
+	d := Data{Version: 2, Settings: Settings{
+		Zoom: 100, Points: 12, RestoreWindow: true, Tray: trayDefault, HideOnClose: trayDefault,
+		GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch",
+	}}
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return d, nil, e
 	}
@@ -190,8 +195,12 @@ func Load(dir string) (Data, *os.File, error) {
 		var saved Data
 		// Pre-fill only new fields. Missing legacy dimensions still fail validation.
 		saved.Settings.RestoreWindow = true
+		saved.Settings.Tray, saved.Settings.HideOnClose = trayDefault, trayDefault
 		e = json.Unmarshal(b, &saved)
 		if e == nil {
+			if !saved.Settings.Tray {
+				saved.Settings.HideOnClose = false
+			}
 			if saved.Settings.GlobalTransfers == 0 && saved.Settings.HostTransfers == 0 && saved.Settings.Notifications == "" {
 				saved.Settings.GlobalTransfers, saved.Settings.HostTransfers, saved.Settings.Notifications = 4, 2, "batch"
 				saved.LegacyRate = true

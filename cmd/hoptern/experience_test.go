@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -267,6 +268,9 @@ func TestPreferencePages(t *testing.T) {
 	a, w := fixtureWindow(t)
 	a.settings()
 	w.Frame()
+	if runtime.GOOS == "windows" && (!w.Checked("Enable system tray") || !w.Checked("Hide to tray when closing the window")) {
+		t.Fatal("Windows tray preferences should start checked")
+	}
 	if !w.HasText("Tray unavailable") {
 		t.Fatal("missing fallback explanation")
 	}
