@@ -35,6 +35,9 @@ type importView struct {
 	previewBusy                                  bool
 	pendingPreview                               func()
 	checked                                      map[string]*ui.Signal[bool]
+	localKeys                                    *ui.Signal[*xshellKeys]
+	pickingKeys                                  *ui.Signal[bool]
+	keyWarning                                   *ui.Signal[string]
 	prefix                                       *ui.Signal[string]
 	flat, replaceSecrets, configOnly, keyConsent *ui.Signal[bool]
 }
@@ -47,6 +50,7 @@ func newImportView(src importSource) *importView {
 	v := &importView{
 		required: ui.NewSignal(importApprovals{}), expose: ui.NewSignal(false),
 		src: src, checked: map[string]*ui.Signal[bool]{},
+		localKeys: ui.NewSignal[*xshellKeys](nil), pickingKeys: ui.NewSignal(false), keyWarning: ui.NewSignal(""),
 		prefix: ui.NewSignal(prefix), flat: ui.NewSignal(false),
 		replaceSecrets: ui.NewSignal(false), configOnly: ui.NewSignal(false), keyConsent: ui.NewSignal(false),
 	}
@@ -65,6 +69,14 @@ type importSelection struct {
 
 func (v *importView) snapshot() importSelection {
 	b := v.src.Backup
+	if keys := v.localKeys.Peek(); keys != nil {
+		b.Profiles = slices.Clone(b.Profiles)
+		for i, p := range b.Profiles {
+			if choice := keys.byID[p.ID]; choice != nil {
+				b.Profiles[i].KeyPath = choice.Peek()
+			}
+		}
+	}
 	ids := map[string]bool{}
 	for id := range b.References {
 		ids[id] = true
@@ -83,6 +95,7 @@ func (sel importSelection) selection() (profile.Backup, error) {
 }
 
 type importCredentials struct {
+	localKeyIDs   map[string]string
 	confirmed     importApprovals
 	auth          map[string]archive.Secret
 	keys          map[string][]byte
@@ -93,6 +106,9 @@ type importCredentials struct {
 
 func (v *importView) request() importCredentials {
 	r := importCredentials{xshell: v.src.xshell, failed: len(v.src.failed), replace: v.replaceSecrets.Peek()}
+	if keys := v.localKeys.Peek(); keys != nil {
+		r.localKeyIDs = keys.digests
+	}
 	r.total = len(v.checked)
 	if v.expose.Peek() {
 		r.confirmed.listeners = v.required.Peek().listeners

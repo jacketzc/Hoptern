@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
@@ -34,15 +35,16 @@ func (a *app) xshellAuthStatus(e xshell.AuthEvidence) []string {
 	return status
 }
 
-func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []string) {
+func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []string, pickKeys func(mygo.OpenDialogOptions) ([]string, error)) {
 	if v.src.xshell {
 		if v.src.sourceName != "" {
 			ui.Text(v.src.sourceName).Tooltip(v.src.sourceName).Style(s.SingleLine(true), s.Width(s.Fill), s.FontWeight(s.Semibold))
 		}
-		ui.Text(a.tr("SSH 会话默认直连。需要跳板机时，请在连接前编辑会话。导入不会联网，也不会迁移密码、私钥或口令。", "SSH sessions default to Direct. Edit the session before connecting if it needs a jump host. Import opens no connections and skips credentials.")).Style(s.Width(s.Fill))
+		ui.Text(a.tr("默认直连，导入不会联网。需要跳板机时请先编辑。密码和私钥口令可在首次打开时填写并选择记住。", "Sessions default to Direct. Import never connects. Edit before connecting if you need a jump host. Enter and optionally save credentials on first use.")).Style(s.Width(s.Fill))
 		if v.src.privateKeys > 0 {
-			ui.Text(fmt.Sprintf(a.tr("归档中有 %d 个 .pri 文件，仅按名称匹配。使用私钥时请选择本机 OpenSSH 私钥。", "Archived .pri files (%d) are matched by name only. Choose a local OpenSSH key on first use."), v.src.privateKeys)).Style(s.Width(s.Fill), s.TextColor(formHint))
+			ui.Text(fmt.Sprintf(a.tr("归档中有 %d 个 .pri 文件，仅按名称匹配，不导入内容。", "Archived .pri files (%d) are matched by name only. Their contents are not imported."), v.src.privateKeys)).Style(s.Width(s.Fill), s.TextColor(formHint))
 		}
+		a.xshellKeyPicker(v, pickKeys)
 	}
 	formField(a.tr("目标分组", "Group"), v.prefix).Placeholder(a.tr("留空放在根目录", "Leave blank for root"))
 	ui.Checkbox(v.flat, a.tr("放到同一分组", "Flatten hierarchy"))
@@ -53,6 +55,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 		a.importChecks(v.checked)
 	}
 	ui.Dynamic(func() {
+		local := v.localKeys.Get()
 		v.prefix.Get()
 		v.flat.Get()
 		for _, c := range v.checked {
@@ -180,6 +183,9 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				label = strings.TrimPrefix(group+"/"+p.Name, "/") + " · " + address + " · " + strings.Join(status, " · ")
 			}
 			ui.Checkbox(v.checked[p.ID], label).Tooltip(label).Style(s.Width(s.Fill))
+			if local != nil && v.checked[p.ID].Peek() {
+				a.xshellKeyChoice(local, p.ID)
+			}
 		}
 	})
 }

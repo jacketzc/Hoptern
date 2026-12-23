@@ -153,6 +153,10 @@ func (a *app) reviewBackup(b profile.Backup, _ profile.BackupSummary, missing []
 }
 
 func (a *app) previewImport(src importSource, missing []backupPath) {
+	a.previewWithPicker(src, missing, mygo.Dialog.Open)
+}
+
+func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys func(mygo.OpenDialogOptions) ([]string, error)) {
 	b := src.Backup
 	if src.xshell && len(b.Profiles) == 0 {
 		page := ui.NewSignal(0)
@@ -201,7 +205,7 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 				}
 				return
 			}
-			a.importRows(view, policy, policies)
+			a.importRows(view, policy, policies, pickKeys)
 			if !src.xshell {
 				ui.Text(a.tr("导入后不会连接。导入的映射不自动启动。", "Import opens no connections. Imported mappings have automatic start disabled.")).Style(s.TextColor(formHint), s.Width(s.Fill))
 			}
@@ -251,7 +255,10 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 		formFooter(func() {
 			formMessage(problem)
 			a.cancelButton()
-			primaryAction(a.tr("导入", "Import")).OnClick(func() {
+			primaryAction(a.tr("导入", "Import")).Disabled(view.pickingKeys.Get).OnClick(func() {
+				if view.pickingKeys.Peek() {
+					return
+				}
 				mode := profile.DuplicatePolicy(slices.Index(policies, policy.Peek()))
 				if mode == profile.Overwrite && !overwrite.Peek() || usePrefs.Peek() && !trust.Peek() {
 					problem.Set(failure(a.tr("请先确认上方选项", "Confirm the options above first")))
@@ -408,6 +415,7 @@ func (a *app) applyBackup(sel importSelection, mode profile.DuplicatePolicy, pat
 		if err == nil {
 			err = validateImport(next)
 		}
+		changedKey := err == nil && !req.localKeysUnchanged(b, plan)
 		secrets, keys := req.resolve(plan, base)
 		required := approvals(plan, base, keys)
 		guard := guardRestore(next, secrets, keys)
@@ -418,14 +426,16 @@ func (a *app) applyBackup(sel importSelection, mode profile.DuplicatePolicy, pat
 				problem.Set(failure(a.tr("请在预览中确认私钥保护或对外监听地址", "Confirm key protection or public listeners in the preview")))
 				return
 			}
-			if err != nil || !sameImportBase(base, a.data) || a.importBusy(guard) {
+			if err != nil || changedKey || !sameImportBase(base, a.data) || a.importBusy(guard) {
 				a.writing = false
 				a.save() // Flush any recent connections queued during validation.
 				text := a.tr("请检查路径、设置和引用，或选择重命名副本。", "Check paths, preferences and references, or rename copies.")
 				if req.xshell {
 					text = a.tr("请检查分组和重复项，或选择重命名副本。", "Check the group and duplicates, or choose Rename copies.")
 				}
-				if err == nil {
+				if changedKey {
+					text = a.tr("所选私钥已变化或不可用。请重新选择或清除关联。", "A selected key changed or is unavailable. Reselect or clear the keys.")
+				} else if err == nil {
 					text = a.tr("请先停止受影响的会话、任务和自动映射。", "Stop affected sessions, tasks and automatic mappings first.")
 				}
 				problem.Set(failure(text))

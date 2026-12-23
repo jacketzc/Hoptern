@@ -170,7 +170,13 @@ func (d *Data) migrate() error {
 			return Invalid
 		}
 		switch p.Method() {
-		case "password", "agent", "interactive", "pending":
+		case "pending":
+			// A draft can prefill an explicitly selected key in the editor.
+			// Method remains pending until the user completes setup.
+			if p.KeyPath != "" && p.AuthHint != "key" {
+				return Invalid
+			}
+		case "password", "agent", "interactive":
 			if p.KeyPath != "" {
 				return Invalid
 			}

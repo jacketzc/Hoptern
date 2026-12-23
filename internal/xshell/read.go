@@ -27,6 +27,9 @@ import (
 // Version retains the numeric source version. Problem is empty or one of
 // encoding, malformed, version, protocol, port, address and timing.
 type Record struct {
+	// KeyLabel and Archive are temporary grouping hints, never paths.
+	KeyLabel         KeyLabel
+	Archive          int
 	Profile          profile.Profile
 	Evidence         AuthEvidence
 	Version          string
@@ -55,6 +58,7 @@ var errSource = errors.New("unsafe, unreadable or unsupported Xshell source; sel
 
 type batch struct {
 	records     []Record
+	archiveID   int
 	privateKeys int
 	entries     int
 	input       int64
@@ -218,6 +222,7 @@ func (b *batch) archive(f *os.File, size int64) bool {
 	}
 	// Xtransport may list sessions before their keys. Keep the index local
 	// to this archive even when multiple exports are selected together.
+	b.archiveID++
 	for _, file := range sessions {
 		r, err := file.entry.Open()
 		if err != nil {
@@ -312,6 +317,9 @@ func (b *batch) session(r io.Reader, group, base string, entry *zip.File, keys m
 	source := profile.Profile{ID: rand.Text(), Name: name, Group: group, Port: 22}
 	rec := Record{Profile: source}
 	rec.Problem = rec.parse(raw, keys)
+	if entry != nil && rec.KeyLabel != (KeyLabel{}) {
+		rec.Archive = b.archiveID
+	}
 	if rec.Problem != "" {
 		// Only display source metadata for a rejected record.
 		rec = Record{Profile: source, Problem: rec.Problem, Version: rec.Version}

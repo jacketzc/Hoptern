@@ -2,6 +2,7 @@ package xshell
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"strconv"
 	"strings"
@@ -111,10 +112,17 @@ func routeSetting(key, value string) bool {
 	return true
 }
 
-// Keep only field presence and a count of filename matches. Never resolve a
-// path or retain a substring of the original session in a preview.
+// KeyLabel compares names without retaining a source path or session text.
+// It does not identify or authenticate a cryptographic key.
+type KeyLabel [sha256.Size]byte
+
+func Label(name string) KeyLabel {
+	return sha256.Sum256([]byte(strings.ToLower(name)))
+}
+
 type authFields struct {
 	AuthEvidence
+	label     KeyLabel
 	seen      map[string]bool
 	ambiguous bool
 }
@@ -152,6 +160,12 @@ func (a *authFields) observe(key, value string, keys map[string]int) {
 		a.KeyMatches = keys[name+".pri"]
 		if strings.HasSuffix(name, ".pri") {
 			a.KeyMatches += keys[name]
+			if keys[name+".pri"] == 0 {
+				name = strings.TrimSuffix(name, ".pri")
+			}
+		}
+		if name != "" {
+			a.label = Label(name)
 		}
 	}
 }
@@ -297,6 +311,9 @@ func (r *Record) parse(raw []byte, keys map[string]int) string {
 		if values["method"] == "" {
 			p.AuthHint = fields.hint()
 		}
+	}
+	if (p.Auth == "key" || p.AuthHint == "key") && !fields.ambiguous && fields.KeyMatches <= 1 {
+		r.KeyLabel = fields.label
 	}
 	return ""
 }

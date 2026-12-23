@@ -18,6 +18,8 @@ type xshellPreview struct {
 	version          string
 	evidence         xshell.AuthEvidence
 	hasRouteSettings bool
+	keyLabel         xshell.KeyLabel
+	archive          int
 }
 
 type importSource struct {
@@ -40,12 +42,17 @@ func fromXshell(records []xshell.Record) importSource {
 		}
 		// Show discarded route settings before import. Leave JumpID and
 		// RoutePending unset so even incomplete sessions start on Direct.
-		src.xshellRows[p.ID] = xshellPreview{r.Version, r.Evidence, r.HasRouteSettings}
+		src.xshellRows[p.ID] = xshellPreview{
+			version: r.Version, evidence: r.Evidence, hasRouteSettings: r.HasRouteSettings,
+			keyLabel: r.KeyLabel, archive: r.Archive,
+		}
 		row := profile.BackupProfile{
 			ID: p.ID, Name: p.Name, Group: p.Group, Host: p.Host, User: p.User, Port: p.Port,
 			Auth: p.Auth, AuthHint: p.AuthHint, Keepalive: p.Keepalive, Timeout: p.Timeout,
 		}
-		if r.NeedsAuth || p.User == "" || p.Auth == "" || p.Auth == "key" {
+		// Open the editor once for password and key logins so the user
+		// can opt into the vault. No secret comes from the source.
+		if r.NeedsAuth || p.User == "" || p.Auth == "" || p.Auth == "key" || p.Auth == "password" {
 			row.Auth = "pending"
 			if p.Auth != "pending" {
 				row.AuthHint = p.Auth

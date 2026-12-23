@@ -342,8 +342,8 @@ func TestImportTreeDrop(t *testing.T) {
 	if len(a.data.Profiles) != 1 || a.data.Profiles[0].Group != "Xshell" || len(a.tabs) != 0 {
 		t.Fatal("unexpected drop result")
 	}
-	if p := a.data.Profiles[0]; p.Auth != "password" || p.RoutePending || p.JumpID != "" {
-		t.Fatal("an ignored Xshell jump should not require additional setup")
+	if p := a.data.Profiles[0]; p.Auth != "pending" || p.AuthHint != "password" || p.RoutePending || p.JumpID != "" {
+		t.Fatal("only the password should require setup, with Direct preselected")
 	}
 }
 

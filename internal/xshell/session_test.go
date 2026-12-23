@@ -97,7 +97,7 @@ func TestSelectedFiles(t *testing.T) {
 	}
 	want := []Record{
 		{Version: "7.0", Evidence: AuthEvidence{Password: true, Passphrase: true, UserKey: true}, Profile: profile.Profile{ID: got[0].Profile.ID, Name: "同名", Host: "node.invalid", Port: 2222, User: "测试", Auth: "password", Timeout: 10, Keepalive: 60}},
-		{Version: "8.0.1", Evidence: AuthEvidence{UserKey: true}, NeedsAuth: true, Profile: profile.Profile{ID: got[1].Profile.ID, Name: "同名", Host: "2001:db8::1", Port: 22, Auth: "key"}},
+		{Version: "8.0.1", KeyLabel: Label("ignored"), Evidence: AuthEvidence{UserKey: true}, NeedsAuth: true, Profile: profile.Profile{ID: got[1].Profile.ID, Name: "同名", Host: "2001:db8::1", Port: 22, Auth: "key"}},
 	}
 	for i := range want {
 		if got[i] != want[i] {
