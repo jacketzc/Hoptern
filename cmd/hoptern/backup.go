@@ -211,7 +211,11 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 					if len(src.Auth) > 0 {
 						ui.Checkbox(view.replaceSecrets, a.tr("同时覆盖已有连接的凭据和私钥", "Also replace credentials and keys on existing profiles"))
 					}
-					ui.Checkbox(overwrite, a.tr("确认覆盖重复项。身份变更将解除原凭据绑定。", "Overwrite duplicates and retire credentials if identity changes."))
+					confirm := a.tr("确认覆盖重复项。身份变更将解除原凭据绑定。", "Overwrite duplicates and retire credentials if identity changes.")
+					if src.xshell {
+						confirm = a.tr("确认覆盖重复项并改为直连，移除原跳板设置。身份变更将解除原凭据绑定。", "Overwrite duplicates and switch to Direct, removing saved jump settings. Identity changes retire credentials.")
+					}
+					ui.Checkbox(overwrite, confirm).Style(s.Width(s.Fill))
 				}
 			})
 			ui.Dynamic(func() {

@@ -347,6 +347,46 @@ func TestImportTreeDrop(t *testing.T) {
 	}
 }
 
+func TestImportXshellOverwriteRoute(t *testing.T) {
+	a, w := fixtureWindow(t)
+	jump := profile.Profile{ID: "edge", Name: "Edge", Host: "edge.invalid", User: "test", Port: 22, Auth: "agent"}
+	saved := profile.Profile{ID: "local", Group: "Xshell", Name: "node", Host: "node.invalid", User: "test", Port: 22, Auth: "agent", JumpID: jump.ID}
+	a.data = a.data.With(jump, false).With(saved, false)
+	incoming := saved
+	incoming.ID, incoming.Group, incoming.JumpID = "incoming", "", ""
+	src := fromXshell([]xshell.Record{{Profile: incoming}})
+	b, err := newImportView(src).snapshot().selection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []profile.DuplicatePolicy{profile.Skip, profile.Rename, profile.Overwrite} {
+		plan, err := b.Plan(a.data, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, ok := plan.Data.Find(saved.ID)
+		if !ok || mode != profile.Overwrite && p.JumpID != jump.ID {
+			t.Fatal("lost the existing route without overwriting")
+		}
+		p, ok = plan.Data.Find(plan.IDs[incoming.ID])
+		if !ok || mode != profile.Skip && (p.JumpID != "" || p.RoutePending) {
+			t.Fatal("imported session did not default to Direct")
+		}
+	}
+	a.previewImport(src, nil)
+	w.Frame()
+	for _, label := range []string{"Skip", "Overwrite", "Import"} {
+		if err := w.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+	}
+	p, _ := a.data.Find(saved.ID)
+	if !w.HasText("switch to Direct, removing saved jump settings") || !w.HasText("Confirm the options above first") || a.writing || p.JumpID != jump.ID {
+		t.Fatal("switching a saved route to Direct requires explicit confirmation")
+	}
+}
+
 func TestImportExplicitRoute(t *testing.T) {
 	a, w := fixtureWindow(t)
 	p := profile.Profile{ID: "draft", Name: "draft", Host: "draft.invalid", User: "test", Port: 22, Auth: "pending", RoutePending: true, AuthHint: "password"}
