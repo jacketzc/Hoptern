@@ -161,6 +161,14 @@ func (d *Data) migrate() error {
 		if !d.ValidJump(p) || p.Timeout < 0 || p.Keepalive < 0 {
 			return Invalid
 		}
+		if p.Auth != "pending" && (p.RoutePending || p.AuthHint != "") || p.RoutePending && p.JumpID != "" {
+			return Invalid
+		}
+		switch p.AuthHint {
+		case "", "password", "agent", "interactive", "key":
+		default:
+			return Invalid
+		}
 		switch p.Method() {
 		case "password", "agent", "interactive", "pending":
 			if p.KeyPath != "" {

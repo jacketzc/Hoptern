@@ -16,16 +16,15 @@ import (
 
 type importSource struct {
 	archive.Payload
-	xshell            bool
-	routes, keyNeeded map[string]bool
-	versions          map[string]string
-	failed            []string
+	xshell     bool
+	sourceName string
+	versions   map[string]string
+	failed     []string
 }
 
 func fromXshell(records []xshell.Record) importSource {
-	src := importSource{xshell: true, routes: map[string]bool{}, keyNeeded: map[string]bool{}, versions: map[string]string{}}
+	src := importSource{xshell: true, versions: map[string]string{}}
 	src.Backup.Version = 1
-	src.Auth = map[string]archive.Secret{}
 	for _, r := range records {
 		p := r.Profile
 		if r.Problem != "" {
@@ -33,12 +32,17 @@ func fromXshell(records []xshell.Record) importSource {
 			continue
 		}
 		src.versions[p.ID] = r.Version
-		src.keyNeeded[p.ID] = p.Auth == "key"
-		if r.NeedsAuth {
-			p.Auth = "pending"
+		row := profile.BackupProfile{
+			ID: p.ID, Name: p.Name, Group: p.Group, Host: p.Host, User: p.User, Port: p.Port,
+			Auth: p.Auth, Keepalive: p.Keepalive, Timeout: p.Timeout, RoutePending: r.NeedsJump,
 		}
-		src.routes[p.ID] = r.NeedsJump
-		src.Backup.Profiles = append(src.Backup.Profiles, profile.BackupProfile{ID: p.ID, Name: p.Name, Group: p.Group, Host: p.Host, User: p.User, Port: p.Port, Auth: p.Auth, Keepalive: p.Keepalive, Timeout: p.Timeout})
+		if r.NeedsAuth || r.NeedsJump || p.User == "" || p.Auth == "" || p.Auth == "key" {
+			row.Auth = "pending"
+			if p.Auth != "pending" {
+				row.AuthHint = p.Auth
+			}
+		}
+		src.Backup.Profiles = append(src.Backup.Profiles, row)
 	}
 	return src
 }
@@ -120,6 +124,9 @@ func (a *app) importFiles(paths []string) {
 		default:
 			rows, e := xshell.Read(names)
 			src, err = fromXshell(rows), e
+			if len(names) == 1 {
+				src.sourceName = filepath.Base(names[0])
+			}
 		}
 		if err != nil {
 			a.post(a.badImport)
@@ -191,6 +198,19 @@ func (a *app) importResult(plan profile.ImportPlan, r importCredentials) {
 		if p, ok := plan.Data.Find(id); ok && p.Method() == "pending" {
 			pending++
 		}
+	}
+	if r.xshell {
+		result := fmt.Sprintf(a.tr("已导入 %d 个会话 · 跳过 %d · 失败 %d", "Imported %d · Skipped %d · Failed %d"), r.total-skipped, skipped, r.failed)
+		if pending > 0 {
+			result += fmt.Sprintf(a.tr("\n%d 个会话待补充。双击连接或选择“编辑”，补齐信息后再连接。", "\nSetup needed for %d. Double-click a session or choose Edit to finish before connecting."), pending)
+		}
+		a.show(&dialog{build: func() {
+			ui.Text(result).Style(s.Width(s.Fill))
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+				primaryAction(a.tr("完成", "Done")).OnClick(a.finish)
+			})
+		}})
+		return
 	}
 	if skipped+pending+r.failed == 0 {
 		a.notice.Set(message{a.tr("配置已导入", "Configuration imported"), passed})

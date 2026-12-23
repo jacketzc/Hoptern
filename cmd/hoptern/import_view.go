@@ -11,16 +11,21 @@ import (
 )
 
 func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []string) {
+	if v.src.xshell {
+		if v.src.sourceName != "" {
+			ui.Text(v.src.sourceName).Tooltip(v.src.sourceName).Style(s.SingleLine(true), s.Width(s.Fill), s.FontWeight(s.Semibold))
+		}
+		ui.Text(a.tr("只导入 SSH 会话。缺少的信息可在首次打开时补充，导入不会连接。", "Only SSH sessions are imported. Finish setup when you open them. Import does not connect.")).Style(s.Width(s.Fill))
+	}
 	formField(a.tr("目标分组", "Group"), v.prefix).Placeholder(a.tr("留空放在根目录", "Leave blank for root"))
 	ui.Checkbox(v.flat, a.tr("放到同一分组", "Flatten hierarchy"))
-	if v.src.xshell || len(v.src.Auth) > 0 {
+	if len(v.src.Auth) > 0 {
 		ui.Checkbox(v.configOnly, a.tr("仅恢复配置，忽略密码、私钥内容和口令", "Configuration only, omit secrets and key contents"))
 	}
 	if len(v.checked) > 0 {
 		a.importChecks(v.checked)
 	}
 	ui.Dynamic(func() {
-		v.revision.Get()
 		v.prefix.Get()
 		v.flat.Get()
 		for _, c := range v.checked {
@@ -58,9 +63,16 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 						v.keyConsent.Set(false)
 						v.required.Set(required)
 					}
-					if err != nil {
+					switch {
+					case v.src.xshell && len(sel.ids) == 0:
+						summary.Set(a.tr("请至少勾选一个会话", "Select at least one session"))
+					case v.src.xshell && err != nil:
+						summary.Set(a.tr("请检查分组和重复项，或选择重命名副本。", "Check the group and duplicates, or choose Rename copies."))
+					case v.src.xshell:
+						summary.Set(fmt.Sprintf(a.tr("已选 %d / %d 个会话 · 重复 %d", "Selected %d of %d · Duplicates %d"), len(sel.ids), len(v.checked), plan.Summary.Duplicate))
+					case err != nil:
 						summary.Set(a.tr("请补齐用户名和跳板，检查冲突或取消勾选。", "Supply users and jumps, check conflicts or deselect rows."))
-					} else {
+					default:
 						summary.Set(fmt.Sprintf(a.tr("新增 %d · 重复 %d · 映射 %d · 收藏 %d", "New %d · Duplicates %d · Mappings %d · Favorites %d"), plan.Summary.New, plan.Summary.Duplicate, len(b.Mappings), len(b.Favorites)))
 					}
 				})
@@ -75,7 +87,9 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 		if len(v.checked) == 0 {
 			return
 		}
-		ui.Text(a.tr("名称 · 分组 · 地址 · 认证 · 状态", "Name · Group · Address · Authentication · Status")).Style(s.TextColor(formHint))
+		if !v.src.xshell {
+			ui.Text(a.tr("名称 · 分组 · 地址 · 认证 · 状态", "Name · Group · Address · Authentication · Status")).Style(s.TextColor(formHint))
+		}
 		required := map[string]bool{}
 		names := map[string]string{}
 		for _, p := range v.src.Backup.Profiles {
@@ -97,17 +111,8 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				}
 			}
 			var status []string
-			if p.User == "" {
-				status = append(status, a.tr("缺用户名", "Missing user"))
-			}
-			if v.src.routes[p.ID] {
-				status = append(status, a.tr("代理未还原，请选择路线", "Unresolved proxy, choose route"))
-			}
-			if v.src.keyNeeded[p.ID] && auth == "pending" {
-				status = append(status, a.tr("请另选 OpenSSH 私钥", "Select an OpenSSH key"))
-			}
 			if auth == "pending" {
-				status = append(status, a.tr("认证待补，无法连接", "Authentication pending, connection blocked"))
+				status = append(status, a.tr("首次打开时补充", "Finish setup on first open"))
 			}
 			if !v.checked[p.ID].Peek() && required[p.ID] {
 				status = append(status, a.tr("必需跳板", "Required jump"))
@@ -134,6 +139,13 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				status = append(status, a.tr("含认证数据", "Includes authentication data"))
 			}
 			label := fmt.Sprintf("%s · /%s · %s@%s:%d · %s · %s", p.Name, group, p.User, p.Host, p.Port, auth, strings.Join(status, ", "))
+			if v.src.xshell {
+				address := fmt.Sprintf("%s:%d", p.Host, p.Port)
+				if p.User != "" {
+					address = p.User + "@" + address
+				}
+				label = strings.TrimPrefix(group+"/"+p.Name, "/") + " · " + address + " · " + strings.Join(status, " · ")
+			}
 			ui.Checkbox(v.checked[p.ID], label).Tooltip(label).Style(s.Width(s.Fill))
 		}
 	})
@@ -169,74 +181,5 @@ func (a *app) importChecks(checks map[string]*ui.Signal[bool]) {
 	ui.Row().Style(s.Gap(8)).Children(func() {
 		formButton(a.tr("全选", "Select all"), func() { set(true) })
 		formButton(a.tr("取消全选", "Clear all"), func() { set(false) })
-	})
-}
-
-func (a *app) batchImport(v *importView, problem *ui.Signal[message]) {
-	ui.Text(func() string {
-		n := 0
-		for _, c := range v.batch {
-			if c.Get() {
-				n++
-			}
-		}
-		return fmt.Sprintf(a.tr("仅修改下方勾选的 %d 项。更改账户或跳板会清空此前补充的凭据。", "Edit only the %d rows checked below. Changing account or jump clears previous secrets."), n)
-	}).Style(s.Width(s.Fill))
-	formField(a.tr("用户名", "User"), v.user).Placeholder(a.tr("留空不修改", "Leave unchanged"))
-	unchanged := a.tr("不修改", "Unchanged")
-	formRow(a.tr("认证", "Auth"), func() {
-		ui.SelectNamed(v.method, []string{"", "password", "key", "agent", "interactive"}, func(x string) string {
-			switch x {
-			case "":
-				return unchanged
-			case "password":
-				return a.tr("密码", "Password")
-			case "key":
-				return a.tr("私钥", "Private key")
-			case "agent":
-				return "SSH Agent"
-			default:
-				return a.tr("交互式", "Interactive")
-			}
-		}).Style(formControl(), s.Width(s.Fill))
-	})
-	ui.Dynamic(func() {
-		method := v.method.Get()
-		v.secret.Set("")
-		if method == "key" {
-			formField(a.tr("私钥", "Private key"), v.key, func() {
-				formButton(a.tr("选择…", "Browse…"), func() { a.pickBackupPath(backupPath{}, v.key, problem) })
-			})
-		}
-		if method == "key" || method == "password" {
-			label := a.tr("密码", "Password")
-			if method == "key" {
-				label = a.tr("私钥口令", "Passphrase")
-			}
-			formField(label, v.secret).Password(true).Placeholder(a.tr("可选，保存到系统凭据库", "Optional, saved in OS vault"))
-		}
-	})
-	jumps := []string{"", directImport}
-	names := map[string]string{"": unchanged, directImport: a.tr("放弃原代理，明确改为直连", "Discard original proxy and connect directly")}
-	for _, p := range v.src.Backup.Profiles {
-		jumps = append(jumps, p.ID)
-		names[p.ID] = p.Group + "/" + p.Name + " · " + p.Host
-	}
-	formRow(a.tr("跳板", "Jump"), func() {
-		ui.SelectNamed(v.jump, jumps, func(id string) string { return names[id] }).Style(formControl(), s.Width(s.Fill))
-	})
-	formButton(a.tr("应用到下方勾选项", "Apply to checked rows below"), func() {
-		if v.editBatch() != nil {
-			problem.Set(failure(a.tr("检查所选范围、跳板和私钥路径", "Check selection, jump and key path")))
-			return
-		}
-		problem.Set(message{text: a.tr("已更新预览", "Preview updated")})
-	})
-	a.importChecks(v.batch)
-	ui.Dynamic(func() {
-		v.revision.Get()
-		for _, p := range v.src.Backup.Profiles {
-			ui.Checkbox(v.batch[p.ID], fmt.Sprintf("%s/%s · %s@%s:%d · %s", p.Group, p.Name, p.User, p.Host, p.Port, p.Auth))
-		}
 	})
 }

@@ -23,7 +23,7 @@ import (
 
 // A Record is a preview, never a connection request. Skip rows with a Problem.
 // Require a user and explicit choices for NeedsAuth and NeedsJump before
-// merging. Group is relative to the selected directory or archive's Sessions.
+// connecting. Group is relative to the selected directory or archive root.
 // Version retains the numeric source version. Problem is empty or one of
 // encoding, malformed, version, protocol, port, address and timing.
 type Record struct {
@@ -182,7 +182,7 @@ func (b *batch) archive(f *os.File, size int64) bool {
 			if entry.UncompressedSize64 > maxSession || entry.UncompressedSize64 > uint64(maxTotal-b.decoded) {
 				return false
 			}
-			if len(parts) > 1 && strings.EqualFold(parts[0], "Sessions") {
+			if len(parts) > 1 && (strings.EqualFold(parts[0], "Sessions") || strings.EqualFold(parts[0], "Xshell")) {
 				parts = parts[1:]
 			}
 			r, err := entry.Open()

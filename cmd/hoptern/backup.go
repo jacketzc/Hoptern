@@ -182,7 +182,7 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 		labels = append(labels, a.tr("重选路径", "Replace paths"))
 	}
 	if src.xshell {
-		labels = append(labels, a.tr("批量补充", "Batch edit"))
+		labels[0] = a.tr("Xshell 会话", "Xshell sessions")
 	}
 	a.show(&dialog{form: true, build: func() {
 		a.formHeader(a.tr("导入配置", "Import configuration"), "download", page, labels...)
@@ -201,16 +201,16 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 				}
 				return
 			}
-			if n > 0 {
-				a.batchImport(view, problem)
-				return
-			}
 			a.importRows(view, policy, policies)
-			ui.Text(a.tr("导入后不会连接。导入的映射不自动启动。", "Import opens no connections. Imported mappings have automatic start disabled.")).Style(s.TextColor(formHint), s.Width(s.Fill))
+			if !src.xshell {
+				ui.Text(a.tr("导入后不会连接。导入的映射不自动启动。", "Import opens no connections. Imported mappings have automatic start disabled.")).Style(s.TextColor(formHint), s.Width(s.Fill))
+			}
 			formRow(a.tr("重复项", "Duplicates"), func() { ui.Select(policy, policies).Style(formControl(), s.Width(s.Fill)) })
 			ui.Dynamic(func() {
 				if policy.Get() == policies[2] {
-					ui.Checkbox(view.replaceSecrets, a.tr("同时覆盖已有连接的凭据和私钥", "Also replace credentials and keys on existing profiles"))
+					if len(src.Auth) > 0 {
+						ui.Checkbox(view.replaceSecrets, a.tr("同时覆盖已有连接的凭据和私钥", "Also replace credentials and keys on existing profiles"))
+					}
 					ui.Checkbox(overwrite, a.tr("确认覆盖重复项。身份变更将解除原凭据绑定。", "Overwrite duplicates and retire credentials if identity changes."))
 				}
 			})
@@ -258,11 +258,7 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 					return
 				}
 				candidate := view.snapshot()
-				if candidate.invalid {
-					problem.Set(failure(a.tr("请检查用户名、跳板、路径和所选连接", "Check user, jump, paths and selection")))
-					return
-				}
-				if src.xshell && len(candidate.backup.Profiles) == 0 {
+				if src.xshell && len(candidate.ids) == 0 {
 					problem.Set(failure(a.tr("请至少勾选一个 Xshell 会话", "Select at least one Xshell session")))
 					return
 				}
@@ -328,11 +324,16 @@ func validateImport(d profile.Data) error {
 		}
 		// A pending profile may be saved but remote.Validate still blocks any
 		// real connection until the user chooses a method in the editor.
-		for _, auth := range []*string{&target.Auth, &target.Jump.Auth} {
+		validateDraft := func(auth, user *string) {
 			if *auth == "pending" {
 				*auth = "interactive"
+				if *user == "" {
+					*user = "validation-only"
+				}
 			}
 		}
+		validateDraft(&target.Auth, &target.User)
+		validateDraft(&target.Jump.Auth, &target.Jump.User)
 		if err := remote.Validate(target); err != nil {
 			return err
 		}
@@ -417,6 +418,9 @@ func (a *app) applyBackup(sel importSelection, mode profile.DuplicatePolicy, pat
 				a.writing = false
 				a.save() // Flush any recent connections queued during validation.
 				text := a.tr("请检查路径、设置和引用，或选择重命名副本。", "Check paths, preferences and references, or rename copies.")
+				if req.xshell {
+					text = a.tr("请检查分组和重复项，或选择重命名副本。", "Check the group and duplicates, or choose Rename copies.")
+				}
 				if err == nil {
 					text = a.tr("请先停止受影响的会话、任务和自动映射。", "Stop affected sessions, tasks and automatic mappings first.")
 				}

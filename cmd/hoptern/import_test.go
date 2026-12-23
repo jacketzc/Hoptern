@@ -91,12 +91,16 @@ func TestImportXshell81(t *testing.T) {
 	var buf bytes.Buffer
 	z := zip.NewWriter(&buf)
 	for _, name := range []string{"alpha", "bravo"} {
-		entry, err := z.Create("Sessions/研发/" + name + ".xsh")
+		entry, err := z.Create("Xshell/研发/" + name + ".xsh")
 		if err != nil {
 			t.Fatal(err)
 		}
+		user := "test"
+		if name == "bravo" {
+			user = ""
+		}
 		session := "\ufeff[SessionInfo]\r\nVersion=8.1\r\n[CONNECTION]\r\nProtocol=SSH\r\nHost=" + name + ".invalid\r\nPort=2222\r\n" +
-			"[CONNECTION:AUTHENTICATION]\r\nUserName=test\r\n[CONNECTION:KEEPALIVE]\r\nKeepAliveInterval=45\r\nKeepAlive=1\r\n"
+			"[CONNECTION:AUTHENTICATION]\r\nUserName=" + user + "\r\n[CONNECTION:PROXY]\r\nProxy=unresolved\r\n[CONNECTION:KEEPALIVE]\r\nKeepAliveInterval=45\r\nKeepAlive=1\r\n"
 		if err := binary.Write(entry, binary.LittleEndian, utf16.Encode([]rune(session))); err != nil {
 			t.Fatal(err)
 		}
@@ -121,13 +125,31 @@ func TestImportXshell81(t *testing.T) {
 	}
 	wait(func() bool { return a.modal.Peek() })
 	w.Frame()
-	if !w.HasText("test@alpha.invalid:2222") || !w.HasText("test@bravo.invalid:2222") || !w.HasText("Xshell 8.1") {
+	if !w.HasText("test@alpha.invalid:2222") || !w.HasText("bravo.invalid:2222") || w.HasText("Batch edit") || w.HasText("Supply users and jumps") || w.HasText("Xshell/Xshell") || !w.HasText("Xshell 8.1") {
 		t.Fatalf("missing sessions, version rejected: %t", w.HasText("(version) × 2"))
 	}
-	if err := w.Click("Import"); err != nil {
+	for _, action := range []string{"Clear all", "Import", "Select all", "Import"} {
+		if err := w.Click(action); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+		if action == "Clear all" && a.writing {
+			t.Fatal("selection triggered import")
+		}
+		if action == "Select all" && len(a.data.Profiles) != 0 {
+			t.Fatal("empty selection was committed")
+		}
+	}
+	wait(func() bool {
+		return !a.writing && w.HasText("Imported 2 · Skipped 0 · Failed 0") && w.HasText("Setup needed for 2")
+	})
+	if err := w.Click("Done"); err != nil {
 		t.Fatal(err)
 	}
-	wait(func() bool { return !a.writing && w.HasText("Profiles saved 2 (pending 2)") })
+	w.Frame()
+	if a.modal.Peek() || !w.HasText("Setup needed") {
+		t.Fatal("missing tree indicator after import")
+	}
 	raw, err := os.ReadFile(filepath.Join(a.dir, "profiles.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +162,7 @@ func TestImportXshell81(t *testing.T) {
 		t.Fatal("expected two saved sessions and no connections")
 	}
 	for _, p := range saved.Profiles {
-		if p.Group != "Xshell/研发" || p.Keepalive != 45 || p.Auth != "pending" || p.CredentialRef != "" {
+		if p.Group != "Xshell/研发" || p.Keepalive != 45 || p.Auth != "pending" || !p.RoutePending || p.CredentialRef != "" || remote.Validate(destination(saved, p)) == nil {
 			t.Fatal("unexpected session settings or credential")
 		}
 	}
@@ -156,50 +178,64 @@ func TestImportXshellAllRejected(t *testing.T) {
 	}
 }
 
-func TestImportXshellBatch(t *testing.T) {
+func TestImportXshellDrafts(t *testing.T) {
 	rows := []xshell.Record{
-		{Profile: profile.Profile{ID: "edge", Name: "入口", Host: "jump.invalid", User: "test", Port: 22}, NeedsAuth: true},
-		{Profile: profile.Profile{ID: "target", Name: "dest", Group: "组/子组", Host: "target.invalid", Port: 2022}, NeedsJump: true},
+		{Profile: profile.Profile{ID: "one", Name: "one", Host: "node.invalid", Port: 22, Auth: "agent"}, NeedsJump: true},
+		{Profile: profile.Profile{ID: "two", Name: "two", Host: "key.invalid", User: "test", Port: 22, Auth: "key"}, NeedsAuth: true},
 		{Problem: "protocol"},
 	}
 	v := newImportView(fromXshell(rows))
-	if _, err := v.snapshot().selection(); err == nil {
-		t.Fatal("accepted unresolved user and route")
-	}
-	v.batch["target"].Set(true)
-	v.method.Set("password")
-	v.user.Set("user")
-	v.secret.Set("synthetic")
-	if err := v.editBatch(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := v.snapshot().selection(); err == nil {
-		t.Fatal("silently changed to direct route")
-	}
-	v.batch["target"].Set(true)
-	v.jump.Set("edge")
-	v.method.Set("")
-	if err := v.editBatch(); err != nil {
-		t.Fatal(err)
-	}
-	v.checked["edge"].Set(false)
 	b, err := v.snapshot().selection()
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := b.Plan(profile.Data{}, profile.Skip)
+	base, f, err := profile.Load(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, ok := plan.Data.Find(plan.IDs["target"])
-	if !ok || q.JumpID != plan.IDs["edge"] || q.Group != "Xshell/组/子组" || q.User != "user" || len(v.request().auth) > 0 {
-		t.Fatal("batch change did not isolate edits or invalidate old secret")
+	f.Close()
+	plan, err := b.Plan(base, profile.Skip)
+	if err != nil || validateImport(plan.Data) != nil || len(plan.Data.Profiles) != 2 || len(v.request().auth) != 0 {
+		t.Fatal("expected two importable drafts without secrets", err)
 	}
-	if err := validateImport(plan.Data); err != nil {
+	dir := t.TempDir()
+	if err := plan.Data.Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	if remote.Validate(destination(plan.Data, q)) == nil {
-		t.Fatal("pending authentication could connect")
+	d, lock, err := profile.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	raw, err := json.Marshal(d.Backup(profile.BackupParts{Profiles: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := profile.DecodeBackup(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := reloaded.Plan(base, profile.Skip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []profile.Data{plan.Data, d, restored.Data} {
+		p, q := data.Profiles[0], data.Profiles[1]
+		if p.User != "" || !p.RoutePending || p.AuthHint != "agent" || q.AuthHint != "key" ||
+			remote.Validate(destination(data, p)) == nil || remote.Validate(destination(data, q)) == nil {
+			t.Fatal("lost setup state or draft can connect")
+		}
+	}
+	for _, mode := range []profile.DuplicatePolicy{profile.Skip, profile.Rename, profile.Overwrite} {
+		merged, err := b.Plan(d, mode)
+		if err != nil || merged.Summary.Duplicate != 2 {
+			t.Fatal("cannot resolve duplicates", err)
+		}
+		for _, p := range merged.Data.Profiles {
+			if remote.Validate(destination(merged.Data, p)) == nil {
+				t.Fatal("duplicate policy allowed a draft to connect")
+			}
+		}
 	}
 }
 
@@ -249,32 +285,54 @@ func TestImportTreeDrop(t *testing.T) {
 	if err := w.Click("Import"); err != nil {
 		t.Fatal(err)
 	}
-	wait(func() bool { return !a.writing && !a.modal.Peek() })
+	wait(func() bool { return !a.writing && w.HasText("Imported 1 · Skipped 0") })
 	if len(a.data.Profiles) != 1 || a.data.Profiles[0].Group != "Xshell" || len(a.tabs) != 0 {
 		t.Fatal("unexpected drop result")
 	}
 }
 
 func TestImportExplicitRoute(t *testing.T) {
-	v := newImportView(fromXshell([]xshell.Record{{Profile: profile.Profile{ID: "a", Host: "example.invalid", User: "test", Port: 22, Auth: "agent"}, NeedsJump: true}}))
-	if _, err := v.snapshot().selection(); err == nil {
-		t.Fatal("route not blocked")
+	a, w := fixtureWindow(t)
+	p := profile.Profile{ID: "draft", Name: "draft", Host: "draft.invalid", User: "test", Port: 22, Auth: "pending", RoutePending: true, AuthHint: "password"}
+	j := profile.Profile{ID: "edge", Name: "Edge", Host: "edge.invalid", Port: 22, User: "test", Auth: "agent"}
+	a.data = a.data.With(p, false).With(j, false)
+	click := func(label string) {
+		t.Helper()
+		if err := w.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
 	}
-	v.batch["a"].Set(true)
-	v.jump.Set(directImport)
-	if err := v.editBatch(); err != nil {
-		t.Fatal(err)
+	a.openFiles(p)
+	w.Frame()
+	if !w.HasText("Finish SSH setup") || len(a.tabs) != 0 {
+		t.Fatal("file manager bypassed setup")
 	}
-	b, err := v.snapshot().selection()
-	if err != nil || len(b.Profiles) != 1 || b.Profiles[0].JumpID != "" || v.jump.Peek() != "" {
-		t.Fatal("explicit route was not scoped to this batch", err)
+	click("Cancel")
+	a.open(p, nil)
+	w.Frame()
+	if !w.HasText("Finish SSH setup") || w.Checked("Direct") || w.Checked("Jump host") || len(a.tabs) != 0 {
+		t.Fatal("unconfirmed route or SSH tab opened")
+	}
+	click("Save & connect")
+	if !w.HasText("Choose Direct or Jump host") || len(a.tabs) != 0 {
+		t.Fatal("accepted unresolved route")
+	}
+	click("Jump host")
+	click("Select jump host")
+	click(j.Name + " · " + endpoint(j))
+	click("Save")
+	got, _ := a.saved(p.ID)
+	if got.JumpID != j.ID || got.Auth != "password" || got.RoutePending || got.AuthHint != "" || len(a.tabs) != 0 {
+		t.Fatal("explicit jump was not saved")
 	}
 }
 
-func TestImportBatchUI(t *testing.T) {
+func TestImportFinishSetup(t *testing.T) {
 	a, w := fixtureWindow(t)
-	src := fromXshell([]xshell.Record{{Version: "8", Profile: profile.Profile{ID: "x", Group: "g", Name: "test", Auth: "agent", Host: "example.invalid", Port: 22}}})
-	a.previewImport(src, nil)
+	p := profile.Profile{ID: "one", Name: "one", Host: "one.invalid", Port: 22, Auth: "pending", RoutePending: true}
+	a.data = a.data.With(p, false)
+	a.open(p, nil)
 	w.Frame()
 	click := func(label string) {
 		t.Helper()
@@ -283,26 +341,27 @@ func TestImportBatchUI(t *testing.T) {
 		}
 		w.Frame()
 	}
-	click("Import")
-	if a.writing || len(a.data.Profiles) > 0 || !a.modal.Peek() {
-		t.Fatal("accepted missing user")
+	click("Save")
+	if !w.HasText("Enter a username") {
+		t.Fatal("missing username not detected")
 	}
-	click("Batch edit")
-	label, ok := w.Find("User")
+	label, ok := w.Find("Username")
 	if !ok {
 		t.Fatal("missing user field")
 	}
 	w.ClickAt(ui.Point{X: label.X + label.W + 40, Y: label.Center().Y})
 	w.Type("tester")
-	click("Select all")
-	click("Apply to checked rows below")
-	click("Merge preview")
-	if !w.HasText("tester@example.invalid") {
-		t.Fatal("preview did not show the updated account")
+	click("Direct")
+	click("Save")
+	if !w.HasText("Choose an authentication method") {
+		t.Fatal("authentication was inferred")
 	}
-	click("Cancel")
-	if a.modal.Peek() || len(a.data.Profiles) > 0 {
-		t.Fatal("cancel published batch edits")
+	click("Pending")
+	click("Password")
+	click("Save")
+	got, _ := a.saved(p.ID)
+	if got.User != "tester" || got.JumpID != "" || got.Auth != "password" || got.RoutePending || len(a.tabs) != 0 || remote.Validate(destination(a.data, got)) != nil {
+		t.Fatal("explicit direct route was not saved")
 	}
 }
 
@@ -342,31 +401,6 @@ func TestImportEncryptedPreview(t *testing.T) {
 		}
 	}
 	t.Fatal("did not reach preview")
-}
-
-func TestImportJumpBatchInvalidation(t *testing.T) {
-	for _, resupply := range []bool{false, true} {
-		v := newImportView(fromXshell([]xshell.Record{
-			{Profile: profile.Profile{ID: "jump", User: "old", Auth: "password"}},
-			{Profile: profile.Profile{ID: "target", User: "new", Auth: "password"}},
-		}))
-		v.src.Backup.Profiles[1].JumpID = "jump"
-		v.src.Auth["target"] = archive.Secret{Password: "previous"}
-		v.batch["jump"].Set(true)
-		v.batch["target"].Set(true)
-		v.user.Set("new")
-		if resupply {
-			v.method.Set("password")
-			v.secret.Set("replacement")
-		}
-		if err := v.editBatch(); err != nil {
-			t.Fatal(err)
-		}
-		got := v.src.Auth["target"].Password
-		if resupply && got != "replacement" || !resupply && got != "" {
-			t.Fatal("stale jump credential")
-		}
-	}
 }
 
 func TestImportEffectiveApprovals(t *testing.T) {

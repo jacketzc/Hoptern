@@ -28,10 +28,19 @@ func (a *app) editor(p profile.Profile) {
 		p.Port = 22
 	}
 	name, group, host, port, user, path, secret := ui.NewSignal(p.Name), ui.NewSignal(p.Group), ui.NewSignal(p.Host), number(p.Port), ui.NewSignal(p.User), ui.NewSignal(p.KeyPath), ui.NewSignal("")
-	auth := ui.NewSignal(p.Method())
+	method := p.Method()
+	if method == "pending" && p.AuthHint != "" {
+		method = p.AuthHint
+	}
+	auth := ui.NewSignal(method)
 	fingerprint := ui.NewSignal(p.AgentFingerprint)
 	agentIDs := ui.NewSignal("")
-	viaJump := ui.NewSignal(p.JumpID != "")
+	route := ui.NewSignal("direct")
+	if p.RoutePending {
+		route.Set("")
+	} else if p.JumpID != "" {
+		route.Set("jump")
+	}
 	jump := ui.NewSignal(p.JumpID)
 	timeout, keepalive := optionalNumber(p.Timeout), optionalNumber(p.Keepalive)
 	problem := ui.NewSignal(message{})
@@ -49,7 +58,7 @@ func (a *app) editor(p profile.Profile) {
 			user.Get()
 			path.Get()
 			auth.Get()
-			viaJump.Get()
+			route.Get()
 			jump.Get()
 			secret.Set("")
 			remember.Set(false)
@@ -64,7 +73,7 @@ func (a *app) editor(p profile.Profile) {
 			path.Get()
 			auth.Get()
 			fingerprint.Get()
-			viaJump.Get()
+			route.Get()
 			jump.Get()
 			timeout.Get()
 			keepalive.Get()
@@ -96,8 +105,25 @@ func (a *app) editor(p profile.Profile) {
 			if q.Auth == "agent" {
 				q.AgentFingerprint = strings.TrimSpace(fingerprint.Peek())
 			}
+			if p.Auth == "pending" {
+				switch {
+				case strings.TrimSpace(q.User) == "":
+					problem.Set(failure(a.tr("请填写用户名", "Enter a username")))
+					return
+				case route.Peek() == "":
+					problem.Set(failure(a.tr("请选择直连或通过跳板机", "Choose Direct or Jump host")))
+					return
+				case q.Auth == "pending":
+					problem.Set(failure(a.tr("请选择认证方式", "Choose an authentication method")))
+					return
+				case q.Auth == "key" && q.KeyPath == "":
+					problem.Set(failure(a.tr("请选择本机私钥", "Choose a local private key")))
+					return
+				}
+				q.RoutePending, q.AuthHint = false, ""
+			}
 			q.JumpID = ""
-			if viaJump.Peek() {
+			if route.Peek() == "jump" {
 				q.JumpID = jump.Peek()
 				if q.JumpID == "" {
 					problem.Set(failure(a.tr("请选择跳板档案或改用直连", "Choose a jump host or switch to Direct")))
@@ -164,6 +190,9 @@ func (a *app) editor(p profile.Profile) {
 		if p.ID != "" {
 			title = a.tr("编辑 SSH 连接", "Edit SSH connection") + " · " + p.Name
 		}
+		if p.Auth == "pending" {
+			title = a.tr("补充 SSH 连接信息", "Finish SSH setup") + " · " + p.Name
+		}
 		tabs := a.formHeader(title, "server", page, a.tr("基本", "Basic"), a.tr("高级", "Advanced"), a.tr("算法", "Algorithms"), a.tr("终端", "Terminal"), a.mappingTitle())
 		opening := true
 		formPages(page, func(n int) {
@@ -198,7 +227,10 @@ func (a *app) editor(p profile.Profile) {
 					ui.TextInput(port).Label(a.tr("端口", "Port")).Style(formControl(), s.Width(88), s.NoShrink(true))
 				})
 				u := formField(a.tr("用户名", "Username"), user)
-				a.routeField(p.ID, viaJump, jump, host)
+				if p.RoutePending {
+					ui.Text(a.tr("原代理设置未导入。请确认直连，或选择已保存的跳板机。", "Proxy settings were not imported. Confirm Direct or choose a saved jump host.")).Style(s.Width(s.Fill), s.TextColor(formHint))
+				}
+				a.routeField(p.ID, route, jump, host)
 				formRuleLine()
 				formRow(a.tr("认证方式", "Authentication"), func() {
 					ui.SelectNamed(auth, []string{"password", "key", "agent", "interactive"}, func(v string) string {
@@ -219,6 +251,8 @@ func (a *app) editor(p profile.Profile) {
 				ui.DynamicOn(auth.Get, func(method string) {
 					key := ui.NewSignal(method == "key")
 					switch method {
+					case "pending":
+						ui.Text(a.tr("请选择此连接使用的认证方式。", "Choose an authentication method for this connection.")).Style(s.Width(s.Fill), s.TextColor(formHint))
 					case "agent":
 						formField(a.tr("指纹", "Fingerprint"), fingerprint, func() {
 							formButton(a.tr("读取身份", "List keys"), func() {
@@ -299,14 +333,14 @@ func (a *app) editor(p profile.Profile) {
 	a.show(d)
 }
 
-func (a *app) routeField(id string, viaJump *ui.Signal[bool], jump, host *ui.Signal[string]) {
+func (a *app) routeField(id string, route, jump, host *ui.Signal[string]) {
 	formRow(a.tr("连接方式", "Connection"), func() {
 		ui.RadioGroup(func() {
-			ui.Radio(viaJump, false, a.tr("直连", "Direct"))
-			ui.Radio(viaJump, true, a.tr("通过跳板机", "Jump host"))
+			ui.Radio(route, "direct", a.tr("直连", "Direct"))
+			ui.Radio(route, "jump", a.tr("通过跳板机", "Jump host"))
 		}).Style(s.Direction(s.Horizontal), s.Gap(16), s.Wrap(true))
 	})
-	ui.Show(viaJump, func() {
+	ui.Show(func() bool { return route.Get() == "jump" }, func() {
 		formRow(a.tr("跳板机", "Jump host"), func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 				summary := func() string {
@@ -318,7 +352,7 @@ func (a *app) routeField(id string, viaJump *ui.Signal[bool], jump, host *ui.Sig
 				ui.ButtonBase().Style(formControl(), s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.PaddingX(11), s.Gap(6)).Tooltip(summary).PopoverMenuButton(func(m *ui.Menu) {
 					choices := 0
 					for _, j := range a.data.Profiles {
-						if j.ID == id || j.JumpID != "" {
+						if j.ID == id || j.JumpID != "" || j.Method() == "pending" {
 							continue
 						}
 						choices++

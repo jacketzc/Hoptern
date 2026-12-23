@@ -35,6 +35,8 @@ type Backup struct {
 
 type backupProfile struct {
 	ID, Name, Group, Host, User, KeyPath string
+	AuthHint                             string `json:",omitempty"`
+	RoutePending                         bool   `json:",omitempty"`
 	Port, Timeout, Keepalive             int
 	Auth, AgentFingerprint, JumpID       string
 	Algorithms                           [5]string
@@ -92,6 +94,7 @@ func (d Data) Backup(parts BackupParts) Backup {
 		if parts.Profiles {
 			b.Profiles = append(b.Profiles, backupProfile{
 				ID: p.ID, Name: p.Name, Group: p.Group, Host: p.Host, User: p.User, KeyPath: p.KeyPath, Port: p.Port,
+				AuthHint: p.AuthHint, RoutePending: p.RoutePending,
 				Timeout: p.Timeout, Keepalive: p.Keepalive, Auth: p.Auth, AgentFingerprint: p.AgentFingerprint,
 				JumpID: p.JumpID, Algorithms: p.Algorithms, Legacy: p.Legacy, Terminal: p.Terminal,
 			})
@@ -340,6 +343,7 @@ func (b Backup) validate() (Data, error) {
 	for _, v := range b.Profiles {
 		p := Profile{
 			ID: v.ID, Name: v.Name, Group: v.Group, Host: v.Host, User: v.User, Port: v.Port,
+			AuthHint: v.AuthHint, RoutePending: v.RoutePending,
 			Auth: v.Auth, AgentFingerprint: v.AgentFingerprint, JumpID: v.JumpID, Timeout: v.Timeout,
 			Keepalive: v.Keepalive, Algorithms: v.Algorithms, Legacy: v.Legacy, Terminal: v.Terminal,
 		}

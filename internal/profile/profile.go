@@ -17,12 +17,16 @@ import (
 
 type Profile struct {
 	Auth, AgentFingerprint, JumpID, CredentialRef, Binding string
-	Timeout, Keepalive                                     int
-	Algorithms                                             [5]string
-	Legacy, Favorite                                       bool
-	Terminal                                               Terminal
-	ID, Name, Group, Host, User, KeyPath                   string
-	Port                                                   int
+	// A draft always uses the non-connectable "pending" method. The hint
+	// only preselects the editor, never an authentication mechanism.
+	AuthHint                             string `json:",omitempty"`
+	RoutePending                         bool   `json:",omitempty"`
+	Timeout, Keepalive                   int
+	Algorithms                           [5]string
+	Legacy, Favorite                     bool
+	Terminal                             Terminal
+	ID, Name, Group, Host, User, KeyPath string
+	Port                                 int
 }
 
 type Settings struct {
@@ -115,7 +119,7 @@ func (p *Profile) Prepare() error {
 	if strings.HasPrefix(p.Host, "[") && strings.HasSuffix(p.Host, "]") && net.ParseIP(p.Host[1:len(p.Host)-1]) != nil {
 		p.Host = p.Host[1 : len(p.Host)-1]
 	}
-	if !p.validAddress() || p.User == "" || (p.KeyPath != "" && !filepath.IsAbs(p.KeyPath)) {
+	if !p.validAddress() || (p.User == "" && p.Auth != "pending") || (p.KeyPath != "" && !filepath.IsAbs(p.KeyPath)) {
 		return Invalid
 	}
 	if p.Name = strings.TrimSpace(p.Name); p.Name == "" {
