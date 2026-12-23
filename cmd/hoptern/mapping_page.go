@@ -50,7 +50,10 @@ func (a *app) mappingProfile(id string) string {
 
 func (a *app) mappingPage(t *tab) ui.Element {
 	filter := t.mappingFilter
-	checked := map[string]*ui.Signal[bool]{}
+	if t.mappingMarks == nil {
+		t.mappingMarks = map[string]*ui.Signal[bool]{}
+	}
+	checked := t.mappingMarks
 	batch := func(start bool) {
 		for _, r := range a.mappingRules() {
 			if filter.Peek() != "" && filter.Peek() != r.ProfileID || checked[r.ID] == nil || !checked[r.ID].Peek() {
@@ -68,8 +71,18 @@ func (a *app) mappingPage(t *tab) ui.Element {
 			ui.Dynamic(func() {
 				a.treeRev.Get()
 				ids := []string{""}
+				seen := map[string]bool{"": true}
 				for _, p := range a.data.Profiles {
-					ids = append(ids, p.ID)
+					if !seen[p.ID] {
+						seen[p.ID] = true
+						ids = append(ids, p.ID)
+					}
+				}
+				for _, r := range a.sshConfigMappings {
+					if !seen[r.ProfileID] {
+						seen[r.ProfileID] = true
+						ids = append(ids, r.ProfileID)
+					}
 				}
 				ui.SelectNamed(filter, ids, a.mappingProfile).Style(s.Width(210))
 			})
@@ -159,6 +172,9 @@ func (a *app) mappingPage(t *tab) ui.Element {
 func (a *app) mappingMenu(m *ui.Menu, r profile.Mapping) {
 	m.Item(a.tr("详情", "Details")).OnClick(func() { a.mappingDetails(r) })
 	m.Item(a.tr("复制监听地址", "Copy listen address")).OnClick(func() { a.c.WriteClipboard(r.Listen()) })
+	if _, virtual := a.configMapping(r.ID); virtual {
+		return
+	}
 	if slices.Contains(a.temporaryRules, r) {
 		m.Item(a.tr("保存到档案", "Save to profile")).OnClick(func() { a.storeMapping(r, true) })
 	}

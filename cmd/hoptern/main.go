@@ -30,6 +30,10 @@ type app struct {
 	fileRoutes                       map[string]remote.Target
 	filePool                         *remote.FilePool
 	sshConfigs                       []profile.Profile
+	sshConfigHops                    []profile.Profile
+	sshConfigMappings                []profile.Mapping
+	sshConfigRevision                uint64
+	sshConfigApproved                map[string]remote.Target
 	sshConfigFolded                  bool
 	recentExpanded                   *ui.Signal[bool]
 	queue                            *transfer.Manager
@@ -71,6 +75,14 @@ func (a *app) storageDir() string {
 		return a.dataDir
 	}
 	return a.dir
+}
+
+func newApp(dir, dataDir string, data profile.Data) *app {
+	return &app{
+		dir: dir, dataDir: dataDir, data: data, ssh: remote.New(dir),
+		saves: make(chan writeRequest, 1), marked: map[string]bool{},
+		sshConfigFolded: true,
+	}
 }
 
 func loadLibrary() error {
@@ -128,7 +140,7 @@ func run() error {
 			data.Settings.Language = "zh"
 		}
 	}
-	a := &app{dir: dir, dataDir: dataDir, data: data, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
+	a := newApp(dir, dataDir, data)
 	if err := a.restore.resume(dir, &a.data); err != nil {
 		return fmt.Errorf("cannot read restore journal: %w", err)
 	}

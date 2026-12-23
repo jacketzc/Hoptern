@@ -30,7 +30,6 @@ type treeRow struct {
 }
 
 func (a *app) initTreeRows() {
-	a.sshConfigFolded = true
 	a.recentExpanded = ui.NewSignal(false)
 	a.selectedRow = ui.NewSignal(treeRow{})
 	// The editor and Save as profile select by ID. Keep the clicked
@@ -281,14 +280,10 @@ func (a *app) extraNode(m *ui.Menu, p profile.Profile) {
 		fav = a.tr("移除收藏", "Remove favorite")
 	}
 	m.Item(fav).OnClick(func() { p.Favorite = !p.Favorite; a.data = a.data.With(p, false); a.save() })
-	m.Item(a.tr("复制档案", "Copy profile")).OnClick(func() {
-		p.ID = ""
-		p.CredentialRef = ""
-		p.Binding = ""
-		p.Name += " · " + a.tr("副本", "Copy")
-		p.Favorite = false
-		if p.Prepare() == nil {
-			a.data = a.data.With(p, false)
+	m.Item(a.tr("快速复制", "Quick copy")).OnClick(func() {
+		q := a.profileCopy(p)
+		if q.Prepare() == nil {
+			a.data = a.data.With(q, false)
 			a.save()
 		}
 	})

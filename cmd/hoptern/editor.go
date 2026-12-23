@@ -44,6 +44,10 @@ func (check *setupCheck) hint(text string) {
 }
 
 func (a *app) editor(p profile.Profile) {
+	a.editProfile(p, false)
+}
+
+func (a *app) editProfile(p profile.Profile, removedJump bool) {
 	if p.Port == 0 {
 		p.Port = 22
 	}
@@ -289,6 +293,11 @@ func (a *app) editor(p profile.Profile) {
 				missingUser.mark(u.Element)
 				missingUser.hint(a.tr("请填写用户名", "Enter a username"))
 				a.routeField(p.ID, route, jump, host, missingRoute, missingJump)
+				if removedJump {
+					ui.Show(func() bool { return route.Get() == "direct" }, func() {
+						ui.Text(a.tr("已移除 ProxyJump，当前为直连。如需跳板，请选择“通过跳板机”并指定已保存的档案。", "ProxyJump removed. Direct is selected. Choose Jump host to pick a saved profile.")).Style(s.TextColor(danger))
+					})
+				}
 				formRuleLine()
 				formRow(a.tr("认证方式", "Authentication"), func() {
 					missingAuth.mark(ui.SelectNamed(auth, []string{"password", "key", "agent", "interactive"}, func(v string) string {

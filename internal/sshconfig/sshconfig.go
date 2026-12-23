@@ -25,6 +25,7 @@ const IDPrefix = "sshconfig:"
 type block struct {
 	patterns []string
 	values   map[string]string
+	forwards []Forward
 }
 
 type entry struct {
@@ -44,16 +45,24 @@ func Path() (string, error) {
 // Load reads and expands path. A missing file is an empty configuration, not
 // an error. Other read or parse errors are returned to the caller.
 func Load(path string) ([]profile.Profile, error) {
+	profiles, _, err := LoadWithForwards(path)
+	return profiles, err
+}
+
+// LoadWithForwards also returns accumulated forwarding directives keyed by
+// Host alias. Forward rules are in-memory and must never be persisted as
+// saved profile mappings.
+func LoadWithForwards(path string) ([]profile.Profile, map[string][]Forward, error) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	blocks, err := parse(string(b))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	seen := map[string]bool{}
 	var aliases []string
@@ -69,58 +78,68 @@ func Load(path string) ([]profile.Profile, error) {
 		}
 	}
 	entries := make([]entry, 0, len(aliases))
+	forwards := make(map[string][]Forward, len(aliases))
 	for _, alias := range aliases {
 		values := resolve(alias, blocks)
 		entries = append(entries, entry{profile: makeProfile(alias, values), jump: values["proxyjump"]})
+		forwards[alias] = resolveForwards(alias, blocks)
 	}
-	// A jump may name a host that has no Host block of its own. Create a
-	// minimal hop for it so the existing route validation can run.
-	for i := 0; i < len(entries); i++ {
-		if entries[i].jump == "" {
-			continue
-		}
-		alias, user, port := parseJump(entries[i].jump)
+	// Keep the alias immutable. A ProxyJump user or port belongs to the
+	// referring host, never to other routes through the same gateway.
+	byName := make(map[string]entry, len(entries))
+	uses := map[string]int{}
+	for _, e := range entries {
+		byName[e.profile.Name] = e
+		alias, _, _ := parseJump(e.jump)
+		uses[alias]++
+	}
+	var overrides []profile.Profile
+	for i, e := range entries {
+		alias, user, port := parseJump(e.jump)
 		if alias == "" {
 			continue
 		}
-		found := false
-		for j, candidate := range entries {
-			if candidate.profile.Name != alias {
-				continue
-			}
-			hop := candidate.profile
-			if user != "" {
-				hop.User = user
-			}
-			if port > 0 {
-				hop.Port = port
-			}
-			// Hoptern supports one jump hop. A nested ProxyJump is ignored
-			// rather than silently routing through a different host.
-			hop.JumpID = ""
-			entries[j].profile = hop
-			entries[i].profile.JumpID = hop.ID
-			found = true
-			break
-		}
+		gateway, found := byName[alias]
 		if !found {
-			hop := profile.Profile{ID: IDPrefix + alias, Name: alias, Group: Group, Host: alias, Port: 22, User: user}
-			if hop.User == "" {
-				hop.User = currentUser()
+			// Preserve the generated alias for a hop without its own Host.
+			gateway.profile = makeProfile(alias, resolve(alias, blocks))
+			if uses[alias] == 1 {
+				applyJump(&gateway.profile, user, port)
 			}
-			if port > 0 {
-				hop.Port = port
-			}
-			entries = append(entries, entry{profile: hop})
-			entries[i].profile.JumpID = hop.ID
+			byName[alias] = gateway
+			entries = append(entries, gateway)
 		}
+		hop := gateway.profile
+		applyJump(&hop, user, port)
+		if alias != e.profile.Name && (hop != gateway.profile || gateway.jump != "") {
+			// This private direct hop cannot itself follow a nested jump.
+			hop.ID = jumpPrefix + e.profile.ID
+			overrides = append(overrides, hop)
+		}
+		entries[i].profile.JumpID = hop.ID
 	}
-	result := make([]profile.Profile, 0, len(entries))
+	result := make([]profile.Profile, 0, len(entries)+len(overrides))
 	for _, e := range entries {
 		result = append(result, e.profile)
 	}
-	return result, nil
+	result = append(result, overrides...)
+	return result, forwards, nil
 }
+
+func applyJump(hop *profile.Profile, user string, port int) {
+	if user != "" {
+		hop.User = user
+	}
+	if port > 0 {
+		hop.Port = port
+	}
+}
+
+const jumpPrefix = "sshconfig-jump:"
+
+// IsJumpOverride identifies route-only profiles returned by LoadWithForwards.
+// They participate in jump resolution but never in tree or forwarding rows.
+func IsJumpOverride(id string) bool { return strings.HasPrefix(id, jumpPrefix) }
 
 // ID maps a Host alias to the stable identity used by its virtual profile.
 func ID(alias string) string { return IDPrefix + alias }
@@ -130,33 +149,59 @@ func parse(text string) ([]block, error) {
 	var current *block
 	scanner := bufio.NewScanner(strings.NewReader(text))
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	prevComment := ""
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		if strings.HasPrefix(line, "#") {
+			prevComment = strings.TrimSpace(strings.TrimPrefix(line, "#"))
 			continue
 		}
+		if line == "" {
+			prevComment = ""
+			continue
+		}
+		// Only a comment on the single immediately preceding physical line
+		// applies to the directive; any directive clears it after use.
+		comment := prevComment
+		prevComment = ""
 		if i := strings.IndexByte(line, '#'); i > 0 && (line[i-1] == ' ' || line[i-1] == '\t') {
 			line = strings.TrimSpace(line[:i])
 		}
 		if line == "" {
 			continue
 		}
-		fields := strings.Fields(line)
-		key := strings.ToLower(fields[0])
+		// OpenSSH permits a single optional '=' between keyword and value.
+		// Split only the keyword so '=' inside a value stays intact.
+		key, value := line, ""
+		if i := strings.IndexAny(line, " \t="); i >= 0 {
+			key = line[:i]
+			value = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line[i:]), "="))
+		}
+		key = strings.ToLower(key)
+		if key == "match" {
+			// Unsupported conditions never extend the preceding Host.
+			current = nil
+			continue
+		}
 		if key == "host" {
-			if len(fields) < 2 {
+			if value == "" {
 				continue
 			}
-			blocks = append(blocks, block{patterns: fields[1:], values: map[string]string{}})
+			blocks = append(blocks, block{patterns: strings.Fields(value), values: map[string]string{}})
 			current = &blocks[len(blocks)-1]
 			continue
 		}
-		if current == nil || len(fields) < 2 {
+		if current == nil || value == "" {
+			continue
+		}
+		if f, ok := parseForward(key, value); ok {
+			f.Comment = comment
+			current.forwards = append(current.forwards, f)
 			continue
 		}
 		// OpenSSH keeps the first value obtained for each keyword.
 		if _, ok := current.values[key]; !ok {
-			current.values[key] = strings.Join(fields[1:], " ")
+			current.values[key] = value
 		}
 	}
 	return blocks, scanner.Err()
@@ -254,6 +299,11 @@ func makeProfile(alias string, values map[string]string) profile.Profile {
 }
 
 func parseJump(value string) (alias, user string, port int) {
+	// Resolve the first value before interpreting "none", so a later
+	// wildcard default cannot re-enable a disabled jump.
+	if strings.EqualFold(value, "none") {
+		return "", "", 0
+	}
 	first := strings.TrimSpace(strings.Split(value, ",")[0])
 	if i := strings.LastIndex(first, "@"); i >= 0 {
 		user, first = first[:i], first[i+1:]

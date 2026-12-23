@@ -12,6 +12,9 @@ import (
 )
 
 func (a *app) mappingEditor(old profile.Mapping) {
+	if _, virtual := a.configMapping(old.ID); virtual {
+		return
+	}
 	ids := []string{}
 	for _, p := range a.data.Profiles {
 		ids = append(ids, p.ID)
@@ -21,6 +24,9 @@ func (a *app) mappingEditor(old profile.Mapping) {
 	}
 	if old.ProfileID == "" {
 		old.ProfileID = ids[0]
+	} else if !slices.Contains(ids, old.ProfileID) {
+		old.ProfileID = ""
+		ids = append([]string{""}, ids...)
 	}
 	if old.ID == "" {
 		old.Kind = profile.Local
@@ -40,6 +46,10 @@ func (a *app) mappingEditor(old profile.Mapping) {
 	}
 	d := &dialog{form: true, compact: true}
 	submit := func(save, start bool) {
+		if _, ok := a.data.Find(owner.Peek()); !ok {
+			problem.Set(failure(a.tr("请选择已保存的 SSH 档案", "Choose a saved SSH profile")))
+			return
+		}
 		if a.runs[old.ID].running() {
 			problem.Set(failure(a.tr("请先等待映射停止", "Wait for the mapping to stop")))
 			return
@@ -75,7 +85,7 @@ func (a *app) mappingEditor(old profile.Mapping) {
 			if a.runs[r.ID].running() || a.closing {
 				return
 			}
-			if _, ok := a.saved(r.ProfileID); !ok {
+			if _, ok := a.data.Find(r.ProfileID); !ok {
 				return
 			}
 			a.storeMapping(r, save)
@@ -109,7 +119,12 @@ func (a *app) mappingEditor(old profile.Mapping) {
 			opening = false
 			problem.Set(message{})
 			formRow(a.tr("SSH 连接", "SSH profile"), func() {
-				ui.SelectNamed(owner, ids, a.mappingProfile).Style(formControl(), s.Width(s.Fill))
+				ui.SelectNamed(owner, ids, func(id string) string {
+					if id == "" {
+						return a.tr("请选择已保存的 SSH 档案", "Choose a saved SSH profile")
+					}
+					return a.mappingProfile(id)
+				}).Label(a.tr("所属档案", "Mapping owner")).Style(formControl(), s.Width(s.Fill))
 			})
 			formRuleLine()
 			listen, dest := a.tr("本地监听", "Local listen"), a.tr("远端目标", "Remote target")
