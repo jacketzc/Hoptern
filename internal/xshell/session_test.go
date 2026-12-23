@@ -35,6 +35,22 @@ func encoded(text string, order binary.ByteOrder) []byte {
 const session7 = "[SESSION_INFO]\r\nVersion=7.0\r\n[CONNECTION]\r\nProtocol=SSH\r\nHost=node.invalid\r\n"
 const session8 = "[SESSION_INFO]\nVersion=8.0.1\n[Connection]\nProtocol=ssh2\nHost=[2001:db8::1]\n"
 
+func TestSessionInfo(t *testing.T) {
+	const base = "[SessionInfo]\nVersion=8.1\n[Connection]\nProtocol=SSH\nHost=node.invalid\n[Connection:KeepAlive]\nKeepAliveInterval=60\nKeepAlive=0\n"
+	for _, tc := range []struct{ extra, problem string }{
+		{"", ""},
+		{"[SESSION_INFO]\nVersion=7.0", "malformed"},
+		{"Interval=10", "malformed"},
+		{"Enabled=1", "malformed"},
+	} {
+		var r Record
+		r.Profile = profile.Profile{Name: "test", Port: 22}
+		if problem := r.parse([]byte(base + tc.extra)); problem != tc.problem || r.Profile.Keepalive != 0 {
+			t.Fatalf("extra %q: got problem %q, keepalive %d", tc.extra, problem, r.Profile.Keepalive)
+		}
+	}
+}
+
 func TestSelectedFiles(t *testing.T) {
 	dir := t.TempDir()
 	a := fixture(t, dir, "one/同名.xsh", []byte("\ufeff"+session7+

@@ -50,7 +50,7 @@ func decode(raw []byte) (string, bool) {
 // INI map: credentials, key paths, scripts and commands stay out of it.
 func field(section, key string) string {
 	switch section {
-	case "session_info", "session":
+	case "sessioninfo", "session_info", "session":
 		switch key {
 		case "version", "name":
 			return key
@@ -68,9 +68,9 @@ func field(section, key string) string {
 		}
 	case "connection:keepalive":
 		switch key {
-		case "interval", "enabled":
-			return key
-		case "usekeepalive", "enable":
+		case "interval", "keepaliveinterval":
+			return "interval"
+		case "enabled", "usekeepalive", "enable", "keepalive":
 			return "enabled"
 		}
 	}

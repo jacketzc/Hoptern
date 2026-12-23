@@ -154,6 +154,18 @@ func (a *app) reviewBackup(b profile.Backup, _ profile.BackupSummary, missing []
 
 func (a *app) previewImport(src importSource, missing []backupPath) {
 	b := src.Backup
+	if src.xshell && len(b.Profiles) == 0 {
+		page := ui.NewSignal(0)
+		a.show(&dialog{form: true, compact: true, build: func() {
+			a.formHeader(a.tr("导入配置", "Import configuration"), "download", page, "Xshell")
+			formPages(page, func(int) {
+				ui.Text(a.tr("没有可导入的 SSH 会话。请检查导出内容或改选其他会话文件。", "No importable SSH sessions. Check the export or select other session files.")).Style(s.Width(s.Fill))
+				a.importFailures(src.failed)
+			})
+			formFooter(func() { formButton(a.tr("关闭", "Close"), a.cancelForm) })
+		}})
+		return
+	}
 	view := newImportView(src)
 	base := a.data
 	page, problem := ui.NewSignal(0), ui.NewSignal(message{})
@@ -248,6 +260,10 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 				candidate := view.snapshot()
 				if candidate.invalid {
 					problem.Set(failure(a.tr("请检查用户名、跳板、路径和所选连接", "Check user, jump, paths and selection")))
+					return
+				}
+				if src.xshell && len(candidate.backup.Profiles) == 0 {
+					problem.Set(failure(a.tr("请至少勾选一个 Xshell 会话", "Select at least one Xshell session")))
 					return
 				}
 				if !usePrefs.Peek() {

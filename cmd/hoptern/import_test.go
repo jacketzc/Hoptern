@@ -3,11 +3,14 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -80,6 +83,76 @@ func TestImportSourcePicker(t *testing.T) {
 				t.Fatal("expected an Xshell preview without writing or connecting")
 			}
 		})
+	}
+}
+
+func TestImportXshell81(t *testing.T) {
+	a, w := fixtureWindow(t)
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for _, name := range []string{"alpha", "bravo"} {
+		entry, err := z.Create("Sessions/研发/" + name + ".xsh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := "\ufeff[SessionInfo]\r\nVersion=8.1\r\n[CONNECTION]\r\nProtocol=SSH\r\nHost=" + name + ".invalid\r\nPort=2222\r\n" +
+			"[CONNECTION:AUTHENTICATION]\r\nUserName=test\r\n[CONNECTION:KEEPALIVE]\r\nKeepAliveInterval=45\r\nKeepAlive=1\r\n"
+		if err := binary.Write(entry, binary.LittleEndian, utf16.Encode([]rune(session))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "export.xts")
+	if err := os.WriteFile(file, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.importFiles([]string{file})
+	wait := func(done func() bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			w.Frame()
+			if done() {
+				return
+			}
+		}
+		t.Fatal("import timed out")
+	}
+	wait(func() bool { return a.modal.Peek() })
+	w.Frame()
+	if !w.HasText("test@alpha.invalid:2222") || !w.HasText("test@bravo.invalid:2222") || !w.HasText("Xshell 8.1") {
+		t.Fatalf("missing sessions, version rejected: %t", w.HasText("(version) × 2"))
+	}
+	if err := w.Click("Import"); err != nil {
+		t.Fatal(err)
+	}
+	wait(func() bool { return !a.writing && w.HasText("Profiles saved 2 (pending 2)") })
+	raw, err := os.ReadFile(filepath.Join(a.dir, "profiles.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved profile.Data
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Profiles) != 2 || len(a.data.Profiles) != 2 || len(a.tabs) != 0 {
+		t.Fatal("expected two saved sessions and no connections")
+	}
+	for _, p := range saved.Profiles {
+		if p.Group != "Xshell/研发" || p.Keepalive != 45 || p.Auth != "pending" || p.CredentialRef != "" {
+			t.Fatal("unexpected session settings or credential")
+		}
+	}
+}
+
+func TestImportXshellAllRejected(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.previewImport(fromXshell([]xshell.Record{{Problem: "version"}, {Problem: "version"}}), nil)
+	w.Frame()
+	if !w.HasText("(version) × 2") || !w.HasText("No importable SSH sessions") ||
+		w.HasExactText("Import") || w.HasText("Batch edit") || w.HasText("Supply users and jumps") {
+		t.Fatal("empty preview should show the reasons without offering import")
 	}
 }
 

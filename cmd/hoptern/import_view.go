@@ -71,24 +71,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 		} else {
 			run()
 		}
-		if len(v.src.failed) > 0 {
-			counts := map[string]int{}
-			for _, code := range v.src.failed {
-				counts[code]++
-			}
-			for code, n := range counts {
-				reason := a.tr("记录损坏或字段无效", "Malformed record or invalid field")
-				switch code {
-				case "protocol":
-					reason = a.tr("非 SSH", "Not SSH")
-				case "version":
-					reason = a.tr("不支持的版本", "Unsupported version")
-				case "encoding":
-					reason = a.tr("编码无效", "Invalid encoding")
-				}
-				ui.Text(fmt.Sprintf("%s (%s) × %d", reason, code, n))
-			}
-		}
+		a.importFailures(v.src.failed)
 		if len(v.checked) == 0 {
 			return
 		}
@@ -154,6 +137,27 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			ui.Checkbox(v.checked[p.ID], label).Tooltip(label).Style(s.Width(s.Fill))
 		}
 	})
+}
+
+func (a *app) importFailures(problems []string) {
+	if len(problems) > 0 {
+		counts := map[string]int{}
+		for _, code := range problems {
+			counts[code]++
+		}
+		for code, n := range counts {
+			reason := a.tr("记录损坏或字段无效", "Malformed record or invalid field")
+			switch code {
+			case "protocol":
+				reason = a.tr("非 SSH", "Not SSH")
+			case "version":
+				reason = a.tr("版本缺失或不支持", "Missing or unsupported version")
+			case "encoding":
+				reason = a.tr("编码无效", "Invalid encoding")
+			}
+			ui.Text(fmt.Sprintf("%s (%s) × %d", reason, code, n))
+		}
+	}
 }
 
 func (a *app) importChecks(checks map[string]*ui.Signal[bool]) {
