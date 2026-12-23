@@ -73,6 +73,14 @@ func (a *app) storageDir() string {
 	return a.dir
 }
 
+func newApp(dir, dataDir string, data profile.Data) *app {
+	return &app{
+		dir: dir, dataDir: dataDir, data: data, ssh: remote.New(dir),
+		saves: make(chan writeRequest, 1), marked: map[string]bool{},
+		sshConfigFolded: true,
+	}
+}
+
 func loadLibrary() error {
 	exe, e := os.Executable()
 	if e != nil {
@@ -128,7 +136,7 @@ func run() error {
 			data.Settings.Language = "zh"
 		}
 	}
-	a := &app{dir: dir, dataDir: dataDir, data: data, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
+	a := newApp(dir, dataDir, data)
 	if err := a.restore.resume(dir, &a.data); err != nil {
 		return fmt.Errorf("cannot read restore journal: %w", err)
 	}

@@ -47,6 +47,15 @@ func tool(name, label string, n int, click func()) {
 	ui.Box().Style(s.Width(n+12), s.Height(n+12), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Tooltip(label).OnClick(click).Children(func() { icon(name, n) })
 }
 
+// activeTool shows a pressed background while its state is true.
+func activeTool(name, label string, n int, active *ui.Signal[bool], click func()) {
+	ui.Box().Style(
+		s.Width(n+12), s.Height(n+12), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+		s.Background(s.Transparent), s.Hover(s.Background(selected)), s.Checked(s.Background(selected)),
+		s.Cursor(s.CursorPointer), s.NoShrink(true),
+	).Label(label).Checked(active).Tooltip(label).OnClick(click).Children(func() { icon(name, n) })
+}
+
 func (a *app) mount() {
 	a.c = ui.Current()
 	a.watchQueue()
@@ -99,7 +108,7 @@ func (a *app) mount() {
 			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(44), s.Height(s.Fill), s.Background(bar), s.PaddingY(8), s.Gap(12), s.Align(s.Center)).Children(func() {
 					icon("hoptern", 28).Tooltip("Hoptern")
-					tool("server", a.tr("连接", "Connections"), 20, func() { a.sidebar.Set(!a.sidebar.Peek()) })
+					activeTool("server", a.tr("连接", "Connections"), 20, a.sidebar, func() { a.sidebar.Set(!a.sidebar.Peek()) })
 					tool("network", a.mappingTitle(), 20, func() { a.openMappings("") })
 					tool("arrow-up-down", a.tr("传输", "Transfers"), 20, a.openTransfers)
 					ui.Box().Style(s.Grow(1))
@@ -157,6 +166,24 @@ func (a *app) remove(p profile.Profile) {
 	a.deleteProfiles(map[string]bool{p.ID: true}, "")
 }
 
+// cloneProfile opens the new-connection editor prefilled from either a saved
+// profile or a virtual ~/.ssh/config host. Generated identities, bindings and
+// secrets are never carried over.
+func (a *app) cloneProfile(p profile.Profile) {
+	q := p
+	q.ID = ""
+	q.CredentialRef = ""
+	q.Binding = ""
+	q.Favorite = false
+	q.Name = p.Name + " · " + a.tr("副本", "Copy")
+	if _, virtual := a.configProfile(p.ID); virtual {
+		// The literal group and sshconfig: jump IDs only exist in memory.
+		q.Group = ""
+		q.JumpID = ""
+	}
+	a.editor(q)
+}
+
 func (a *app) node(p profile.Profile, depth int, source treeSource) {
 	row := treeRow{p.ID, source}
 	open := func() { a.open(p, nil) }
@@ -181,6 +208,7 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 		}
 	}).ContextMenu(func(m *ui.Menu) {
 		m.Item(a.tr("新终端", "New terminal")).OnClick(open)
+		m.Item(a.tr("克隆", "Clone")).OnClick(func() { a.cloneProfile(p) })
 		m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() { a.openFiles(p) })
 		m.Item(a.mappingTitle()).OnClick(func() { a.openMappings(p.ID) })
 		if source == treeSSHConfig {
