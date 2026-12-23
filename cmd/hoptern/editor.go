@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -117,8 +118,9 @@ func (a *app) editor(p profile.Profile) {
 			}
 			mounted = true
 		})
-		submit := func(save, connect, test, manage bool) {
-			if a.writing {
+		confirmation := ui.NewSignal[*jumpChange](nil)
+		attempt := func(save, connect, test, manage bool, approved *jumpChange) {
+			if a.writing || confirmation.Peek() != nil || !a.modal.Peek() || len(a.dialogs) == 0 || a.dialogs[0] != d {
 				return
 			}
 			if p.ID != "" {
@@ -202,12 +204,25 @@ func (a *app) editor(p profile.Profile) {
 				}
 			}
 			if save {
-				data = data.With(q, false).Reconcile()
-				if remember.Peek() && (q.Auth == "password" || q.Auth == "key") {
-					if input == "" {
-						problem.Set(failure(a.tr("请输入要保存的秘密", "Enter a value to save")))
+				store := remember.Peek() && (q.Auth == "password" || q.Auth == "key")
+				if store && input == "" {
+					problem.Set(failure(a.tr("请输入要保存的秘密", "Enter a value to save")))
+					return
+				}
+				data = data.With(q, false)
+				if p.ID != "" {
+					targets := affectedJumpTargets(a.data, data, p.ID)
+					if approved != nil && (approved.jump != q || !slices.Equal(approved.targets, targets)) {
+						problem.Set(failure(a.tr("受影响的连接已改变，请重新保存", "Affected connections changed. Save again to review.")))
 						return
 					}
+					if approved == nil && len(targets) > 0 {
+						confirmation.Set(&jumpChange{jump: q, targets: targets, connect: connect, manage: manage})
+						return
+					}
+				}
+				data = data.Reconcile()
+				if store {
 					a.remember(data, q, input, problem, func(saved profile.Profile) { input = ""; finish(saved) })
 					return
 				}
@@ -216,6 +231,10 @@ func (a *app) editor(p profile.Profile) {
 			}
 			finish(q)
 		}
+		submit := func(save, connect, test, manage bool) { attempt(save, connect, test, manage, nil) }
+		a.jumpConfirmation(confirmation, func(change *jumpChange) {
+			attempt(true, change.connect, false, change.manage, change)
+		})
 		title := a.tr("新建 SSH 连接", "New SSH connection")
 		if p.ID != "" {
 			title = a.tr("编辑 SSH 连接", "Edit SSH connection") + " · " + p.Name
