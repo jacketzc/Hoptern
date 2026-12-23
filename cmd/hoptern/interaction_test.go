@@ -12,7 +12,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
-	"github.com/jacketzc/Hoptern/internal/remote"
 )
 
 func fixtureWindow(t *testing.T) (*app, *ui.Tester) {
@@ -22,7 +21,7 @@ func fixtureWindow(t *testing.T) (*app, *ui.Tester) {
 		t.Fatal(err)
 	}
 	d.Settings.Language = "en"
-	a := &app{dir: dir, data: d, ssh: remote.New(dir), saves: make(chan writeRequest, 1), marked: map[string]bool{}}
+	a := newApp(dir, "", d)
 	window := ui.NewTester(a.mount, 1100, 720)
 	t.Cleanup(func() { a.shutdown(); a.jobs.Wait(); window.Close(); f.Close() })
 	window.Frame()
