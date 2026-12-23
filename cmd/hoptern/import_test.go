@@ -162,6 +162,16 @@ func TestImportXshell81(t *testing.T) {
 	if a.modal.Peek() || !w.HasText("Setup needed") {
 		t.Fatal("missing tree indicator after import")
 	}
+	// The import callback queues a second snapshot. Drain it before
+	// reading profiles.json so Windows cannot race its atomic replacement.
+	if len(a.tabs) != 0 {
+		t.Fatal("import opened a connection")
+	}
+	a.shutdown()
+	<-a.shutdownDone
+	if a.shutdownErr != nil {
+		t.Fatal(a.shutdownErr)
+	}
 	raw, err := os.ReadFile(filepath.Join(a.dir, "profiles.json"))
 	if err != nil {
 		t.Fatal(err)

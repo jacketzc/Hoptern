@@ -146,10 +146,12 @@ func (a *authFields) observe(key, value string, keys map[string]int) {
 			return
 		}
 		name := strings.ToLower(value)
-		if !strings.HasSuffix(name, ".pri") {
-			name += ".pri"
+		// A key label can itself end in ".pri". Count both possible
+		// filenames so an ambiguous pair never becomes a unique match.
+		a.KeyMatches = keys[name+".pri"]
+		if strings.HasSuffix(name, ".pri") {
+			a.KeyMatches += keys[name]
 		}
-		a.KeyMatches = keys[name]
 	}
 }
 

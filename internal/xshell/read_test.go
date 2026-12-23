@@ -62,6 +62,28 @@ func TestZIPPreview(t *testing.T) {
 	}
 }
 
+func TestZIPKeyFilenames(t *testing.T) {
+	const auth = session8 + "[Connection:Authentication]\nUserKey="
+	raw := container(t,
+		member{"UserKeys/team..pri", "opaque", 0},
+		member{"UserKeys/team .pri", "opaque", 0},
+		member{"UserKeys/sample.pri", "opaque", 0},
+		member{"UserKeys/sample.pri.pri", "opaque", 0},
+		member{"UserKeys/.pri", "opaque", 0},
+		member{"a.xsh", auth + "team..pri", 0},
+		member{"b.xsh", auth + "team .pri", 0},
+		member{"c.xsh", auth + "sample.pri", 0})
+	rows, count, err := ReadPreview([]string{fixture(t, t.TempDir(), "keys.xts", raw)})
+	if err != nil || count != 4 || len(rows) != 3 {
+		t.Fatalf("expected four keys and three sessions, got %d, %d, %v", count, len(rows), err)
+	}
+	for i, want := range []int{1, 1, 2} {
+		if rows[i].Evidence.KeyMatches != want || (rows[i].Profile.AuthHint == "key") != (want == 1) {
+			t.Errorf("wrong key match for session %d", i)
+		}
+	}
+}
+
 func TestZIPAuthenticationEvidence(t *testing.T) {
 	dir := t.TempDir()
 	const auth = session8 + "[Connection:Authentication]\nUserName=test\n"

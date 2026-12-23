@@ -202,7 +202,7 @@ func (b *batch) archive(f *os.File, size int64) bool {
 			return false
 		case ".pri":
 			if len(parts) >= 2 && strings.EqualFold(parts[len(parts)-2], "UserKeys") &&
-				entry.UncompressedSize64 > 0 && validName(base[:len(base)-4]) {
+				entry.UncompressedSize64 > 0 && len(base) > len(".pri") {
 				keys[strings.ToLower(base)]++
 				b.privateKeys++
 			}
