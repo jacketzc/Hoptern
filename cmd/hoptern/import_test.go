@@ -319,8 +319,14 @@ func TestImportExplicitRoute(t *testing.T) {
 		t.Fatal("accepted unresolved route")
 	}
 	click("Jump host")
+	if w.HasText("Choose Direct or Jump host") || !w.HasText("Choose a saved jump host") {
+		t.Fatal("warning should move to the missing jump profile")
+	}
 	click("Select jump host")
 	click(j.Name + " · " + endpoint(j))
+	if w.HasText("Choose a saved jump host") {
+		t.Fatal("jump warning persisted after selection")
+	}
 	click("Save")
 	got, _ := a.saved(p.ID)
 	if got.JumpID != j.ID || got.Auth != "password" || got.RoutePending || got.AuthHint != "" || len(a.tabs) != 0 {
@@ -341,9 +347,13 @@ func TestImportFinishSetup(t *testing.T) {
 		}
 		w.Frame()
 	}
+	if !w.HasText("Enter a username") || !w.HasText("Choose Direct or Jump host") || !w.HasText("Choose an authentication method") {
+		t.Fatal("all missing fields should be marked before submission")
+	}
+	click("Advanced")
 	click("Save")
-	if !w.HasText("Enter a username") {
-		t.Fatal("missing username not detected")
+	if !w.HasText("Enter a username") || !a.modal.Peek() {
+		t.Fatal("submit did not return to the incomplete basic fields")
 	}
 	label, ok := w.Find("Username")
 	if !ok {
@@ -351,17 +361,89 @@ func TestImportFinishSetup(t *testing.T) {
 	}
 	w.ClickAt(ui.Point{X: label.X + label.W + 40, Y: label.Center().Y})
 	w.Type("tester")
+	w.Frame()
+	if w.HasText("Enter a username") || !w.HasText("Choose Direct or Jump host") {
+		t.Fatal("filling the username should clear only its warning")
+	}
 	click("Direct")
 	click("Save")
-	if !w.HasText("Choose an authentication method") {
+	if !w.HasText("Choose an authentication method") || w.HasText("Choose Direct or Jump host") {
 		t.Fatal("authentication was inferred")
 	}
 	click("Pending")
 	click("Password")
+	if w.HasText("Choose an authentication method") || w.HasText("Enter a value to save") {
+		t.Fatal("optional password incorrectly required")
+	}
+	click("Remember password on save")
+	if !w.HasText("Enter a value to save") {
+		t.Fatal("missing saved password not marked")
+	}
+	click("Remember password on save")
+	if w.HasText("Enter a value to save") {
+		t.Fatal("password warning persisted after clearing Remember")
+	}
 	click("Save")
 	got, _ := a.saved(p.ID)
 	if got.User != "tester" || got.JumpID != "" || got.Auth != "password" || got.RoutePending || len(a.tabs) != 0 || remote.Validate(destination(a.data, got)) != nil {
 		t.Fatal("explicit direct route was not saved")
+	}
+}
+
+func TestImportSetupKeyHint(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.language.Set("zh")
+	p := profile.Profile{ID: "key", Name: "one", User: "test", Host: "one.invalid", Port: 22, Auth: "pending", AuthHint: "key"}
+	a.data = a.data.With(p, false)
+	a.open(p, nil)
+	w.Frame()
+	if !w.HasText("请选择本机私钥") || w.HasText("请填写用户名") || w.HasText("请输入要保存的值") {
+		t.Fatal("only the key path is required")
+	}
+	label, ok := w.Find("私钥路径")
+	if !ok {
+		t.Fatal("missing key path input")
+	}
+	w.ClickAt(ui.Point{X: label.X + label.W + 40, Y: label.Center().Y})
+	w.Type("  ")
+	w.Frame()
+	if !w.HasText("请选择本机私钥") {
+		t.Fatal("whitespace cleared the warning")
+	}
+	w.Type(filepath.Join(t.TempDir(), "example"))
+	w.Frame()
+	if w.HasText("请选择本机私钥") {
+		t.Fatal("key path warning persisted")
+	}
+	w.Key(ui.Ctrl, ui.KeyA)
+	w.Key(0, ui.KeyBackspace)
+	w.Frame()
+	if !w.HasText("请选择本机私钥") {
+		t.Fatal("clearing the path did not restore its warning")
+	}
+}
+
+func TestImportSetupReveal(t *testing.T) {
+	a, w := fixtureWindow(t)
+	w.Resize(720, 410)
+	w.Frame()
+	p := profile.Profile{ID: "draft", Name: "one", User: "test", Host: "one.invalid", Port: 22, Auth: "pending", AuthHint: "key"}
+	a.data = a.data.With(p, false)
+	a.open(p, nil)
+	w.Frame()
+	for _, action := range []string{"Advanced", "Save"} {
+		if err := w.Click(action); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+	}
+	w.Frame()
+	// The incomplete key control must be reachable without manually scrolling.
+	key, ok := w.Find("Key path")
+	save, saved := w.Find("Save")
+	basic, tab := w.Find("Basic")
+	if !ok || !saved || !tab || key.Center().Y <= basic.Center().Y || key.Center().Y >= save.Center().Y {
+		t.Fatal("missing control was not revealed in the basic pane")
 	}
 }
 

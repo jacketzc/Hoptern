@@ -23,6 +23,25 @@ func parseNumber(v *ui.Signal[string], max int) int {
 	return n
 }
 
+type setupCheck struct {
+	missing func() bool
+	control ui.Element
+}
+
+// Keep the warning visible when a required control receives keyboard focus.
+func (check *setupCheck) mark(control ui.Element) {
+	check.control = control
+	control.Style(s.When(check.missing, s.BorderWidth(2), s.BorderColor(danger), s.Focused(s.BorderColor(danger))))
+}
+
+func (check *setupCheck) hint(text string) {
+	ui.Show(check.missing, func() {
+		formRow("", func() {
+			ui.Text(text).Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(danger))
+		})
+	})
+}
+
 func (a *app) editor(p profile.Profile) {
 	if p.Port == 0 {
 		p.Port = 22
@@ -45,6 +64,18 @@ func (a *app) editor(p profile.Profile) {
 	timeout, keepalive := optionalNumber(p.Timeout), optionalNumber(p.Keepalive)
 	problem := ui.NewSignal(message{})
 	remember, forget := ui.NewSignal(false), ui.NewSignal(false)
+	pending := p.Auth == "pending"
+	check := func(empty func() bool) *setupCheck {
+		return &setupCheck{missing: func() bool { return pending && empty() }}
+	}
+	missingHost := check(func() bool { return strings.TrimSpace(host.Get()) == "" })
+	missingPort := check(func() bool { return strings.TrimSpace(port.Get()) == "" })
+	missingUser := check(func() bool { return strings.TrimSpace(user.Get()) == "" })
+	missingRoute := check(func() bool { return route.Get() == "" })
+	missingJump := check(func() bool { return route.Get() == "jump" && jump.Get() == "" })
+	missingAuth := check(func() bool { return auth.Get() == "pending" })
+	missingKey := check(func() bool { return auth.Get() == "key" && strings.TrimSpace(path.Get()) == "" })
+	missingSecret := check(func() bool { return remember.Get() && secret.Get() == "" })
 	alg := algorithms(p.Algorithms, p.Legacy)
 	alg.inherited = a.data.Settings.Algorithms
 	term := terminalForm(p.Terminal)
@@ -105,19 +136,18 @@ func (a *app) editor(p profile.Profile) {
 			if q.Auth == "agent" {
 				q.AgentFingerprint = strings.TrimSpace(fingerprint.Peek())
 			}
-			if p.Auth == "pending" {
-				switch {
-				case strings.TrimSpace(q.User) == "":
-					problem.Set(failure(a.tr("请填写用户名", "Enter a username")))
-					return
-				case route.Peek() == "":
-					problem.Set(failure(a.tr("请选择直连或通过跳板机", "Choose Direct or Jump host")))
-					return
-				case q.Auth == "pending":
-					problem.Set(failure(a.tr("请选择认证方式", "Choose an authentication method")))
-					return
-				case q.Auth == "key" && q.KeyPath == "":
-					problem.Set(failure(a.tr("请选择本机私钥", "Choose a local private key")))
+			if pending {
+				for _, field := range []*setupCheck{missingHost, missingPort, missingUser, missingRoute, missingJump, missingAuth, missingKey, missingSecret} {
+					if !field.missing() || field == missingSecret && !save {
+						continue
+					}
+					page.Set(0)
+					// The Basic tab may need to rebuild its controls first.
+					a.post(func() {
+						if len(a.dialogs) > 0 && a.dialogs[0] == d && page.Peek() == 0 && field.missing() {
+							field.control.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, NearestContainer: true})
+						}
+					})
 					return
 				}
 				q.RoutePending, q.AuthHint = false, ""
@@ -190,7 +220,7 @@ func (a *app) editor(p profile.Profile) {
 		if p.ID != "" {
 			title = a.tr("编辑 SSH 连接", "Edit SSH connection") + " · " + p.Name
 		}
-		if p.Auth == "pending" {
+		if pending {
 			title = a.tr("补充 SSH 连接信息", "Finish SSH setup") + " · " + p.Name
 		}
 		tabs := a.formHeader(title, "server", page, a.tr("基本", "Basic"), a.tr("高级", "Advanced"), a.tr("算法", "Algorithms"), a.tr("终端", "Terminal"), a.mappingTitle())
@@ -224,16 +254,18 @@ func (a *app) editor(p profile.Profile) {
 				}).Placeholder(a.tr("输入或选择分组", "Enter or choose group"))
 				h := formField(a.tr("主机", "Host"), host, func() {
 					ui.Text(a.tr("端口", "Port")).Style(s.MarginLeft(6), s.NoShrink(true))
-					ui.TextInput(port).Label(a.tr("端口", "Port")).Style(formControl(), s.Width(88), s.NoShrink(true))
+					missingPort.mark(ui.TextInput(port).Label(a.tr("端口", "Port")).Style(formControl(), s.Width(88), s.NoShrink(true)))
 				})
+				missingHost.mark(h.Element)
+				missingHost.hint(a.tr("请填写主机地址", "Enter a host address"))
+				missingPort.hint(a.tr("请填写端口", "Enter a port"))
 				u := formField(a.tr("用户名", "Username"), user)
-				if p.RoutePending {
-					ui.Text(a.tr("原代理设置未导入。请确认直连，或选择已保存的跳板机。", "Proxy settings were not imported. Confirm Direct or choose a saved jump host.")).Style(s.Width(s.Fill), s.TextColor(formHint))
-				}
-				a.routeField(p.ID, route, jump, host)
+				missingUser.mark(u.Element)
+				missingUser.hint(a.tr("请填写用户名", "Enter a username"))
+				a.routeField(p.ID, route, jump, host, missingRoute, missingJump)
 				formRuleLine()
 				formRow(a.tr("认证方式", "Authentication"), func() {
-					ui.SelectNamed(auth, []string{"password", "key", "agent", "interactive"}, func(v string) string {
+					missingAuth.mark(ui.SelectNamed(auth, []string{"password", "key", "agent", "interactive"}, func(v string) string {
 						switch v {
 						case "pending":
 							return a.tr("待补充", "Pending")
@@ -246,13 +278,13 @@ func (a *app) editor(p profile.Profile) {
 						default:
 							return a.tr("交互式认证", "Keyboard interactive")
 						}
-					}).Style(formControl(), s.Width(s.Fill))
+					}).Style(formControl(), s.Width(s.Fill)))
 				})
 				ui.DynamicOn(auth.Get, func(method string) {
 					key := ui.NewSignal(method == "key")
 					switch method {
 					case "pending":
-						ui.Text(a.tr("请选择此连接使用的认证方式。", "Choose an authentication method for this connection.")).Style(s.Width(s.Fill), s.TextColor(formHint))
+						missingAuth.hint(a.tr("请选择认证方式", "Choose an authentication method"))
 					case "agent":
 						formField(a.tr("指纹", "Fingerprint"), fingerprint, func() {
 							formButton(a.tr("读取身份", "List keys"), func() {
@@ -288,14 +320,18 @@ func (a *app) editor(p profile.Profile) {
 						})
 					default:
 						if key.Peek() {
-							formField(a.tr("私钥路径", "Key path"), path, func() { formButton(a.tr("浏览…", "Browse…"), func() { a.pickKey(key, path, problem) }) })
+							keyInput := formField(a.tr("私钥路径", "Key path"), path, func() { formButton(a.tr("浏览…", "Browse…"), func() { a.pickKey(key, path, problem) }) })
+							missingKey.mark(keyInput.Element)
+							missingKey.hint(a.tr("请选择本机私钥", "Choose a local private key"))
 						}
 						label, saveLabel, placeholder := a.tr("密码", "Password"), a.tr("保存时记住密码", "Remember password on save"), a.tr("输入密码", "Enter password")
 						if key.Peek() {
 							label, saveLabel, placeholder = a.tr("私钥口令", "Passphrase"), a.tr("保存时记住口令", "Remember passphrase on save"), a.tr("可选", "Optional")
 						}
 						input := formField(label, secret).Placeholder(placeholder).Password(true).OnSubmit(func() { submit(p.ID != "", true, false, false) })
-						if (initial || !tabs.FocusWithin()) && host.Peek() != "" && user.Peek() != "" {
+						missingSecret.mark(input.Element)
+						missingSecret.hint(a.tr("请输入要保存的值，或取消勾选记住选项", "Enter a value to save or uncheck Remember"))
+						if (initial || !tabs.FocusWithin()) && host.Peek() != "" && user.Peek() != "" && !missingRoute.missing() && !missingJump.missing() && !missingKey.missing() {
 							input.Focus()
 						}
 						formRow("", func() {
@@ -333,13 +369,15 @@ func (a *app) editor(p profile.Profile) {
 	a.show(d)
 }
 
-func (a *app) routeField(id string, route, jump, host *ui.Signal[string]) {
+func (a *app) routeField(id string, route, jump, host *ui.Signal[string], missingRoute, missingJump *setupCheck) {
 	formRow(a.tr("连接方式", "Connection"), func() {
-		ui.RadioGroup(func() {
+		missingRoute.mark(ui.RadioGroup(func() {
 			ui.Radio(route, "direct", a.tr("直连", "Direct"))
 			ui.Radio(route, "jump", a.tr("通过跳板机", "Jump host"))
-		}).Style(s.Direction(s.Horizontal), s.Gap(16), s.Wrap(true))
+		}).Style(s.Direction(s.Horizontal), s.Gap(16), s.Wrap(true), s.Radius(5),
+			s.When(missingRoute.missing, s.Padding(5, 8))))
 	})
+	missingRoute.hint(a.tr("原代理设置未导入，请选择直连或通过跳板机", "Proxy settings were not imported. Choose Direct or Jump host"))
 	ui.Show(func() bool { return route.Get() == "jump" }, func() {
 		formRow(a.tr("跳板机", "Jump host"), func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
@@ -349,7 +387,7 @@ func (a *app) routeField(id string, route, jump, host *ui.Signal[string]) {
 					}
 					return a.tr("选择跳板", "Select jump host")
 				}
-				ui.ButtonBase().Style(formControl(), s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.PaddingX(11), s.Gap(6)).Tooltip(summary).PopoverMenuButton(func(m *ui.Menu) {
+				missingJump.mark(ui.ButtonBase().Style(formControl(), s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.PaddingX(11), s.Gap(6)).Tooltip(summary).PopoverMenuButton(func(m *ui.Menu) {
 					choices := 0
 					for _, j := range a.data.Profiles {
 						if j.ID == id || j.JumpID != "" || j.Method() == "pending" {
@@ -364,8 +402,13 @@ func (a *app) routeField(id string, route, jump, host *ui.Signal[string]) {
 				}).Children(func() {
 					ui.Text(summary).Style(s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 					icon("chevron-down", 16).Style(s.TextColor(formHint))
-				})
-				ui.Text(a.tr("分别验证跳板机与目标主机", "Verify the jump host and destination separately.")).Style(s.FontSize(12), s.TextColor(formHint))
+				}))
+				ui.Text(func() string {
+					if missingJump.missing() {
+						return a.tr("请选择已保存的跳板机", "Choose a saved jump host")
+					}
+					return a.tr("分别验证跳板机与目标主机", "Verify the jump host and destination separately.")
+				}).Style(s.FontSize(12), s.TextColor(formHint), s.When(missingJump.missing, s.TextColor(danger)))
 			})
 		})
 	})
