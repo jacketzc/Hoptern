@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"slices"
 
 	"github.com/jacketzc/Hoptern/internal/profile"
@@ -21,7 +22,7 @@ type mappingRun struct {
 }
 
 func (a *app) mappingRules() []profile.Mapping {
-	return slices.Concat(a.data.Mappings, a.temporaryRules)
+	return slices.Concat(a.data.Mappings, a.temporaryRules, a.sshConfigMappings)
 }
 
 func (a *app) autoMappings(id string) {
@@ -33,6 +34,12 @@ func (a *app) autoMappings(id string) {
 }
 
 func (a *app) startMapping(r profile.Mapping) {
+	if _, virtual := a.configMapping(r.ID); virtual && !r.Valid() {
+		if ip := net.ParseIP(r.ListenIP); ip != nil && !ip.IsLoopback() {
+			a.confirmConfigListener(r)
+			return
+		}
+	}
 	p, ok := a.saved(r.ProfileID)
 	if !ok || a.closing || !slices.Contains(a.mappingRules(), r) || a.runs[r.ID].running() {
 		return
@@ -67,6 +74,31 @@ func (a *app) startMapping(r profile.Mapping) {
 			bump(a.mappingRev)
 		})
 	})
+}
+
+// confirmConfigListener asks before a non-loopback listener from ~/.ssh/config
+// is allowed. Approval is session-scoped and never written to profiles.json.
+func (a *app) confirmConfigListener(r profile.Mapping) {
+	prompt := a.tr("其他设备可能通过此监听地址访问目标。确认允许此地址？", "Other devices may access targets through this address. Allow this listener?")
+	if r.Kind == profile.SOCKS {
+		prompt += a.tr(" SOCKS5 无需认证。", " SOCKS5 has no authentication.")
+	}
+	a.ask(prompt+"\n"+r.Listen(), a.tr("允许监听", "Allow listener"), func() {
+		if a.sshConfigApproved == nil {
+			a.sshConfigApproved = map[string]string{}
+		}
+		a.sshConfigApproved[r.ID] = r.ListenIP
+		for i, v := range a.sshConfigMappings {
+			if v.ID == r.ID {
+				v.ApprovedIP = r.ListenIP
+				a.sshConfigMappings[i] = v
+				break
+			}
+		}
+		if next, ok := a.configMapping(r.ID); ok {
+			a.startMapping(next)
+		}
+	}, nil)
 }
 
 func (run *mappingRun) running() bool { return run != nil && run.cancel != nil }
