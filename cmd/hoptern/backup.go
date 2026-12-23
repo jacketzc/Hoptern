@@ -228,7 +228,7 @@ func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys
 					ui.Text(required.listeners).Style(s.Width(s.Fill))
 					ui.Checkbox(view.expose, a.tr("允许以上地址启动时对其他设备开放", "Allow these listeners to be reachable by other devices when started"))
 				}
-				if required.keys {
+				if required.keySources != "" {
 					ui.Checkbox(view.keyConsent, a.tr("我了解未加口令的私钥恢复后仅由本机文件权限保护", "I understand that unencrypted keys will rely on local file permissions"))
 				}
 			})
@@ -420,7 +420,7 @@ func (a *app) applyBackup(sel importSelection, mode profile.DuplicatePolicy, pat
 		required := approvals(plan, base, keys)
 		guard := guardRestore(next, secrets, keys)
 		a.post(func() {
-			if err == nil && (required.keys && !req.confirmed.keys || required.listeners != "" && required.listeners != req.confirmed.listeners) {
+			if err == nil && !req.confirmed.covers(required) {
 				a.writing = false
 				a.save()
 				problem.Set(failure(a.tr("请在预览中确认私钥保护或对外监听地址", "Confirm key protection or public listeners in the preview")))
@@ -471,7 +471,7 @@ func (a *app) applyBackup(sel importSelection, mode profile.DuplicatePolicy, pat
 				bump(a.mappingRev)
 				bump(a.revision)
 				a.save()
-				a.importResult(plan, req)
+				a.importResult(plan, req, len(secrets), len(keys))
 			}}
 		})
 	})

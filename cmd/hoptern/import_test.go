@@ -592,7 +592,7 @@ func TestImportEffectiveApprovals(t *testing.T) {
 	}
 	_, keys = r.resolve(plan, profile.Data{})
 	a := approvals(plan, profile.Data{}, keys)
-	if !a.keys || a.listeners == "" {
+	if a.keySources == "" || a.listeners == "" {
 		t.Fatal("missing consent for new key or public listener")
 	}
 }

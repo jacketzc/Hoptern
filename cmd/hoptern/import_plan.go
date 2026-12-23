@@ -1,10 +1,10 @@
 package main
 
 import (
-	"maps"
 	"net"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -13,8 +13,12 @@ import (
 )
 
 type importApprovals struct {
-	listeners string
-	keys      bool
+	listeners, keySources string
+}
+
+func (confirmed importApprovals) covers(required importApprovals) bool {
+	return (required.keySources == "" || required.keySources == confirmed.keySources) &&
+		(required.listeners == "" || required.listeners == confirmed.listeners)
 }
 
 func approvals(plan profile.ImportPlan, base profile.Data, keys map[string][]byte) importApprovals {
@@ -25,7 +29,16 @@ func approvals(plan profile.ImportPlan, base profile.Data, keys map[string][]byt
 		}
 	}
 	slices.Sort(public)
-	return importApprovals{listeners: strings.Join(public, ", "), keys: len(keys) > 0}
+	// Preview and commit allocate different local IDs. Bind consent to the
+	// effective source profiles, even when several share one key file.
+	var sources []string
+	for src, id := range plan.IDs {
+		if _, ok := keys[id]; ok {
+			sources = append(sources, strconv.Quote(src))
+		}
+	}
+	slices.Sort(sources)
+	return importApprovals{listeners: strings.Join(public, ", "), keySources: strings.Join(sources, ",")}
 }
 
 type importView struct {
@@ -100,6 +113,7 @@ type importCredentials struct {
 	auth          map[string]archive.Secret
 	keys          map[string][]byte
 	replace       bool
+	hasAuth       bool
 	total, failed int
 	xshell        bool
 }
@@ -113,10 +127,24 @@ func (v *importView) request() importCredentials {
 	if v.expose.Peek() {
 		r.confirmed.listeners = v.required.Peek().listeners
 	}
-	r.confirmed.keys = v.keyConsent.Peek()
-	if !v.configOnly.Peek() {
-		r.auth = maps.Clone(v.src.Auth)
-		r.keys = v.src.Keys
+	if v.keyConsent.Peek() {
+		r.confirmed.keySources = v.required.Peek().keySources
+	}
+	r.hasAuth = len(v.src.Auth) > 0
+	if r.hasAuth && !v.configOnly.Peek() {
+		// Subset adds unchecked jump hosts to keep routes intact. Only a
+		// checked source row authorizes restoring its authentication data.
+		r.auth = make(map[string]archive.Secret)
+		r.keys = make(map[string][]byte)
+		for id, auth := range v.src.Auth {
+			if checked := v.checked[id]; checked == nil || !checked.Peek() {
+				continue
+			}
+			r.auth[id] = auth
+			if auth.KeyID != "" {
+				r.keys[auth.KeyID] = v.src.Keys[auth.KeyID]
+			}
+		}
 	}
 	return r
 }

@@ -79,7 +79,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				if err == nil {
 					plan, err = req.plan(b, base, mode)
 				}
-				_, keys := req.resolve(plan, base)
+				secrets, keys := req.resolve(plan, base)
 				required := approvals(plan, base, keys)
 				a.post(func() {
 					v.previewBusy = false
@@ -103,7 +103,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 					case err != nil:
 						summary.Set(a.tr("请补齐用户名和跳板，检查冲突或取消勾选。", "Supply users and jumps, check conflicts or deselect rows."))
 					default:
-						summary.Set(fmt.Sprintf(a.tr("新增 %d · 重复 %d · 映射 %d · 收藏 %d", "New %d · Duplicates %d · Mappings %d · Favorites %d"), plan.Summary.New, plan.Summary.Duplicate, len(b.Mappings), len(b.Favorites)))
+						summary.Set(fmt.Sprintf(a.tr("新增 %d · 重复 %d · 映射 %d · 收藏 %d", "New %d · Duplicates %d · Mappings %d · Favorites %d"), plan.Summary.New, plan.Summary.Duplicate, len(b.Mappings), len(b.Favorites)) + a.importAuthSummary(req, len(secrets), len(keys)))
 					}
 				})
 			})
@@ -153,14 +153,18 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				status = append(status, a.tr("首次打开时补充", "Finish setup on first open"))
 			}
 			if !v.checked[p.ID].Peek() && required[p.ID] {
-				status = append(status, a.tr("必需跳板", "Required jump"))
+				status = append(status, a.tr("必需跳板，仅导入连接配置", "Required jump, configuration only"))
 			}
 			if p.JumpID != "" {
 				status = append(status, a.tr("经由 ", "via ")+names[p.JumpID])
 			}
+			_, includeAuth := req.auth[p.ID]
 			for _, q := range a.data.Profiles {
 				if q.ID == p.ID || q.Group == group && q.Name == p.Name {
 					status = append(status, policy.Peek())
+					if mode == profile.Skip || mode == profile.Overwrite && !req.replace {
+						includeAuth = false
+					}
 					break
 				}
 				if q.Host == p.Host && q.Port == p.Port && q.User == p.User && q.Name != p.Name {
@@ -173,7 +177,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			if version := v.src.xshellRows[p.ID].version; version != "" {
 				status = append(status, "Xshell "+version)
 			}
-			if _, ok := v.src.Auth[p.ID]; ok && !v.configOnly.Get() {
+			if includeAuth {
 				status = append(status, a.tr("含认证数据", "Includes authentication data"))
 			}
 			label := fmt.Sprintf("%s · /%s · %s@%s:%d · %s · %s", p.Name, group, p.User, p.Host, p.Port, auth, strings.Join(status, ", "))

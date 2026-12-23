@@ -205,7 +205,14 @@ func (a *app) unlockBackup(raw []byte) {
 	a.show(owner)
 }
 
-func (a *app) importResult(plan profile.ImportPlan, r importCredentials) {
+func (a *app) importAuthSummary(r importCredentials, secrets, keys int) string {
+	if !r.hasAuth {
+		return ""
+	}
+	return fmt.Sprintf(a.tr(" · 密码或口令 %d · 私钥关联 %d", " · Passwords or passphrases %d · Key links %d"), secrets, keys)
+}
+
+func (a *app) importResult(plan profile.ImportPlan, r importCredentials, secrets, keys int) {
 	skipped, pending := max(0, r.total-len(plan.IDs)), 0
 	for src, id := range plan.IDs {
 		if plan.Skipped[src] {
@@ -229,9 +236,10 @@ func (a *app) importResult(plan profile.ImportPlan, r importCredentials) {
 		}})
 		return
 	}
+	auth := a.importAuthSummary(r, secrets, keys)
 	if skipped+pending+r.failed == 0 {
-		a.notice.Set(message{a.tr("配置已导入", "Configuration imported"), passed})
+		a.notice.Set(message{a.tr("配置已导入", "Configuration imported") + auth, passed})
 		return
 	}
-	a.ask(fmt.Sprintf(a.tr("已写入连接 %d（待补 %d） · 跳过 %d · 失败 %d", "Profiles saved %d (pending %d) · Skipped %d · Failed %d"), r.total-skipped, pending, skipped, r.failed), a.tr("知道了", "OK"), func() {}, nil)
+	a.ask(fmt.Sprintf(a.tr("已写入连接 %d（待补 %d） · 跳过 %d · 失败 %d", "Profiles saved %d (pending %d) · Skipped %d · Failed %d"), r.total-skipped, pending, skipped, r.failed)+auth, a.tr("知道了", "OK"), func() {}, nil)
 }
