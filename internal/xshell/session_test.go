@@ -45,8 +45,36 @@ func TestSessionInfo(t *testing.T) {
 	} {
 		var r Record
 		r.Profile = profile.Profile{Name: "test", Port: 22}
-		if problem := r.parse([]byte(base + tc.extra)); problem != tc.problem || r.Profile.Keepalive != 0 {
+		if problem := r.parse([]byte(base+tc.extra), nil); problem != tc.problem || r.Profile.Keepalive != 0 {
 			t.Fatalf("extra %q: got problem %q, keepalive %d", tc.extra, problem, r.Profile.Keepalive)
+		}
+	}
+}
+
+func TestSessionAuthenticationHints(t *testing.T) {
+	const auth = session8 + "[Connection:Authentication]\nUserName=test\n"
+	for _, tc := range []struct {
+		fields, hint string
+		want         AuthEvidence
+	}{
+		{"Password= \nUserKey=\nPassphrase=", "", AuthEvidence{}},
+		{"PASSWORD=opaque==", "password", AuthEvidence{Password: true}},
+		{"UserKey=demo.pri", "key", AuthEvidence{UserKey: true, KeyMatches: 1}},
+		{"Passphrase=opaque", "", AuthEvidence{Passphrase: true}},
+		{"Password=x\nUserKey=demo", "", AuthEvidence{Password: true, UserKey: true, KeyMatches: 1}},
+		{"Password=x\nPassphrase=y", "", AuthEvidence{Password: true, Passphrase: true}},
+		{"Password=x\nMethod=12", "", AuthEvidence{Password: true}},
+		{"UserKey=demo\nMethod=unknown", "", AuthEvidence{UserKey: true, KeyMatches: 1}},
+		{"Password=x\nPASSWORD=", "", AuthEvidence{Password: true}},
+		{"UserKey=demo\nUserKey=other", "", AuthEvidence{UserKey: true}},
+		{"UserKey=C:\\keys\\demo.pri", "", AuthEvidence{UserKey: true}},
+		{"[Connection:Proxy]\nPassword=x\nUserKey=demo\nPassphrase=y", "", AuthEvidence{}},
+	} {
+		var r Record
+		r.Profile = profile.Profile{Name: "session", Port: 22}
+		problem := r.parse([]byte(auth+tc.fields), map[string]int{"demo.pri": 1})
+		if problem != "" || r.Evidence != tc.want || r.Profile.AuthHint != tc.hint || r.Profile.Auth != "pending" || !r.NeedsAuth || r.Profile.CredentialRef != "" || r.Profile.KeyPath != "" {
+			t.Errorf("unexpected authentication projection for %q", tc.fields)
 		}
 	}
 }
@@ -67,8 +95,8 @@ func TestSelectedFiles(t *testing.T) {
 		t.Fatal("missing or repeated preview ID")
 	}
 	want := []Record{
-		{Version: "7.0", Profile: profile.Profile{ID: got[0].Profile.ID, Name: "同名", Host: "node.invalid", Port: 2222, User: "测试", Auth: "password", Timeout: 10, Keepalive: 60}},
-		{Version: "8.0.1", NeedsAuth: true, Profile: profile.Profile{ID: got[1].Profile.ID, Name: "同名", Host: "2001:db8::1", Port: 22, Auth: "key"}},
+		{Version: "7.0", Evidence: AuthEvidence{Password: true, Passphrase: true, UserKey: true}, Profile: profile.Profile{ID: got[0].Profile.ID, Name: "同名", Host: "node.invalid", Port: 2222, User: "测试", Auth: "password", Timeout: 10, Keepalive: 60}},
+		{Version: "8.0.1", Evidence: AuthEvidence{UserKey: true}, NeedsAuth: true, Profile: profile.Profile{ID: got[1].Profile.ID, Name: "同名", Host: "2001:db8::1", Port: 22, Auth: "key"}},
 	}
 	for i := range want {
 		if got[i] != want[i] {

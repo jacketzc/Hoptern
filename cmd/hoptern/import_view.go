@@ -8,14 +8,39 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/xshell"
 )
+
+func (a *app) xshellAuthStatus(e xshell.AuthEvidence) []string {
+	var status []string
+	if e.Password {
+		status = append(status, a.tr("有密码记录", "Password present"))
+	}
+	if e.UserKey {
+		switch e.KeyMatches {
+		case 0:
+			status = append(status, a.tr("有密钥引用，未匹配 .pri", "Key reference, no .pri match"))
+		case 1:
+			status = append(status, a.tr("已匹配同名 .pri", "Matching .pri name"))
+		default:
+			status = append(status, a.tr("密钥引用匹配多个 .pri", "Multiple .pri matches"))
+		}
+	}
+	if e.Passphrase {
+		status = append(status, a.tr("有私钥口令记录", "Passphrase present"))
+	}
+	return status
+}
 
 func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []string) {
 	if v.src.xshell {
 		if v.src.sourceName != "" {
 			ui.Text(v.src.sourceName).Tooltip(v.src.sourceName).Style(s.SingleLine(true), s.Width(s.Fill), s.FontWeight(s.Semibold))
 		}
-		ui.Text(a.tr("只导入 SSH 会话。缺少的信息可在首次打开时补充，导入不会连接。", "Only SSH sessions are imported. Finish setup when you open them. Import does not connect.")).Style(s.Width(s.Fill))
+		ui.Text(a.tr("仅导入 SSH 会话，不会发起连接。密码、私钥和口令不会迁移，首次打开时可补充。", "Imports SSH settings only. No connections are opened. Enter credentials on first use.")).Style(s.Width(s.Fill))
+		if v.src.privateKeys > 0 {
+			ui.Text(fmt.Sprintf(a.tr("归档中有 %d 个 .pri 文件，仅按名称匹配。使用私钥时请选择本机 OpenSSH 私钥。", "Archived .pri files (%d) are matched by name only. Choose a local OpenSSH key on first use."), v.src.privateKeys)).Style(s.Width(s.Fill), s.TextColor(formHint))
+		}
 	}
 	formField(a.tr("目标分组", "Group"), v.prefix).Placeholder(a.tr("留空放在根目录", "Leave blank for root"))
 	ui.Checkbox(v.flat, a.tr("放到同一分组", "Flatten hierarchy"))
@@ -111,6 +136,9 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				}
 			}
 			var status []string
+			if v.src.xshell {
+				status = a.xshellAuthStatus(v.src.evidence[p.ID])
+			}
 			if auth == "pending" {
 				status = append(status, a.tr("首次打开时补充", "Finish setup on first open"))
 			}

@@ -16,14 +16,16 @@ import (
 
 type importSource struct {
 	archive.Payload
-	xshell     bool
-	sourceName string
-	versions   map[string]string
-	failed     []string
+	xshell      bool
+	sourceName  string
+	versions    map[string]string
+	evidence    map[string]xshell.AuthEvidence
+	privateKeys int
+	failed      []string
 }
 
 func fromXshell(records []xshell.Record) importSource {
-	src := importSource{xshell: true, versions: map[string]string{}}
+	src := importSource{xshell: true, versions: map[string]string{}, evidence: map[string]xshell.AuthEvidence{}}
 	src.Backup.Version = 1
 	for _, r := range records {
 		p := r.Profile
@@ -32,9 +34,10 @@ func fromXshell(records []xshell.Record) importSource {
 			continue
 		}
 		src.versions[p.ID] = r.Version
+		src.evidence[p.ID] = r.Evidence
 		row := profile.BackupProfile{
 			ID: p.ID, Name: p.Name, Group: p.Group, Host: p.Host, User: p.User, Port: p.Port,
-			Auth: p.Auth, Keepalive: p.Keepalive, Timeout: p.Timeout, RoutePending: r.NeedsJump,
+			Auth: p.Auth, AuthHint: p.AuthHint, Keepalive: p.Keepalive, Timeout: p.Timeout, RoutePending: r.NeedsJump,
 		}
 		if r.NeedsAuth || r.NeedsJump || p.User == "" || p.Auth == "" || p.Auth == "key" {
 			row.Auth = "pending"
@@ -56,7 +59,7 @@ func (a *app) chooseImportSource(open func(mygo.OpenDialogOptions) ([]string, er
 	a.show(&dialog{form: true, compact: true, build: func() {
 		a.formHeader(a.tr("导入", "Import"), "download", page, a.tr("选择来源", "Choose source"))
 		formPages(page, func(int) {
-			ui.Text(a.tr("可直接拖入连接树。Xshell 仅导入连接信息，不读取保存的密码、密钥路径或脚本。", "You can also drop onto Connections. Xshell passwords, key paths and scripts are ignored.")).Style(s.Width(s.Fill))
+			ui.Text(a.tr("可直接拖入连接树。Xshell 仅导入连接信息，不迁移密码、私钥、口令或脚本。", "You can also drop onto Connections. Xshell passwords, private keys, passphrases and scripts are not imported.")).Style(s.Width(s.Fill))
 			pick := func(opts mygo.OpenDialogOptions) {
 				opts.Parent = a.w
 				a.finish()
@@ -122,8 +125,9 @@ func (a *app) importFiles(paths []string) {
 		case len(names) == 1 && ext == ".json":
 			src.Backup, err = readBackup(names[0])
 		default:
-			rows, e := xshell.Read(names)
+			rows, count, e := xshell.ReadPreview(names)
 			src, err = fromXshell(rows), e
+			src.privateKeys = count
 			if len(names) == 1 {
 				src.sourceName = filepath.Base(names[0])
 			}

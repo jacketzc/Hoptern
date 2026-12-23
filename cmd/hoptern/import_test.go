@@ -96,14 +96,23 @@ func TestImportXshell81(t *testing.T) {
 			t.Fatal(err)
 		}
 		user := "test"
+		fields := "UserKey=synthetic-key\r\nPassphrase=synthetic-phrase\r\nPassword=\r\n"
 		if name == "bravo" {
 			user = ""
+			fields = "UserKey=\r\nPassphrase=\r\nPassword=synthetic-password\r\n"
 		}
 		session := "\ufeff[SessionInfo]\r\nVersion=8.1\r\n[CONNECTION]\r\nProtocol=SSH\r\nHost=" + name + ".invalid\r\nPort=2222\r\n" +
-			"[CONNECTION:AUTHENTICATION]\r\nUserName=" + user + "\r\n[CONNECTION:PROXY]\r\nProxy=unresolved\r\n[CONNECTION:KEEPALIVE]\r\nKeepAliveInterval=45\r\nKeepAlive=1\r\n"
+			"[CONNECTION:AUTHENTICATION]\r\nUserName=" + user + "\r\n" + fields + "[CONNECTION:PROXY]\r\nProxy=unresolved\r\n[CONNECTION:KEEPALIVE]\r\nKeepAliveInterval=45\r\nKeepAlive=1\r\n"
 		if err := binary.Write(entry, binary.LittleEndian, utf16.Encode([]rune(session))); err != nil {
 			t.Fatal(err)
 		}
+	}
+	key, err := z.Create("Common/SECSH/UserKeys/synthetic-key.pri")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := key.Write([]byte("synthetic-body")); err != nil {
+		t.Fatal(err)
 	}
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
@@ -127,6 +136,9 @@ func TestImportXshell81(t *testing.T) {
 	w.Frame()
 	if !w.HasText("test@alpha.invalid:2222") || !w.HasText("bravo.invalid:2222") || w.HasText("Batch edit") || w.HasText("Supply users and jumps") || w.HasText("Xshell/Xshell") || !w.HasText("Xshell 8.1") {
 		t.Fatalf("missing sessions, version rejected: %t", w.HasText("(version) × 2"))
+	}
+	if !w.HasText("Archived .pri files (1)") || !w.HasText("Matching .pri name") || !w.HasText("Passphrase present") || !w.HasText("Password present") || w.HasText("synthetic-") {
+		t.Fatal("incorrect or unsafe authentication preview")
 	}
 	for _, action := range []string{"Clear all", "Import", "Select all", "Import"} {
 		if err := w.Click(action); err != nil {
@@ -161,7 +173,13 @@ func TestImportXshell81(t *testing.T) {
 	if len(saved.Profiles) != 2 || len(a.data.Profiles) != 2 || len(a.tabs) != 0 {
 		t.Fatal("expected two saved sessions and no connections")
 	}
+	if bytes.Contains(raw, []byte("synthetic-")) {
+		t.Fatal("source authentication data persisted")
+	}
 	for _, p := range saved.Profiles {
+		if p.AuthHint != map[string]string{"alpha": "key", "bravo": "password"}[p.Name] || p.KeyPath != "" {
+			t.Fatal("expected only a method hint, without a key path")
+		}
 		if p.Group != "Xshell/研发" || p.Keepalive != 45 || p.Auth != "pending" || !p.RoutePending || p.CredentialRef != "" || remote.Validate(destination(saved, p)) == nil {
 			t.Fatal("unexpected session settings or credential")
 		}

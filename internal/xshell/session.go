@@ -111,12 +111,66 @@ func routeSetting(key, value string) bool {
 	return true
 }
 
-func (r *Record) parse(raw []byte) string {
+// Keep only field presence and a count of filename matches. Never resolve a
+// path or retain a substring of the original session in a preview.
+type authFields struct {
+	AuthEvidence
+	seen      map[string]bool
+	ambiguous bool
+}
+
+func (a *authFields) observe(key, value string, keys map[string]int) {
+	if a.seen[key] {
+		a.ambiguous = true
+		if key == "userkey" {
+			a.UserKey = a.UserKey || value != ""
+			a.KeyMatches = 0
+			return
+		}
+	}
+	a.seen[key] = true
+	if value == "" {
+		return
+	}
+	switch key {
+	case "password":
+		a.Password = true
+	case "passphrase":
+		a.Passphrase = true
+	case "userkey":
+		a.UserKey = true
+		if len(value) > 4096 || !validName(value) {
+			a.ambiguous = true
+			return
+		}
+		name := strings.ToLower(value)
+		if !strings.HasSuffix(name, ".pri") {
+			name += ".pri"
+		}
+		a.KeyMatches = keys[name]
+	}
+}
+
+// Presence is a hint for the editor, never permission to connect.
+func (a authFields) hint() string {
+	switch {
+	case a.ambiguous:
+		return ""
+	case a.Password && !a.UserKey && !a.Passphrase:
+		return "password"
+	case a.UserKey && !a.Password && a.KeyMatches <= 1:
+		return "key"
+	}
+	return ""
+}
+
+func (r *Record) parse(raw []byte, keys map[string]int) string {
 	text, ok := decode(raw)
 	if !ok {
 		return "encoding"
 	}
 	values := make(map[string]string)
+	fields := authFields{seen: make(map[string]bool)}
 	section := ""
 	route := false
 	for line := range strings.Lines(text) {
@@ -140,10 +194,15 @@ func (r *Record) parse(raw []byte) string {
 		if !found || key == "" || section == "" {
 			return "malformed"
 		}
+		value = strings.TrimSpace(value)
+		if (section == "connection:authentication" || section == "authentication") &&
+			(key == "password" || key == "passphrase" || key == "userkey") {
+			fields.observe(key, value, keys)
+			continue
+		}
 		if strings.Contains(key, "password") || strings.Contains(key, "passphrase") {
 			continue
 		}
-		value = strings.TrimSpace(value)
 		if (route || routeField(key)) && routeSetting(key, value) {
 			r.NeedsJump = true
 		}
@@ -216,6 +275,7 @@ func (r *Record) parse(raw []byte) string {
 	default:
 		return "timing"
 	}
+	r.Evidence = fields.AuthEvidence
 	// Numeric/vendor methods are ambiguous. Empty Auth would implicitly
 	// select password in Profile.Method, so fail closed until resolved.
 	switch strings.ToLower(values["method"]) {
@@ -229,6 +289,9 @@ func (r *Record) parse(raw []byte) string {
 		p.Auth, r.NeedsAuth = "key", true
 	default:
 		p.Auth, r.NeedsAuth = "pending", true
+		if values["method"] == "" {
+			p.AuthHint = fields.hint()
+		}
 	}
 	return ""
 }

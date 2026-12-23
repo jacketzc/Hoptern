@@ -28,10 +28,18 @@ import (
 // encoding, malformed, version, protocol, port, address and timing.
 type Record struct {
 	Profile   profile.Profile
+	Evidence  AuthEvidence
 	Version   string
 	Problem   string
 	NeedsAuth bool
 	NeedsJump bool
+}
+
+// AuthEvidence describes populated fields, never their values. KeyMatches
+// counts matching filenames in the same archive, without opening private keys.
+type AuthEvidence struct {
+	Password, UserKey, Passphrase bool
+	KeyMatches                    int
 }
 
 const (
@@ -45,26 +53,34 @@ const (
 var errSource = errors.New("unsafe, unreadable or unsupported Xshell source; select .xsh files or a Sessions directory")
 
 type batch struct {
-	records []Record
-	entries int
-	input   int64
-	decoded int64
+	records     []Record
+	privateKeys int
+	entries     int
+	input       int64
+	decoded     int64
 }
 
 // Read accepts .xsh files, Sessions directories and ZIP-format .xts exports.
 // A bad container or exceeded budget invalidates the entire selection. Broken
 // individual sessions remain visible with a stable Problem code.
 func Read(paths []string) ([]Record, error) {
+	rows, _, err := ReadPreview(paths)
+	return rows, err
+}
+
+// ReadPreview also counts non-empty UserKeys/*.pri entries, including
+// unreferenced ones. The count describes the source, not the selection.
+func ReadPreview(paths []string) ([]Record, int, error) {
 	var b batch
 	for _, name := range paths {
 		if name == "" || !b.visit(name, "", 0) {
-			return nil, errSource
+			return nil, 0, errSource
 		}
 	}
 	if len(b.records) == 0 {
-		return nil, errSource
+		return nil, 0, errSource
 	}
-	return b.records, nil
+	return b.records, b.privateKeys, nil
 }
 
 func (b *batch) visit(name, group string, depth int) bool {
@@ -91,7 +107,7 @@ func (b *batch) visit(name, group string, depth int) bool {
 	b.input += info.Size()
 	switch strings.ToLower(filepath.Ext(base)) {
 	case ".xsh":
-		return info.Size() <= maxSession && b.session(f, group, base, nil)
+		return info.Size() <= maxSession && b.session(f, group, base, nil, nil)
 	case ".xts":
 		return depth == 0 && b.archive(f, info.Size())
 	}
@@ -149,7 +165,12 @@ func (b *batch) archive(f *os.File, size int64) bool {
 		return false
 	}
 	b.entries += len(z.File)
-	start := len(b.records)
+	type sessionFile struct {
+		entry       *zip.File
+		group, base string
+	}
+	var sessions []sessionFile
+	keys := make(map[string]int)
 	remaining := uint64(size)
 	for _, entry := range z.File {
 		name := strings.ReplaceAll(entry.Name, "\\", "/")
@@ -178,6 +199,12 @@ func (b *batch) archive(f *os.File, size int64) bool {
 		switch strings.ToLower(path.Ext(base)) {
 		case ".zip", ".xts", ".rar", ".7z", ".tar", ".gz":
 			return false
+		case ".pri":
+			if len(parts) >= 2 && strings.EqualFold(parts[len(parts)-2], "UserKeys") &&
+				entry.UncompressedSize64 > 0 && validName(base[:len(base)-4]) {
+				keys[strings.ToLower(base)]++
+				b.privateKeys++
+			}
 		case ".xsh":
 			if entry.UncompressedSize64 > maxSession || entry.UncompressedSize64 > uint64(maxTotal-b.decoded) {
 				return false
@@ -185,17 +212,22 @@ func (b *batch) archive(f *os.File, size int64) bool {
 			if len(parts) > 1 && (strings.EqualFold(parts[0], "Sessions") || strings.EqualFold(parts[0], "Xshell")) {
 				parts = parts[1:]
 			}
-			r, err := entry.Open()
-			if err != nil {
-				return false
-			}
-			ok := b.session(r, strings.Join(parts[:len(parts)-1], "/"), base, entry)
-			if r.Close() != nil || !ok {
-				return false
-			}
+			sessions = append(sessions, sessionFile{entry, strings.Join(parts[:len(parts)-1], "/"), base})
 		}
 	}
-	return len(b.records) > start
+	// Xtransport may list sessions before their keys. Keep the index local
+	// to this archive even when multiple exports are selected together.
+	for _, file := range sessions {
+		r, err := file.entry.Open()
+		if err != nil {
+			return false
+		}
+		ok := b.session(r, file.group, file.base, file.entry, keys)
+		if r.Close() != nil || !ok {
+			return false
+		}
+	}
+	return len(sessions) > 0
 }
 
 // archive/zip allocates records until it encounters a non-directory header,
@@ -260,7 +292,7 @@ func validZIPDirectory(raw []byte, budget int) bool {
 	return len(dir) == 0
 }
 
-func (b *batch) session(r io.Reader, group, base string, entry *zip.File) bool {
+func (b *batch) session(r io.Reader, group, base string, entry *zip.File, keys map[string]int) bool {
 	limit := min(maxTotal-b.decoded, maxSession)
 	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil || int64(len(raw)) > limit {
@@ -278,10 +310,10 @@ func (b *batch) session(r io.Reader, group, base string, entry *zip.File) bool {
 	name := strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
 	source := profile.Profile{ID: rand.Text(), Name: name, Group: group, Port: 22}
 	rec := Record{Profile: source}
-	rec.Problem = rec.parse(raw)
+	rec.Problem = rec.parse(raw, keys)
 	if rec.Problem != "" {
 		// Only display source metadata for a rejected record.
-		rec.Profile = source
+		rec = Record{Profile: source, Problem: rec.Problem, Version: rec.Version}
 	}
 	b.records = append(b.records, rec)
 	return true

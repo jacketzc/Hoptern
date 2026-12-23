@@ -62,6 +62,43 @@ func TestZIPPreview(t *testing.T) {
 	}
 }
 
+func TestZIPAuthenticationEvidence(t *testing.T) {
+	dir := t.TempDir()
+	const auth = session8 + "[Connection:Authentication]\nUserName=test\n"
+	key := member{"Common\\SECSH\\UserKeys\\Example.PRI", "opaque", 0}
+	session := member{"Xshell/test.xsh", auth + "UserKey=example\nPassphrase=opaque\nPassword= ", 0}
+	first := fixture(t, dir, "a.xts", container(t, session, key,
+		member{"UserKeys/unused.pri", "opaque", 0},
+		member{"UserKeys/empty.pri", "", 0},
+		member{"HostKeys/Example.pri", "opaque", 0},
+		member{"UserKeys/example.pub", "opaque", 0}))
+	second := fixture(t, dir, "b.xts", container(t, session))
+	third := fixture(t, dir, "c.xts", container(t, key,
+		member{"UserKeys/example.pri", "other", 0},
+		member{"Xshell/test.xsh", auth + "USERKEY=EXAMPLE.pri", 0}))
+	loose := fixture(t, dir, "d.xsh", []byte(session.body))
+	rows, count, err := ReadPreview([]string{first, second, third, loose})
+	if err != nil || count != 4 || len(rows) != 4 {
+		t.Fatalf("expected four records and four key entries, got %d, %d, %v", len(rows), count, err)
+	}
+	for i, matches := range []int{1, 0, 2, 0} {
+		r := rows[i]
+		want := AuthEvidence{UserKey: true, Passphrase: i != 2, KeyMatches: matches}
+		hint := "key"
+		if matches > 1 {
+			hint = ""
+		}
+		if r.Evidence != want || !r.NeedsAuth || r.Profile.Auth != "pending" || r.Profile.AuthHint != hint || r.Profile.KeyPath != "" {
+			t.Errorf("wrong preview for record %d", i)
+		}
+	}
+	// Even valid metadata must be discarded if another source fails.
+	bad := fixture(t, dir, "bad.xts", container(t, key, member{"../bad.xsh", auth, 0}))
+	if rows, count, err := ReadPreview([]string{first, bad}); err == nil || rows != nil || count != 0 {
+		t.Fatal("partial authentication metadata returned for rejected selection")
+	}
+}
+
 func reject(t *testing.T, paths ...string) {
 	t.Helper()
 	if rows, err := Read(paths); err != errSource || rows != nil {
@@ -241,7 +278,7 @@ func TestBatchLimits(t *testing.T) {
 	// Enforce actual bytes even in the absence of size metadata.
 	var b batch
 	b.decoded = maxTotal - 1
-	if b.session(strings.NewReader("ab"), "", "more.xsh", nil) {
+	if b.session(strings.NewReader("ab"), "", "more.xsh", nil, nil) {
 		t.Fatal("read past remaining decompression budget")
 	}
 }
