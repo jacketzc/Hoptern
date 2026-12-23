@@ -170,7 +170,14 @@ func (a *app) remove(p profile.Profile) {
 // profile or a virtual ~/.ssh/config host. Generated identities, bindings and
 // secrets are never carried over.
 func (a *app) cloneProfile(p profile.Profile) {
+	q := a.profileCopy(p)
+	a.editProfile(q, p.JumpID != "" && q.JumpID == "")
+}
+
+func (a *app) profileCopy(p profile.Profile) profile.Profile {
 	q := p
+	q.Legacy = false
+	q.Algorithms = secureAlgorithms(p.Algorithms)
 	q.ID = ""
 	q.CredentialRef = ""
 	q.Binding = ""
@@ -181,7 +188,7 @@ func (a *app) cloneProfile(p profile.Profile) {
 		q.Group = ""
 		q.JumpID = ""
 	}
-	a.editor(q)
+	return q
 }
 
 func (a *app) node(p profile.Profile, depth int, source treeSource) {
@@ -208,7 +215,7 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 		}
 	}).ContextMenu(func(m *ui.Menu) {
 		m.Item(a.tr("新终端", "New terminal")).OnClick(open)
-		m.Item(a.tr("克隆", "Clone")).OnClick(func() { a.cloneProfile(p) })
+		m.Item(a.tr("克隆并编辑…", "Clone and edit…")).OnClick(func() { a.cloneProfile(p) })
 		m.Item(a.tr("打开文件管理", "Open file manager")).OnClick(func() { a.openFiles(p) })
 		m.Item(a.mappingTitle()).OnClick(func() { a.openMappings(p.ID) })
 		if source == treeSSHConfig {

@@ -221,3 +221,18 @@ func (a *app) algoRow(key algoRowKey, enabled ui.Reader[[]string], update func([
 		move(1, a.tr("降低优先级", "Move down"))
 	})
 }
+
+// Copies start without legacy consent. Empty groups inherit the normal
+// defaults, which are still validated with legacy disabled.
+func secureAlgorithms(groups [5]string) [5]string {
+	for i, allowed := range remote.Options(false) {
+		var keep []string
+		for _, raw := range strings.Split(groups[i], ",") {
+			if name := strings.TrimSpace(raw); slices.Contains(allowed, name) {
+				keep = append(keep, name)
+			}
+		}
+		groups[i] = strings.Join(keep, ",")
+	}
+	return groups
+}

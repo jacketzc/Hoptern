@@ -23,10 +23,10 @@ func TestCloneFromSavedProfileMenu(t *testing.T) {
 	if err := w.RightClick("server-a"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(w.Menu(), "Clone") {
+	if !slices.Contains(w.Menu(), "Clone and edit…") {
 		t.Fatalf("Clone missing from profile menu: %v", w.Menu())
 	}
-	if err := w.ChooseMenuItem("Clone"); err != nil {
+	if err := w.ChooseMenuItem("Clone and edit…"); err != nil {
 		t.Fatal(err)
 	}
 	w.Frame()
@@ -70,20 +70,20 @@ func TestCloneFromSSHConfigMenu(t *testing.T) {
 	if err := w.RightClick("MixedCaseHost"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(w.Menu(), "Clone") {
+	if !slices.Contains(w.Menu(), "Clone and edit…") {
 		t.Fatalf("Clone missing from SSH config menu: %v", w.Menu())
 	}
-	if err := w.ChooseMenuItem("Clone"); err != nil {
+	if err := w.ChooseMenuItem("Clone and edit…"); err != nil {
 		t.Fatal(err)
 	}
 	w.Frame()
 	if !a.modal.Peek() || !w.HasText("New SSH connection") {
 		t.Fatal("clone did not open the new-connection editor")
 	}
-	if err := w.Click("Save"); err != nil {
-		t.Fatal(err)
+	if !w.HasText("ProxyJump removed. Direct is selected. Choose Jump host to pick a saved profile.") {
+		t.Fatal("missing route warning")
 	}
-	w.Frame()
+	jumpClick(t, w, "Save")
 	if len(a.data.Profiles) != 1 {
 		t.Fatalf("want 1 saved profile after clone, got %d", len(a.data.Profiles))
 	}
@@ -145,5 +145,68 @@ func TestConnectionsButtonOpensSidebar(t *testing.T) {
 	w.Frame()
 	if a.sidebar.Peek() || w.Checked("Connections") {
 		t.Fatal("clicking Connections again should hide the sidebar and clear its active style")
+	}
+}
+
+func TestCopyResetsConsent(t *testing.T) {
+	for _, action := range []string{"Quick copy", "Clone and edit…"} {
+		t.Run(action, func(t *testing.T) {
+			a, w := fixtureWindow(t)
+			j := profile.Profile{ID: "j", Name: "gateway", Host: "127.0.0.1", Port: 22, User: "jump"}
+			p := profile.Profile{ID: "old", Name: "source", Host: "127.0.0.1", Port: 22, User: "tester", Group: "dev", JumpID: j.ID, Favorite: true, CredentialRef: "ref", Binding: "binding", Legacy: true}
+			p.Algorithms[1] = "aes256-ctr,aes128-cbc,aes128-ctr"
+			p.Algorithms[3] = "ssh-rsa"
+			p.Binding = a.data.With(j, false).Binding(p)
+			a.data = a.data.With(j, false).With(p, false)
+			bump(a.treeRev)
+			w.Frame()
+			if err := w.RightClick("source"); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.ChooseMenuItem(action); err != nil {
+				t.Fatal(err)
+			}
+			w.Frame()
+			host := p.Host
+			if action != "Quick copy" {
+				host = "127.0.0.2"
+				jumpType(t, w, "Host", host)
+				jumpClick(t, w, "Save")
+			}
+			if len(a.data.Profiles) != 3 {
+				t.Fatal("copy missing")
+			}
+			old, _ := a.data.Find(p.ID)
+			if old != p {
+				t.Fatal("source changed")
+			}
+			q := a.data.Profiles[2]
+			if q.ID == "" || q.ID == p.ID || q.Host != host || q.JumpID != j.ID || q.Group != p.Group || q.Legacy || q.Binding != "" || q.CredentialRef != "" || q.Favorite || q.Algorithms != [5]string{1: "aes256-ctr,aes128-ctr"} {
+				t.Fatal("unexpected copy", q)
+			}
+		})
+	}
+}
+
+func TestCloneCancelAndPending(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := profile.Profile{ID: sshconfig.ID("direct"), Name: "direct", Host: "127.0.0.1", Port: 22, User: "tester", Group: sshconfig.Group}
+	a.sshConfigs = []profile.Profile{p}
+	a.cloneProfile(p)
+	w.Frame()
+	if w.HasText("ProxyJump removed. Direct is selected. Choose Jump host to pick a saved profile.") {
+		t.Fatal("unexpected warning")
+	}
+	jumpClick(t, w, "Cancel")
+	if len(a.data.Profiles) != 0 || a.sshConfigs[0] != p || a.modal.Peek() {
+		t.Fatal("cancel changed profiles")
+	}
+	p.ID, p.Group, p.User, p.Auth, p.AuthHint = "draft", "", "", "pending", "key"
+	a.data = a.data.With(p, false)
+	a.cloneProfile(p)
+	w.Frame()
+	jumpClick(t, w, "Save")
+	if len(a.data.Profiles) != 1 || !a.modal.Peek() || a.profileCopy(p).Method() != "pending" {
+		t.Fatal("incomplete copy authorized")
 	}
 }
