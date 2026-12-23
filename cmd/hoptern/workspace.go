@@ -147,7 +147,7 @@ func (a *app) tree() {
 			a.search = ui.TextInput(a.query).Placeholder(a.tr("查找连接", "Find connections")).Search().Style(s.Grow(1), s.MinWidth(0))
 			tool("search", a.tr("查找连接", "Find connections"), 16, a.find)
 		})
-		ui.Column().Role(ui.RoleListBox).Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).Children(func() {
+		ui.Column().Role(ui.RoleListBox).Style(s.Overflow(s.Scroll), s.Grow(1), s.Width(s.Fill)).OnFileDrop(a.importFiles).Children(func() {
 			ui.Dynamic(a.treeContents)
 		})
 	})
@@ -167,7 +167,11 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 	if source != treeSSHConfig {
 		item = item.Drag(draggedProfile(p.ID)).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, p.Group, p.ID) })
 	}
-	item.Tooltip(p.User + "@" + p.Host).OnPointer(func(ev ui.PointerEvent) {
+	hint := p.User + "@" + p.Host
+	if p.Method() == "pending" {
+		hint = a.tr("双击补充连接信息", "Double-click to finish setup") + " · " + p.Host
+	}
+	item.Tooltip(hint).OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress {
 			a.selectedRow.Set(row)
 			a.selected.Set(p.ID)
@@ -207,6 +211,9 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 			label += " · " + p.Group
 		}
 		ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+		if p.Method() == "pending" {
+			ui.Text(a.tr("待补充", "Setup needed")).Style(s.TextColor(muted), s.FontSize(12), s.NoShrink(true))
+		}
 		ui.Show(func() bool {
 			a.revision.Get()
 			a.treeRev.Get()

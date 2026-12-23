@@ -12,12 +12,13 @@ import (
 )
 
 type dialog struct {
-	form    bool
-	compact bool
-	restore *tab
-	ctx     context.Context
-	build   func()
-	cancel  func()
+	form         bool
+	compact      bool
+	restore      *tab
+	ctx          context.Context
+	build        func()
+	cancel       func()
+	dismissChild func() bool
 }
 
 func (a *app) show(d *dialog) {

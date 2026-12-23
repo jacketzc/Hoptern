@@ -161,7 +161,21 @@ func (d *Data) migrate() error {
 		if !d.ValidJump(p) || p.Timeout < 0 || p.Keepalive < 0 {
 			return Invalid
 		}
+		if p.Auth != "pending" && (p.RoutePending || p.AuthHint != "") || p.RoutePending && p.JumpID != "" {
+			return Invalid
+		}
+		switch p.AuthHint {
+		case "", "password", "agent", "interactive", "key":
+		default:
+			return Invalid
+		}
 		switch p.Method() {
+		case "pending":
+			// A draft can prefill an explicitly selected key in the editor.
+			// Method remains pending until the user completes setup.
+			if p.KeyPath != "" && p.AuthHint != "key" {
+				return Invalid
+			}
 		case "password", "agent", "interactive":
 			if p.KeyPath != "" {
 				return Invalid

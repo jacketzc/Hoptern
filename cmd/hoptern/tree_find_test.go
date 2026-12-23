@@ -43,6 +43,17 @@ func TestTreeReferenceSelection(t *testing.T) {
 			}
 		}
 	}
+	if len(rows()) != 2 || !w.HasText("Recent") {
+		t.Fatal("Recent must start collapsed")
+	}
+	toggleRecent := func() {
+		t.Helper()
+		if err := w.Click("Recent"); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+	}
+	toggleRecent()
 	if len(rows()) != 3 {
 		t.Fatalf("expected three references, got %d", len(rows()))
 	}
@@ -54,6 +65,13 @@ func TestTreeReferenceSelection(t *testing.T) {
 			t.Fatal("selection changed the profile ID")
 		}
 	}
+	toggleRecent()
+	check(-1, treeProfile)
+	if len(rows()) != 2 || a.selected.Peek() != p.ID || len(a.tabs) != 1 {
+		t.Fatal("folding Recent changed the profile or tab")
+	}
+	toggleRecent()
+	check(1, treeRecent)
 	a.selected.Set(other.ID)
 	check(-1, treeProfile)
 	a.selected.Set(p.ID)
@@ -75,6 +93,56 @@ func TestTreeReferenceSelection(t *testing.T) {
 	}
 	a.query.Set("")
 	check(-1, treeRecent)
+}
+
+func TestRecentFoldAndClear(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.language.Set("zh")
+	p := profile.Profile{ID: "one", Name: "示例", Host: "127.0.0.1", User: "test", Port: 22, Group: "组"}
+	a.data = a.data.With(p, false)
+	a.data.Groups[0].Folded = true
+	a.data = a.data.RecentSuccess(p.ID)
+	bump(a.treeRev)
+	w.Frame()
+	if !w.HasText("最近连接") || w.HasText(p.Name) {
+		t.Fatal("new history appeared expanded")
+	}
+	if err := w.Focus("最近连接"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(0, ui.KeyEnter)
+	w.Frame()
+	if !w.HasText(p.Name) {
+		t.Fatal("missing recent entry")
+	}
+	a.query.Set(p.Name)
+	w.Frame()
+	if w.HasText("最近连接") || !w.HasText(p.Name+" · "+p.Group) {
+		t.Fatal("search results affected by folding")
+	}
+	a.query.Set("")
+	w.Frame()
+	if !w.HasText(p.Name) {
+		t.Fatal("lost expanded state after search")
+	}
+	if err := w.Click("最近连接"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if w.HasText(p.Name) || len(a.data.Recent) != 1 {
+		t.Fatal("fold must hide without clearing")
+	}
+	if err := w.RightClick("最近连接"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if err := w.ChooseMenuItem("清空最近"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	if w.HasText("最近连接") || len(a.data.Recent) != 0 || len(a.data.Profiles) != 1 {
+		t.Fatal("clear must only remove history")
+	}
 }
 
 type findTestStream struct{ net.Conn }

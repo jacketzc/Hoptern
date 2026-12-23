@@ -84,6 +84,22 @@ func (a *app) open(p profile.Profile, old *tab) {
 	a.connect(p, "", old)
 }
 
+// Resolve an incomplete jump before opening its dependent. Never create a
+// terminal or SFTP tab for a draft, even if the editor is cancelled.
+func (a *app) needsSetup(p profile.Profile) bool {
+	if p.JumpID != "" {
+		if jump, ok := a.saved(p.JumpID); ok && jump.Method() == "pending" {
+			a.editor(jump)
+			return true
+		}
+	}
+	if p.Method() == "pending" {
+		a.editor(p)
+		return true
+	}
+	return false
+}
+
 func (a *app) saved(id string) (profile.Profile, bool) {
 	if p, ok := a.data.Find(id); ok {
 		return p, true
@@ -249,6 +265,9 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 }
 
 func (a *app) connect(p profile.Profile, secret string, old *tab) {
+	if a.closing || a.needsSetup(p) {
+		return
+	}
 	t, ctx := a.newTab(p, old)
 	if t == nil {
 		return
