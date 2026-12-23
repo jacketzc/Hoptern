@@ -30,6 +30,8 @@ type treeRow struct {
 }
 
 func (a *app) initTreeRows() {
+	a.sshConfigFolded = true
+	a.recentExpanded = ui.NewSignal(false)
 	a.selectedRow = ui.NewSignal(treeRow{})
 	// The editor and Save as profile select by ID. Keep the clicked
 	// reference for edits of the same profile, never for another ID.
@@ -58,7 +60,7 @@ func (a *app) activeTreeRow() treeRow {
 	if !ok {
 		return treeRow{}
 	}
-	recent := slices.Contains(a.data.Recent, id)
+	recent := a.recentExpanded.Get() && slices.Contains(a.data.Recent, id)
 	if row := a.selectedRow.Get(); row.id == id {
 		if row.source == treeFavorite && p.Favorite || row.source == treeRecent && recent {
 			return row
@@ -164,6 +166,40 @@ func (a *app) sshConfigGroup() {
 	}
 }
 
+func (a *app) recentGroup() {
+	title := a.tr("最近连接", "Recent")
+	ui.ButtonBase().Label(title).Style(
+		s.Height(28), s.Width(s.Fill), s.PaddingLeft(4), s.Gap(5), s.Justify(s.Start),
+		s.Hover(s.Background(bar)), s.Focused(s.Background(bar)),
+	).OnClick(func() { a.recentExpanded.Set(!a.recentExpanded.Peek()) }).ContextMenu(func(m *ui.Menu) {
+		m.Item(a.tr("清空最近", "Clear recent")).OnClick(func() {
+			a.recentExpanded.Set(false)
+			a.data.Recent = nil
+			a.save()
+		})
+	}).Children(func() {
+		ui.DynamicOn(a.recentExpanded.Get, func(open bool) {
+			if open {
+				icon("chevron-down", 16)
+			} else {
+				icon("chevron-right", 16)
+			}
+		})
+		icon("history", 16)
+		ui.Text(title).Style(s.FontWeight(s.Bold))
+	})
+	ui.Show(a.recentExpanded.Get, func() {
+		for i, id := range a.data.Recent {
+			if slices.Contains(a.data.Recent[:i], id) {
+				continue
+			}
+			if p, ok := a.saved(id); ok {
+				a.node(p, 1, treeRecent)
+			}
+		}
+	})
+}
+
 func (a *app) treeContents() {
 	a.treeRev.Get()
 	q := strings.ToLower(a.query.Get())
@@ -184,11 +220,11 @@ func (a *app) treeContents() {
 		return
 	}
 	a.sshConfigGroup()
-	heading := func(image, name string) ui.Element {
-		return ui.Row().Style(s.Height(28), s.Align(s.Center), s.Gap(6)).Children(func() { icon(image, 16); ui.Text(name).Style(s.FontWeight(s.Bold)) })
-	}
 	if slices.ContainsFunc(a.data.Profiles, func(p profile.Profile) bool { return p.Favorite }) {
-		heading("star", a.tr("收藏", "Favorites"))
+		ui.Row().Style(s.Height(28), s.Align(s.Center), s.Gap(6)).Children(func() {
+			icon("star", 16)
+			ui.Text(a.tr("收藏", "Favorites")).Style(s.FontWeight(s.Bold))
+		})
 		for _, p := range a.data.Profiles {
 			if p.Favorite {
 				a.node(p, 1, treeFavorite)
@@ -196,17 +232,7 @@ func (a *app) treeContents() {
 		}
 	}
 	if len(a.data.Recent) > 0 {
-		heading("history", a.tr("最近连接", "Recent")).ContextMenu(func(m *ui.Menu) {
-			m.Item(a.tr("清空最近", "Clear recent")).OnClick(func() { a.data.Recent = nil; a.save() })
-		})
-		for i, id := range a.data.Recent {
-			if slices.Contains(a.data.Recent[:i], id) {
-				continue
-			}
-			if p, ok := a.saved(id); ok {
-				a.node(p, 1, treeRecent)
-			}
-		}
+		a.recentGroup()
 	}
 	var draw func(string, int)
 	draw = func(parent string, depth int) {
@@ -224,6 +250,7 @@ func (a *app) treeContents() {
 			}).ContextMenu(func(m *ui.Menu) {
 				m.Item(a.tr("新建子组", "New subgroup")).OnClick(func() { a.groupDialog("", path+"/") })
 				m.Item(a.tr("重命名或移动", "Rename or move")).OnClick(func() { a.groupDialog(path, path) })
+				m.Item(a.tr("导出分组…", "Export group…")).OnClick(func() { a.exportSelection(nil, path) })
 				m.Item(a.tr("删除组及内容", "Delete group and contents")).OnClick(func() { a.deleteProfiles(nil, path) })
 			}).Children(func() {
 				if g.Folded {
@@ -248,6 +275,7 @@ func (a *app) treeContents() {
 }
 
 func (a *app) extraNode(m *ui.Menu, p profile.Profile) {
+	m.Item(a.tr("导出连接…", "Export connection…")).OnClick(func() { a.exportSelection(map[string]bool{p.ID: true}, "") })
 	fav := a.tr("收藏", "Add favorite")
 	if p.Favorite {
 		fav = a.tr("移除收藏", "Remove favorite")
@@ -274,6 +302,7 @@ func (a *app) extraNode(m *ui.Menu, p profile.Profile) {
 		bump(a.treeRev)
 	})
 	if len(a.marked) > 0 {
+		m.Item(fmt.Sprintf(a.tr("导出所选 (%d)…", "Export selected (%d)…"), len(a.marked))).OnClick(func() { a.exportSelection(a.marked, "") })
 		m.Item(fmt.Sprintf(a.tr("删除所选 (%d)", "Delete selected (%d)"), len(a.marked))).OnClick(func() { a.deleteProfiles(a.marked, "") })
 	}
 }

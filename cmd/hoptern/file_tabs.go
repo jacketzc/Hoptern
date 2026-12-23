@@ -137,7 +137,7 @@ func (a *app) acquireFiles(ctx context.Context, target remote.Target) (transfer.
 func (a *app) openFiles(p profile.Profile) { a.openFilesAt(p, "") }
 
 func (a *app) openFilesAt(p profile.Profile, dir string) {
-	if a.closing || a.queue == nil {
+	if a.closing || a.needsSetup(p) || a.queue == nil {
 		return
 	}
 	target := a.destination(p)

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -102,7 +103,8 @@ func TestExperienceDefaultsAndMigration(t *testing.T) {
 		}
 		f.Close()
 		p := d.Settings
-		if !p.RestoreWindow || p.Tray || p.HideOnClose || p.ShowHidden || p.DoubleClickEdit || p.GlobalTransfers != 4 || p.HostTransfers != 2 || p.RateLimit != 0 || p.Notifications != "batch" {
+		wantTray := runtime.GOOS == "windows"
+		if !p.RestoreWindow || p.Tray != wantTray || p.HideOnClose != wantTray || p.ShowHidden || p.DoubleClickEdit || p.GlobalTransfers != 4 || p.HostTransfers != 2 || p.RateLimit != 0 || p.Notifications != "batch" {
 			t.Fatalf("defaults %+v", p)
 		}
 		return d
@@ -116,6 +118,7 @@ func TestExperienceDefaultsAndMigration(t *testing.T) {
 		t.Fatal("old preferences lost")
 	}
 	d.Settings.RestoreWindow = false
+	d.Settings.Tray, d.Settings.HideOnClose = false, false
 	d.Settings.HostTransfers = 3
 	if err := d.Save(dir); err != nil {
 		t.Fatal(err)
@@ -125,7 +128,35 @@ func TestExperienceDefaultsAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if got.LegacyRate || got.Settings.RestoreWindow || got.Settings.HostTransfers != 3 {
+	if got.LegacyRate || got.Settings.RestoreWindow || got.Settings.Tray || got.Settings.HideOnClose || got.Settings.HostTransfers != 3 {
 		t.Fatal("explicit preferences lost")
+	}
+}
+
+func TestTrayPreferences(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		tray   bool
+		hide   bool
+	}{
+		{`"Tray":false`, false, false},
+		{`"Tray":true`, true, runtime.GOOS == "windows"},
+		{`"Tray":false,"HideOnClose":true`, false, true},
+		{`"Tray":true,"HideOnClose":false`, true, false},
+		{`"HideOnClose":false`, runtime.GOOS == "windows", false},
+	} {
+		dir := t.TempDir()
+		raw := `{"Version":2,"Settings":{"Zoom":100,"Points":12,` + tc.fields + `}}`
+		if err := os.WriteFile(filepath.Join(dir, "profiles.json"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		d, lock, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock.Close()
+		if d.Settings.Tray != tc.tray || d.Settings.HideOnClose != tc.hide {
+			t.Errorf("unexpected close behavior for %s", tc.fields)
+		}
 	}
 }

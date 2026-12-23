@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,12 +18,16 @@ import (
 
 type Profile struct {
 	Auth, AgentFingerprint, JumpID, CredentialRef, Binding string
-	Timeout, Keepalive                                     int
-	Algorithms                                             [5]string
-	Legacy, Favorite                                       bool
-	Terminal                                               Terminal
-	ID, Name, Group, Host, User, KeyPath                   string
-	Port                                                   int
+	// A draft always uses the non-connectable "pending" method. The hint
+	// only preselects the editor, never an authentication mechanism.
+	AuthHint                             string `json:",omitempty"`
+	RoutePending                         bool   `json:",omitempty"`
+	Timeout, Keepalive                   int
+	Algorithms                           [5]string
+	Legacy, Favorite                     bool
+	Terminal                             Terminal
+	ID, Name, Group, Host, User, KeyPath string
+	Port                                 int
 }
 
 type Settings struct {
@@ -115,7 +120,7 @@ func (p *Profile) Prepare() error {
 	if strings.HasPrefix(p.Host, "[") && strings.HasSuffix(p.Host, "]") && net.ParseIP(p.Host[1:len(p.Host)-1]) != nil {
 		p.Host = p.Host[1 : len(p.Host)-1]
 	}
-	if !p.validAddress() || p.User == "" || (p.KeyPath != "" && !filepath.IsAbs(p.KeyPath)) {
+	if !p.validAddress() || (p.User == "" && p.Auth != "pending") || (p.KeyPath != "" && !filepath.IsAbs(p.KeyPath)) {
 		return Invalid
 	}
 	if p.Name = strings.TrimSpace(p.Name); p.Name == "" {
@@ -154,7 +159,11 @@ func (d Data) With(p Profile, remove bool) Data {
 
 // Keep an exclusive lock for the application lifetime to prevent lost updates.
 func Load(dir string) (Data, *os.File, error) {
-	d := Data{Version: 2, Settings: Settings{Zoom: 100, Points: 12, RestoreWindow: true, GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch"}}
+	const trayDefault = runtime.GOOS == "windows"
+	d := Data{Version: 2, Settings: Settings{
+		Zoom: 100, Points: 12, RestoreWindow: true, Tray: trayDefault, HideOnClose: trayDefault,
+		GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch",
+	}}
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return d, nil, e
 	}
@@ -186,8 +195,23 @@ func Load(dir string) (Data, *os.File, error) {
 		var saved Data
 		// Pre-fill only new fields. Missing legacy dimensions still fail validation.
 		saved.Settings.RestoreWindow = true
-		e = json.Unmarshal(b, &saved)
+		saved.Settings.Tray = trayDefault
+		// Only default a missing hide preference when the tray is enabled.
+		// Keep explicit choices separate from the defaults for new profiles.
+		var input struct {
+			*Data
+			Settings struct {
+				*Settings
+				HideOnClose *bool
+			}
+		}
+		input.Data, input.Settings.Settings = &saved, &saved.Settings
+		e = json.Unmarshal(b, &input)
 		if e == nil {
+			saved.Settings.HideOnClose = trayDefault && saved.Settings.Tray
+			if input.Settings.HideOnClose != nil {
+				saved.Settings.HideOnClose = *input.Settings.HideOnClose
+			}
 			if saved.Settings.GlobalTransfers == 0 && saved.Settings.HostTransfers == 0 && saved.Settings.Notifications == "" {
 				saved.Settings.GlobalTransfers, saved.Settings.HostTransfers, saved.Settings.Notifications = 4, 2, "batch"
 				saved.LegacyRate = true

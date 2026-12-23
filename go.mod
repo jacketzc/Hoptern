@@ -3,6 +3,7 @@ module github.com/jacketzc/Hoptern
 go 1.27.5
 
 require (
+	filippo.io/age v1.2.1
 	github.com/egoist/mygo v1.0.0-beta.13
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/pkg/sftp v1.13.9
