@@ -250,6 +250,82 @@ func TestImportXshellKeyBoundaries(t *testing.T) {
 	}
 }
 
+func TestImportXshellLiteralKeyNames(t *testing.T) {
+	var paths []string
+	for _, name := range []string{"team", "team.pri"} {
+		path := filepath.Join(t.TempDir(), name+".xsh")
+		raw := "[SessionInfo]\nVersion=8.1\n[Connection]\nProtocol=SSH\nHost=test.invalid\n[Connection:Authentication]\nUserKey=" + name
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	rows, err := xshell.Read(paths)
+	if err != nil || len(rows) != 2 || rows[0].KeyLabel == rows[1].KeyLabel {
+		t.Fatal("unproven suffix equivalence merged distinct references")
+	}
+	first, second := localImportKey(t, "team.pem", false), localImportKey(t, "team.pri.pem", false)
+	keys, failed := readXshellKeys([]string{first, second})
+	if failed != 0 {
+		t.Fatal("invalid test keys")
+	}
+	keys.match(fromXshell(rows))
+	for _, row := range rows {
+		choice := keys.byID[row.Profile.ID]
+		if choice == nil || filepath.Base(choice.Peek()) != row.Profile.Name+".pem" {
+			t.Fatal("literal names should receive independent matching keys")
+		}
+		choice.Set("")
+	}
+}
+
+func TestImportXshellOverwriteCredential(t *testing.T) {
+	for _, method := range []string{"password", "key"} {
+		t.Run(method, func(t *testing.T) {
+			old := profile.Profile{ID: "saved", Group: "Xshell", Name: "node", Host: "node.invalid",
+				User: "test", Port: 22, Auth: method, CredentialRef: "fixture"}
+			if method == "key" {
+				old.KeyPath = localImportKey(t, "team.pem", true)
+			}
+			base := profile.Data{Version: 2}
+			old.Binding = base.Binding(old)
+			base = base.With(old, false)
+			incoming := profile.Profile{ID: "source", Name: old.Name, Host: old.Host, User: old.User, Port: old.Port, Auth: method}
+			v := newImportView(fromXshell([]xshell.Record{{Profile: incoming}}))
+			b, err := v.snapshot().selection()
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.Profiles[0].KeyPath = old.KeyPath
+			req := v.request()
+			plan, err := req.plan(b, base, profile.Overwrite)
+			p, ok := plan.Data.Find(old.ID)
+			if err != nil || !ok || p.Auth != method || p.AuthHint != "" || p.Binding != old.Binding ||
+				p.CredentialRef != old.CredentialRef || len(plan.Data.Retired) != 0 {
+				t.Fatal("unchanged direct login lost its vault binding")
+			}
+			if b.Profiles[0].Auth != "pending" {
+				t.Fatal("preview changed source")
+			}
+			plan, err = req.plan(b, base, profile.Rename)
+			p, ok = plan.Data.Find(plan.IDs[incoming.ID])
+			if err != nil || !ok || p.Auth != "pending" || p.CredentialRef != "" {
+				t.Fatal("renamed copy bypassed confirmation")
+			}
+			if method == "key" {
+				b.Profiles[0].KeyPath = ""
+			} else {
+				b.Profiles[0].Host = "other.invalid"
+			}
+			plan, err = req.plan(b, base, profile.Overwrite)
+			p, ok = plan.Data.Find(old.ID)
+			if err != nil || !ok || p.Auth != "pending" || p.CredentialRef != "" || len(plan.Data.Retired) != 1 {
+				t.Fatal("changed identity inherited a confirmed login")
+			}
+		})
+	}
+}
+
 func TestImportXshellCancelKeyPicker(t *testing.T) {
 	rows, err := xshell.Read([]string{localImportFixture(t)})
 	if err != nil {

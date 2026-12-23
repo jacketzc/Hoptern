@@ -121,6 +121,32 @@ func (v *importView) request() importCredentials {
 	return r
 }
 
+// Reuse a previously confirmed Direct login only for an exact Xshell
+// overwrite. Turning it back into a draft would retire the vault binding,
+// including bindings of other profiles that use this one as a jump.
+func (r importCredentials) plan(b profile.Backup, base profile.Data, mode profile.DuplicatePolicy) (profile.ImportPlan, error) {
+	if r.xshell && mode == profile.Overwrite {
+		existing := make(map[[2]string]profile.Profile)
+		for _, p := range base.Profiles {
+			existing[[2]string{p.Group, p.Name}] = p
+		}
+		b.Profiles = slices.Clone(b.Profiles)
+		for i, p := range b.Profiles {
+			old, ok := existing[[2]string{p.Group, p.Name}]
+			if !ok || p.Auth != "pending" || p.RoutePending || p.JumpID != "" || old.JumpID != "" ||
+				p.AuthHint != old.Method() || (p.AuthHint != "password" && p.AuthHint != "key") {
+				continue
+			}
+			candidate := profile.Profile{ID: old.ID, Host: p.Host, Port: p.Port, User: p.User,
+				Auth: p.AuthHint, KeyPath: p.KeyPath, AgentFingerprint: p.AgentFingerprint}
+			if base.Binding(candidate) == base.Binding(old) {
+				b.Profiles[i].Auth, b.Profiles[i].AuthHint = p.AuthHint, ""
+			}
+		}
+	}
+	return b.Plan(base, mode)
+}
+
 func (r importCredentials) resolve(plan profile.ImportPlan, base profile.Data) (map[string]string, map[string][]byte) {
 	secrets := map[string]string{}
 	keys := map[string][]byte{}

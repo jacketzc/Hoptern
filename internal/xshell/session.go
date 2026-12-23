@@ -160,7 +160,9 @@ func (a *authFields) observe(key, value string, keys map[string]int) {
 		a.KeyMatches = keys[name+".pri"]
 		if strings.HasSuffix(name, ".pri") {
 			a.KeyMatches += keys[name]
-			if keys[name+".pri"] == 0 {
+			// Without an archive entry the suffix may be part of a literal
+			// label. Keep it distinct from the unsuffixed reference.
+			if keys[name] == 1 && keys[name+".pri"] == 0 {
 				name = strings.TrimSuffix(name, ".pri")
 			}
 		}

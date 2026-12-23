@@ -77,7 +77,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				b, err := sel.selection()
 				var plan profile.ImportPlan
 				if err == nil {
-					plan, err = b.Plan(base, mode)
+					plan, err = req.plan(b, base, mode)
 				}
 				_, keys := req.resolve(plan, base)
 				required := approvals(plan, base, keys)
@@ -147,7 +147,9 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				}
 				status = append(status, a.xshellAuthStatus(row.evidence)...)
 			}
-			if auth == "pending" {
+			if auth == "pending" && v.src.xshell && mode == profile.Overwrite {
+				status = append(status, a.tr("首次打开时按需补充", "Finish setup on first open if needed"))
+			} else if auth == "pending" {
 				status = append(status, a.tr("首次打开时补充", "Finish setup on first open"))
 			}
 			if !v.checked[p.ID].Peek() && required[p.ID] {

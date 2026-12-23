@@ -217,7 +217,7 @@ func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys
 					}
 					confirm := a.tr("确认覆盖重复项。身份变更将解除原凭据绑定。", "Overwrite duplicates and retire credentials if identity changes.")
 					if src.xshell {
-						confirm = a.tr("确认覆盖重复项并改为直连，移除原跳板设置。身份变更将解除原凭据绑定。", "Overwrite duplicates and switch to Direct, removing saved jump settings. Identity changes retire credentials.")
+						confirm = a.tr("确认覆盖重复项并改为直连，移除原跳板设置。登录身份相同会保留已确认的认证设置。身份、路由或私钥路径变化（包括留空）将移除原凭据。", "Overwrite duplicates and switch to Direct, removing saved jump settings. Keep confirmed logins for identical identities. Changing the identity, route or key path (including clearing it) removes saved credentials.")
 					}
 					ui.Checkbox(overwrite, confirm).Style(s.Width(s.Fill))
 				}
@@ -409,7 +409,7 @@ func (a *app) applyBackup(sel importSelection, mode profile.DuplicatePolicy, pat
 		var plan profile.ImportPlan
 		var next profile.Data
 		if err == nil {
-			plan, err = b.Plan(base, mode)
+			plan, err = req.plan(b, base, mode)
 			next = plan.Data
 		}
 		if err == nil {
