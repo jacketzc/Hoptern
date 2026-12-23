@@ -31,6 +31,7 @@ type app struct {
 	filePool                         *remote.FilePool
 	sshConfigs                       []profile.Profile
 	sshConfigFolded                  bool
+	recentExpanded                   *ui.Signal[bool]
 	queue                            *transfer.Manager
 	fileRev                          *ui.Signal[int]
 	stopQueueUI                      context.CancelFunc
