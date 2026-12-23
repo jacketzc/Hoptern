@@ -119,6 +119,13 @@ func (a *app) editor(p profile.Profile) {
 			mounted = true
 		})
 		confirmation := ui.NewSignal[*jumpChange](nil)
+		d.dismissChild = func() bool {
+			if confirmation.Peek() == nil {
+				return false
+			}
+			confirmation.Set(nil)
+			return true
+		}
 		attempt := func(save, connect, test, manage bool, approved *jumpChange) {
 			if a.writing || confirmation.Peek() != nil || !a.modal.Peek() || len(a.dialogs) == 0 || a.dialogs[0] != d {
 				return

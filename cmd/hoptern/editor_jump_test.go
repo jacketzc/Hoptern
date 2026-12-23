@@ -97,12 +97,14 @@ func TestImportJumpEditor(t *testing.T) {
 			a.editor(j)
 			w.Frame()
 			jumpType(t, w, "Key path", path)
-			for _, action := range []string{"Cancel", "Escape", "Close", "Enter", "confirm"} {
+			for _, action := range []string{"Cancel", "Escape", "Close", "Window", "Enter", "confirm"} {
 				jumpClick(t, w, "Save")
 				if !w.HasText("Clear credentials and save") || !w.HasText("Gateway") || !w.HasText("Target") || !w.HasText("re-enter") || len(a.saves) != 0 {
 					t.Fatal("missing impact confirmation before save")
 				}
 				switch action {
+				case "Window":
+					a.closeWindow()
 				case "Escape":
 					w.Key(0, ui.KeyEscape)
 				case "Enter":
@@ -306,5 +308,69 @@ func TestJumpEditorIgnoresUnboundTargets(t *testing.T) {
 	jumpClick(t, w, "Save")
 	if len(a.saves) != 1 || a.modal.Peek() {
 		t.Fatal("prompted for an already invalid or absent credential")
+	}
+}
+
+func TestJumpEditorSameLabel(t *testing.T) {
+	a, w := jumpEditor(t)
+	j := jumpWithTargets(a)
+	p, _ := a.data.Find("Dev")
+	p.ID = "duplicate"
+	p.Binding = a.data.Binding(p)
+	a.data = a.data.With(p, false)
+	a.editor(j)
+	w.Frame()
+	jumpType(t, w, "Username", "changed")
+	jumpClick(t, w, "Save")
+	if !w.HasText("ID: Dev") || !w.HasText("ID: duplicate") || w.HasText("ID: Prod") {
+		t.Fatal("identical rows need distinct identifiers")
+	}
+}
+
+func TestJumpEditorRemember(t *testing.T) {
+	for _, failAt := range []int{0, 1} {
+		t.Run(strconv.Itoa(failAt), func(t *testing.T) {
+			a, w := jumpEditor(t)
+			j := jumpWithTargets(a)
+			target, _ := a.data.Find("Dev")
+			a.editor(j)
+			w.Frame()
+			jumpType(t, w, "Username", "changed")
+			jumpClick(t, w, "Remember password on save")
+			w.Key(ui.Shift, ui.KeyTab)
+			w.Type(rand.Text())
+			jumpClick(t, w, "Port mappings")
+			jumpClick(t, w, "Save profile & manage mappings")
+			jumpClick(t, w, "Cancel")
+			if a.writing || len(a.saves) != 0 || len(a.tabs) != 0 {
+				t.Fatal("premature write or follow-up")
+			}
+			jumpClick(t, w, "Save profile & manage mappings")
+			jumpClick(t, w, "Clear credentials and save")
+			if !a.writing || len(a.saves) != 1 || len(a.tabs) != 0 {
+				t.Fatal("expected one deferred credential transaction")
+			}
+			store := &restoreVault{failAt: failAt}
+			close(a.saves)
+			a.writeLoop(store)
+			a.saves = make(chan writeRequest, 1)
+			w.Frame()
+			w.Frame()
+			if a.writing || len(store.put) != 1 || store.put[0].ID != j.ID {
+				t.Fatal("wrong credential transaction")
+			}
+			saved, _ := a.data.Find(j.ID)
+			dep, _ := a.data.Find(target.ID)
+			if failAt != 0 {
+				if saved != j || dep != target || slices.Contains(store.deleted, target.CredentialRef) || len(a.tabs) != 0 || !a.modal.Peek() {
+					t.Fatal("failed remember lost old credential or continued")
+				}
+				return
+			}
+			if saved.CredentialRef != store.put[0].Ref || dep.CredentialRef != "" || !slices.Contains(store.deleted, target.CredentialRef) || len(a.tabs) != 1 || a.tabs[0].mappingFilter.Peek() != j.ID {
+				t.Fatal("wrong save or follow-up")
+			}
+			a.tabs[0].cancel()
+		})
 	}
 }

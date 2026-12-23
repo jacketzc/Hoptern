@@ -44,12 +44,21 @@ func (a *app) jumpConfirmation(pending *ui.Signal[*jumpChange], confirm func(*ju
 		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0), s.Overflow(s.Scroll), s.Gap(8)).Children(func() {
 			message := fmt.Sprintf(a.tr("更改跳板机「%s」后，Hoptern 将清除以下连接在本机保存的密码或私钥口令。下次连接时需要重新输入。", "Changing jump host “%s” will clear the locally saved passwords or key passphrases for these connections. You will need to re-enter them next time."), change.jump.Name)
 			ui.Text(message).Style(s.Width(s.Fill), s.NoShrink(true))
-			for _, p := range change.targets {
+			labels := make([]string, len(change.targets))
+			counts := make(map[string]int)
+			for i, p := range change.targets {
 				group := p.Group
 				if group == "" {
 					group = a.tr("未分组", "Ungrouped")
 				}
-				ui.Text(group+" / "+p.Name+" · "+endpoint(p)).Style(s.Width(s.Fill), s.NoShrink(true))
+				labels[i] = group + " / " + p.Name + " · " + endpoint(p)
+				counts[labels[i]]++
+			}
+			for i, label := range labels {
+				if counts[label] > 1 {
+					label += " · ID: " + change.targets[i].ID
+				}
+				ui.Text(label).Style(s.Width(s.Fill), s.NoShrink(true))
 			}
 		})
 		if change.manage {

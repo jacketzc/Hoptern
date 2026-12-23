@@ -31,6 +31,12 @@ func (a *app) closeWindow() {
 		return
 	}
 	if a.modal.Peek() {
+		// Match Escape: dismiss a nested confirmation before its parent form.
+		if len(a.dialogs) > 0 {
+			if dismiss := a.dialogs[0].dismissChild; dismiss != nil && dismiss() {
+				return
+			}
+		}
 		a.modal.Set(false)
 		return
 	}
