@@ -84,54 +84,62 @@ func LoadWithForwards(path string) ([]profile.Profile, map[string][]Forward, err
 		entries = append(entries, entry{profile: makeProfile(alias, values), jump: values["proxyjump"]})
 		forwards[alias] = resolveForwards(alias, blocks)
 	}
-	// A jump may name a host that has no Host block of its own. Create a
-	// minimal hop for it so the existing route validation can run.
-	for i := 0; i < len(entries); i++ {
-		if entries[i].jump == "" {
-			continue
-		}
-		alias, user, port := parseJump(entries[i].jump)
+	// Keep the alias immutable. A ProxyJump user or port belongs to the
+	// referring host, never to other routes through the same gateway.
+	byName := make(map[string]entry, len(entries))
+	uses := map[string]int{}
+	for _, e := range entries {
+		byName[e.profile.Name] = e
+		alias, _, _ := parseJump(e.jump)
+		uses[alias]++
+	}
+	var overrides []profile.Profile
+	for i, e := range entries {
+		alias, user, port := parseJump(e.jump)
 		if alias == "" {
 			continue
 		}
-		found := false
-		for j, candidate := range entries {
-			if candidate.profile.Name != alias {
-				continue
-			}
-			hop := candidate.profile
-			if user != "" {
-				hop.User = user
-			}
-			if port > 0 {
-				hop.Port = port
-			}
-			// Hoptern supports one jump hop. A nested ProxyJump is ignored
-			// rather than silently routing through a different host.
-			hop.JumpID = ""
-			entries[j].profile = hop
-			entries[i].profile.JumpID = hop.ID
-			found = true
-			break
-		}
+		gateway, found := byName[alias]
 		if !found {
-			hop := profile.Profile{ID: IDPrefix + alias, Name: alias, Group: Group, Host: alias, Port: 22, User: user}
-			if hop.User == "" {
-				hop.User = currentUser()
+			// Preserve the generated alias for a hop without its own Host.
+			gateway.profile = makeProfile(alias, nil)
+			if uses[alias] == 1 {
+				applyJump(&gateway.profile, user, port)
 			}
-			if port > 0 {
-				hop.Port = port
-			}
-			entries = append(entries, entry{profile: hop})
-			entries[i].profile.JumpID = hop.ID
+			byName[alias] = gateway
+			entries = append(entries, gateway)
 		}
+		hop := gateway.profile
+		applyJump(&hop, user, port)
+		if alias != e.profile.Name && (hop != gateway.profile || gateway.jump != "") {
+			// This private direct hop cannot itself follow a nested jump.
+			hop.ID = jumpPrefix + e.profile.ID
+			overrides = append(overrides, hop)
+		}
+		entries[i].profile.JumpID = hop.ID
 	}
-	result := make([]profile.Profile, 0, len(entries))
+	result := make([]profile.Profile, 0, len(entries)+len(overrides))
 	for _, e := range entries {
 		result = append(result, e.profile)
 	}
+	result = append(result, overrides...)
 	return result, forwards, nil
 }
+
+func applyJump(hop *profile.Profile, user string, port int) {
+	if user != "" {
+		hop.User = user
+	}
+	if port > 0 {
+		hop.Port = port
+	}
+}
+
+const jumpPrefix = "sshconfig-jump:"
+
+// IsJumpOverride identifies route-only profiles returned by LoadWithForwards.
+// They participate in jump resolution but never in tree or forwarding rows.
+func IsJumpOverride(id string) bool { return strings.HasPrefix(id, jumpPrefix) }
 
 // ID maps a Host alias to the stable identity used by its virtual profile.
 func ID(alias string) string { return IDPrefix + alias }
@@ -162,25 +170,30 @@ func parse(text string) ([]block, error) {
 		if line == "" {
 			continue
 		}
-		fields := strings.Fields(line)
-		key := strings.ToLower(fields[0])
+		// OpenSSH permits a single optional '=' between keyword and value.
+		// Split only the keyword so '=' inside a value stays intact.
+		key, value := line, ""
+		if i := strings.IndexAny(line, " \t="); i >= 0 {
+			key = line[:i]
+			value = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line[i:]), "="))
+		}
+		key = strings.ToLower(key)
 		if key == "match" {
 			// Unsupported conditions never extend the preceding Host.
 			current = nil
 			continue
 		}
 		if key == "host" {
-			if len(fields) < 2 {
+			if value == "" {
 				continue
 			}
-			blocks = append(blocks, block{patterns: fields[1:], values: map[string]string{}})
+			blocks = append(blocks, block{patterns: strings.Fields(value), values: map[string]string{}})
 			current = &blocks[len(blocks)-1]
 			continue
 		}
-		if current == nil || len(fields) < 2 {
+		if current == nil || value == "" {
 			continue
 		}
-		value := strings.Join(fields[1:], " ")
 		if f, ok := parseForward(key, value); ok {
 			f.Comment = comment
 			current.forwards = append(current.forwards, f)

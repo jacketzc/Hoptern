@@ -23,8 +23,15 @@ func (a *app) loadSSHConfigFrom(path string) error {
 	entries, forwards, err := sshconfig.LoadWithForwards(path)
 	a.sshConfigRevision++
 	a.sshConfigApproved = nil
-	a.sshConfigs = entries
-	a.sshConfigMappings = buildConfigMappings(entries, forwards)
+	a.sshConfigs, a.sshConfigHops = nil, nil
+	for _, p := range entries {
+		if sshconfig.IsJumpOverride(p.ID) {
+			a.sshConfigHops = append(a.sshConfigHops, p)
+		} else {
+			a.sshConfigs = append(a.sshConfigs, p)
+		}
+	}
+	a.sshConfigMappings = buildConfigMappings(a.sshConfigs, forwards)
 	return err
 }
 
@@ -61,6 +68,13 @@ func (a *app) refreshSSHConfigUsing(load func() error) {
 			msg += fmt.Sprintf(a.tr(" · %d 个映射", " · %d mappings"), n)
 		}
 		a.notice.Set(message{text: msg})
+	}
+	for _, tab := range a.tabs {
+		if filter := tab.mappingFilter; filter != nil && filter.Peek() != "" {
+			if _, ok := a.saved(filter.Peek()); !ok {
+				filter.Set("")
+			}
+		}
 	}
 	for _, old := range previous {
 		for _, tab := range a.tabs {
@@ -112,10 +126,22 @@ func (a *app) configMapping(id string) (profile.Mapping, bool) {
 // a.data, so a save cannot persist generated profiles.
 func (a *app) allData() profile.Data {
 	d := a.data
-	d.Profiles = make([]profile.Profile, 0, len(a.data.Profiles)+len(a.sshConfigs))
+	d.Profiles = make([]profile.Profile, 0, len(a.data.Profiles)+len(a.sshConfigs)+len(a.sshConfigHops))
 	d.Profiles = append(d.Profiles, a.data.Profiles...)
 	d.Profiles = append(d.Profiles, a.sshConfigs...)
+	d.Profiles = append(d.Profiles, a.sshConfigHops...)
 	return d
 }
 
-func (a *app) destination(p profile.Profile) remote.Target { return destination(a.allData(), p) }
+func (a *app) destination(p profile.Profile) remote.Target {
+	d := a.allData()
+	target := destination(d, p)
+	// Route identity uses the gateway alias even if another host starts
+	// or stops sharing it. The private ID only selects the override.
+	if sshconfig.IsJumpOverride(target.Jump.ID) {
+		if hop, ok := d.Find(target.Jump.ID); ok {
+			target.Jump.ID = sshconfig.ID(hop.Name)
+		}
+	}
+	return target
+}

@@ -30,6 +30,7 @@ type app struct {
 	fileRoutes                       map[string]remote.Target
 	filePool                         *remote.FilePool
 	sshConfigs                       []profile.Profile
+	sshConfigHops                    []profile.Profile
 	sshConfigMappings                []profile.Mapping
 	sshConfigRevision                uint64
 	sshConfigApproved                map[string]remote.Target

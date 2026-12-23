@@ -158,3 +158,13 @@ Host second
 		t.Fatal("Match crossed Host boundary", err)
 	}
 }
+
+func TestMatchEqualsBoundary(t *testing.T) {
+	for _, sep := range []string{"=", "= ", " = ", " ="} {
+		blocks, err := parse("Host first\nmAtCh" + sep + "user other\n User leaked\n DynamicForward 1080\n # ignored\nHost=second\n User second\n DynamicForward 1081\n")
+		next := resolveForwards("second", blocks)
+		if err != nil || resolve("first", blocks)["user"] != "" || len(resolveForwards("first", blocks)) != 0 || resolve("second", blocks)["user"] != "second" || len(next) != 1 || next[0].Comment != "" {
+			t.Errorf("scope failed for separator %q", sep)
+		}
+	}
+}

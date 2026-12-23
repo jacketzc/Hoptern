@@ -240,3 +240,58 @@ func TestConfigBatchRefresh(t *testing.T) {
 		t.Fatal("replacement selected")
 	}
 }
+
+func TestConfigSharedJumpRefresh(t *testing.T) {
+	const hosts = `Host first
+ User tester
+ ProxyJump one@gate:2222
+ DynamicForward 1080
+Host second
+ User tester
+ ProxyJump two@gate:2223
+ DynamicForward 1081
+`
+	for _, gate := range []string{"", "Host gate\n HostName 127.0.0.2\n User original\n Port 22\n"} {
+		a, _ := fixtureWindow(t)
+		reloadForwards(t, a, hosts+gate)
+		if len(a.sshConfigs) != 3 || len(a.sshConfigMappings) != 2 {
+			t.Fatal("unexpected visible hosts or forwards")
+		}
+		first, second := a.destination(a.sshConfigs[0]), a.destination(a.sshConfigs[1])
+		if first.Jump.User != "one" || first.Jump.Port != 2222 || second.Jump.User != "two" || second.Jump.Port != 2223 {
+			t.Error("shared ProxyJump override")
+		}
+		if gate != "" && (a.sshConfigs[2].User != "original" || a.sshConfigs[2].Port != 22 || first.Jump.Host != "127.0.0.2") {
+			t.Error("jump alias mutated")
+		}
+		for i, target := range []remote.Target{first, second} {
+			r := a.sshConfigMappings[i]
+			a.runs[r.ID] = &mappingRun{rule: r, target: target, live: &remote.Mapping{}, cancel: func() {}}
+		}
+		reloadForwards(t, a, strings.Replace(hosts, "one@gate:2222", "three@gate:2224", 1)+gate)
+		if !a.runs[a.sshConfigMappings[0].ID].stopping || a.runs[a.sshConfigMappings[1].ID].stopping {
+			t.Error("wrong listener stopped after jump override edit")
+		}
+		reloadForwards(t, a, hosts[strings.Index(hosts, "Host second"):]+gate)
+		if !a.currentRoute(second) || a.runs[a.sshConfigMappings[0].ID].stopping {
+			t.Error("removing a sibling changed an unchanged route")
+		}
+	}
+}
+
+func TestConfigRemovedFilter(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := profile.Profile{ID: "real", Name: "saved", Host: loopIP, User: "tester", Port: 22}
+	a.data = a.data.With(p, false).WithMapping(profile.Mapping{ID: "real-rule", ProfileID: p.ID, Name: "saved rule", Kind: profile.SOCKS, ListenIP: loopIP, Port: 12345}, false)
+	reloadForwards(t, a, configHost+" DynamicForward 1080\n")
+	a.openMappings(a.sshConfigs[0].ID)
+	w.Frame()
+	if w.HasText("saved rule") {
+		t.Fatal("filter inactive")
+	}
+	reloadForwards(t, a, "")
+	w.Frame()
+	if a.current.Peek().mappingFilter.Peek() != "" || !w.HasText("saved rule") {
+		t.Fatal("deleted host left invisible filter")
+	}
+}
