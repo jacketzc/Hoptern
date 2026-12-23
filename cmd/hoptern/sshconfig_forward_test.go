@@ -100,6 +100,8 @@ func TestSSHConfigForwardCommentNames(t *testing.T) {
 
 func TestSSHConfigForwardNonLoopbackApproval(t *testing.T) {
 	a, w := fixtureWindow(t)
+	// Exercise consent without ever allowing a transport or public bind.
+	a.ssh.Close()
 	path := writeSSHConfigFixture(t, `Host my-server
   HostName 127.0.0.1
   Port 1
@@ -125,6 +127,15 @@ func TestSSHConfigForwardNonLoopbackApproval(t *testing.T) {
 	approved, ok := a.configMapping(r.ID)
 	if !ok || approved.ApprovedIP != "0.0.0.0" || !approved.Valid() {
 		t.Fatalf("approval did not enable listener: %+v", approved)
+	}
+	reloadForwards(t, a, "Host my-server\n HostName 127.0.0.1\n Port 1\n User tester\n DynamicForward *:9090\n")
+	if a.sshConfigMappings[0].Valid() {
+		t.Fatal("approval reused")
+	}
+	a.startMapping(a.sshConfigMappings[0])
+	w.Frame()
+	if !a.modal.Peek() {
+		t.Fatal("new listener needs consent")
 	}
 }
 
@@ -152,7 +163,7 @@ func TestRefreshSSHConfigStopsChangedForwards(t *testing.T) {
 	if len(a.sshConfigMappings) != 0 {
 		t.Fatalf("stale forwards after refresh: %+v", a.sshConfigMappings)
 	}
-	if run := a.runs[r.ID]; run != nil && run.running() {
-		t.Fatal("stale forward still running after refresh")
+	if run := a.runs[r.ID]; run == nil || !run.running() || !run.stopping {
+		t.Fatal("removed forward must stay reserved until cancellation completes")
 	}
 }

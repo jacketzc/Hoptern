@@ -34,18 +34,20 @@ func (a *app) autoMappings(id string) {
 }
 
 func (a *app) startMapping(r profile.Mapping) {
-	if _, virtual := a.configMapping(r.ID); virtual && !r.Valid() {
-		if ip := net.ParseIP(r.ListenIP); ip != nil && !ip.IsLoopback() {
-			a.confirmConfigListener(r)
-			return
-		}
-	}
 	p, ok := a.saved(r.ProfileID)
 	if !ok || a.closing || !slices.Contains(a.mappingRules(), r) || a.runs[r.ID].running() {
 		return
 	}
+	target := a.destination(p)
+	_, virtual := a.configMapping(r.ID)
+	if virtual {
+		if ip := net.ParseIP(r.ListenIP); ip != nil && !ip.IsLoopback() && (!r.Valid() || a.sshConfigApproved[r.ID] != target) {
+			a.confirmConfigListener(r, target)
+			return
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &mappingRun{rule: r, target: a.destination(p), cancel: cancel}
+	run := &mappingRun{rule: r, target: target, cancel: cancel}
 	a.runs[r.ID] = run
 	changed := func() { a.post(func() { bump(a.mappingRev) }) }
 	var done <-chan error
@@ -68,6 +70,9 @@ func (a *app) startMapping(r profile.Mapping) {
 				return
 			}
 			run.cancel = nil
+			if _, present := a.configMapping(r.ID); virtual && !present {
+				delete(a.runs, r.ID)
+			}
 			if !run.stopping || errors.Is(err, remote.ErrRemoteCancel) {
 				run.err = err
 			}
@@ -78,26 +83,32 @@ func (a *app) startMapping(r profile.Mapping) {
 
 // confirmConfigListener asks before a non-loopback listener from ~/.ssh/config
 // is allowed. Approval is session-scoped and never written to profiles.json.
-func (a *app) confirmConfigListener(r profile.Mapping) {
+func (a *app) confirmConfigListener(r profile.Mapping, target remote.Target) {
+	revision := a.sshConfigRevision
 	prompt := a.tr("其他设备可能通过此监听地址访问目标。确认允许此地址？", "Other devices may access targets through this address. Allow this listener?")
 	if r.Kind == profile.SOCKS {
 		prompt += a.tr(" SOCKS5 无需认证。", " SOCKS5 has no authentication.")
 	}
 	a.ask(prompt+"\n"+r.Listen(), a.tr("允许监听", "Allow listener"), func() {
+		// An ordinal can refer to a different rule after any refresh, even
+		// if a deleted rule has since been recreated with the same fields.
+		if a.closing || revision != a.sshConfigRevision || !a.currentRoute(target) || a.runs[r.ID].running() {
+			return
+		}
+		i := slices.Index(a.sshConfigMappings, r)
+		if i < 0 {
+			return
+		}
+		r.ApprovedIP = r.ListenIP
+		if !r.Valid() {
+			return
+		}
 		if a.sshConfigApproved == nil {
-			a.sshConfigApproved = map[string]string{}
+			a.sshConfigApproved = map[string]remote.Target{}
 		}
-		a.sshConfigApproved[r.ID] = r.ListenIP
-		for i, v := range a.sshConfigMappings {
-			if v.ID == r.ID {
-				v.ApprovedIP = r.ListenIP
-				a.sshConfigMappings[i] = v
-				break
-			}
-		}
-		if next, ok := a.configMapping(r.ID); ok {
-			a.startMapping(next)
-		}
+		a.sshConfigApproved[r.ID] = target
+		a.sshConfigMappings[i] = r
+		a.startMapping(r)
 	}, nil)
 }
 
@@ -139,6 +150,12 @@ func (a *app) dropMappings(id string) {
 }
 
 func (a *app) storeMapping(r profile.Mapping, save bool) {
+	if _, ok := a.data.Find(r.ProfileID); !ok {
+		return
+	}
+	if _, virtual := a.configMapping(r.ID); virtual {
+		return
+	}
 	a.temporaryRules = slices.DeleteFunc(a.temporaryRules, func(v profile.Mapping) bool { return v.ID == r.ID })
 	if save {
 		a.data = a.data.WithMapping(r, false)
@@ -153,6 +170,9 @@ func (a *app) storeMapping(r profile.Mapping, save bool) {
 }
 
 func (a *app) deleteMapping(r profile.Mapping) {
+	if _, virtual := a.configMapping(r.ID); virtual {
+		return
+	}
 	msg := a.tr("删除映射？", "Delete mapping?")
 	if a.runs[r.ID].running() {
 		msg = a.tr("停止映射、关闭转发连接并删除规则？", "Stop mapping, close forwarded connections and delete rule?")

@@ -164,6 +164,11 @@ func parse(text string) ([]block, error) {
 		}
 		fields := strings.Fields(line)
 		key := strings.ToLower(fields[0])
+		if key == "match" {
+			// Unsupported conditions never extend the preceding Host.
+			current = nil
+			continue
+		}
 		if key == "host" {
 			if len(fields) < 2 {
 				continue

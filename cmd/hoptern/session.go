@@ -30,6 +30,7 @@ type tab struct {
 	output        *loggedStream
 	recording     *ui.Signal[bool]
 	mappingFilter *ui.Signal[string]
+	mappingMarks  map[string]*ui.Signal[bool]
 	files         *filePage
 	queueView     *queueView
 	exactFind     bool

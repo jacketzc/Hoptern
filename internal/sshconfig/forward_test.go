@@ -134,3 +134,27 @@ func TestParseForwardBindAddresses(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchBoundary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte(`Host * !second
+ DynamicForward 1001
+Host first
+ # first label
+ LocalForward 1002 localhost:22
+mAtCh user other
+ User leaked
+ HostName wrong
+ RemoteForward 1003 localhost:22
+ # ignored
+Host second
+ User second
+ DynamicForward 1004
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hosts, rules, err := LoadWithForwards(path)
+	if err != nil || len(hosts) != 2 || hosts[0].Host != "first" || hosts[0].User == "leaked" || hosts[1].User != "second" || len(rules["first"]) != 2 || rules["first"][0].Port != 1001 || rules["first"][1].Comment != "first label" || len(rules["second"]) != 1 || ForwardName(rules["second"][0]) != "SOCKS5 127.0.0.1:1004" {
+		t.Fatal("Match crossed Host boundary", err)
+	}
+}

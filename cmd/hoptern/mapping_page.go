@@ -50,7 +50,10 @@ func (a *app) mappingProfile(id string) string {
 
 func (a *app) mappingPage(t *tab) ui.Element {
 	filter := t.mappingFilter
-	checked := map[string]*ui.Signal[bool]{}
+	if t.mappingMarks == nil {
+		t.mappingMarks = map[string]*ui.Signal[bool]{}
+	}
+	checked := t.mappingMarks
 	batch := func(start bool) {
 		for _, r := range a.mappingRules() {
 			if filter.Peek() != "" && filter.Peek() != r.ProfileID || checked[r.ID] == nil || !checked[r.ID].Peek() {

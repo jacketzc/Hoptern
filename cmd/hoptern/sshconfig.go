@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net"
 	"strconv"
 
 	"github.com/jacketzc/Hoptern/internal/profile"
@@ -22,12 +21,14 @@ func (a *app) loadSSHConfig() error {
 
 func (a *app) loadSSHConfigFrom(path string) error {
 	entries, forwards, err := sshconfig.LoadWithForwards(path)
+	a.sshConfigRevision++
+	a.sshConfigApproved = nil
 	a.sshConfigs = entries
-	a.sshConfigMappings = a.buildConfigMappings(entries, forwards)
+	a.sshConfigMappings = buildConfigMappings(entries, forwards)
 	return err
 }
 
-func (a *app) buildConfigMappings(entries []profile.Profile, forwards map[string][]sshconfig.Forward) []profile.Mapping {
+func buildConfigMappings(entries []profile.Profile, forwards map[string][]sshconfig.Forward) []profile.Mapping {
 	var rules []profile.Mapping
 	for _, p := range entries {
 		for i, f := range forwards[p.Name] {
@@ -36,9 +37,6 @@ func (a *app) buildConfigMappings(entries []profile.Profile, forwards map[string
 				ID: id, ProfileID: p.ID, Name: sshconfig.ForwardName(f),
 				Kind: f.Kind, ListenIP: f.ListenIP, Port: f.Port,
 				Host: f.Host, TargetPort: f.TargetPort,
-			}
-			if ip := net.ParseIP(r.ListenIP); ip != nil && !ip.IsLoopback() {
-				r.ApprovedIP = a.sshConfigApproved[id]
 			}
 			rules = append(rules, r)
 		}
@@ -65,16 +63,20 @@ func (a *app) refreshSSHConfigUsing(load func() error) {
 		a.notice.Set(message{text: msg})
 	}
 	for _, old := range previous {
-		found := false
-		for _, next := range a.sshConfigMappings {
-			if next.ID == old.ID {
-				found = next == old
-				break
-			}
+		for _, tab := range a.tabs {
+			delete(tab.mappingMarks, old.ID)
 		}
-		if !found {
-			a.stopMapping(old.ID)
+		run := a.runs[old.ID]
+		if !run.running() {
 			delete(a.runs, old.ID)
+			continue
+		}
+		next, ok := a.configMapping(old.ID)
+		// Consent and comment labels are projection metadata, not listener settings.
+		next.Name, next.ApprovedIP = run.rule.Name, run.rule.ApprovedIP
+		if !ok || next != run.rule || !a.currentRoute(run.target) {
+			// Keep the slot reserved until the asynchronous completion reports cleanup.
+			a.stopMapping(old.ID)
 		}
 	}
 	bump(a.treeRev)
