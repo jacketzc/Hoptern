@@ -30,6 +30,7 @@ type treeRow struct {
 }
 
 func (a *app) initTreeRows() {
+	a.sshConfigFolded = true
 	a.recentExpanded = ui.NewSignal(false)
 	a.selectedRow = ui.NewSignal(treeRow{})
 	// The editor and Save as profile select by ID. Keep the clicked
