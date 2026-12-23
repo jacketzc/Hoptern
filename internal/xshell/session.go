@@ -209,7 +209,7 @@ func (r *Record) parse(raw []byte, keys map[string]int) string {
 			continue
 		}
 		if (route || routeField(key)) && routeSetting(key, value) {
-			r.NeedsJump = true
+			r.HasRouteSettings = true
 		}
 		if k := field(section, key); k != "" {
 			if _, duplicate := values[k]; duplicate {

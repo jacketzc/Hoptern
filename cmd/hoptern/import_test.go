@@ -140,6 +140,9 @@ func TestImportXshell81(t *testing.T) {
 	if !w.HasText("Archived .pri files (1)") || !w.HasText("Matching .pri name") || !w.HasText("Passphrase present") || !w.HasText("Password present") || w.HasText("synthetic-") {
 		t.Fatal("incorrect or unsafe authentication preview")
 	}
+	if !w.HasText("Direct, proxy or jump settings skipped") {
+		t.Fatal("preview must disclose ignored Xshell routing")
+	}
 	for _, action := range []string{"Clear all", "Import", "Select all", "Import"} {
 		if err := w.Click(action); err != nil {
 			t.Fatal(err)
@@ -162,6 +165,15 @@ func TestImportXshell81(t *testing.T) {
 	if a.modal.Peek() || !w.HasText("Setup needed") {
 		t.Fatal("missing tree indicator after import")
 	}
+	a.open(a.data.Profiles[0], nil)
+	w.Frame()
+	if !w.Checked("Direct") || w.Checked("Jump host") || w.HasText("Choose Direct or Jump host") {
+		t.Fatal("incomplete Xshell session should open with Direct selected")
+	}
+	if err := w.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
 	// The import callback queues a second snapshot. Drain it before
 	// reading profiles.json so Windows cannot race its atomic replacement.
 	if len(a.tabs) != 0 {
@@ -190,7 +202,7 @@ func TestImportXshell81(t *testing.T) {
 		if p.AuthHint != map[string]string{"alpha": "key", "bravo": "password"}[p.Name] || p.KeyPath != "" {
 			t.Fatal("expected only a method hint, without a key path")
 		}
-		if p.Group != "Xshell/研发" || p.Keepalive != 45 || p.Auth != "pending" || !p.RoutePending || p.CredentialRef != "" || remote.Validate(destination(saved, p)) == nil {
+		if p.Group != "Xshell/研发" || p.Keepalive != 45 || p.Auth != "pending" || p.RoutePending || p.JumpID != "" || p.CredentialRef != "" || remote.Validate(destination(saved, p)) == nil {
 			t.Fatal("unexpected session settings or credential")
 		}
 	}
@@ -221,7 +233,7 @@ func TestImportXshellAllRejected(t *testing.T) {
 
 func TestImportXshellDrafts(t *testing.T) {
 	rows := []xshell.Record{
-		{Profile: profile.Profile{ID: "one", Name: "one", Host: "node.invalid", Port: 22, Auth: "agent"}, NeedsJump: true},
+		{Profile: profile.Profile{ID: "one", Name: "one", Host: "node.invalid", Port: 22, Auth: "agent"}, HasRouteSettings: true},
 		{Profile: profile.Profile{ID: "two", Name: "two", Host: "key.invalid", User: "test", Port: 22, Auth: "key"}, NeedsAuth: true},
 		{Problem: "protocol"},
 	}
@@ -262,7 +274,7 @@ func TestImportXshellDrafts(t *testing.T) {
 	}
 	for _, data := range []profile.Data{plan.Data, d, restored.Data} {
 		p, q := data.Profiles[0], data.Profiles[1]
-		if p.User != "" || !p.RoutePending || p.AuthHint != "agent" || q.AuthHint != "key" ||
+		if p.User != "" || p.RoutePending || p.JumpID != "" || p.AuthHint != "agent" || q.AuthHint != "key" ||
 			remote.Validate(destination(data, p)) == nil || remote.Validate(destination(data, q)) == nil {
 			t.Fatal("lost setup state or draft can connect")
 		}
@@ -307,7 +319,7 @@ func TestImportSecretPolicy(t *testing.T) {
 func TestImportTreeDrop(t *testing.T) {
 	a, w := fixtureWindow(t)
 	file := filepath.Join(t.TempDir(), "example.xsh")
-	if err := os.WriteFile(file, []byte("[Session_Info]\nVersion=8.0\n[Connection]\nProtocol=SSH\nHost=example.invalid\nUserName=user\nAuthMethod=password\n"), 0600); err != nil {
+	if err := os.WriteFile(file, []byte("[Session_Info]\nVersion=8.0\n[Connection]\nProtocol=SSH\nHost=example.invalid\nUserName=user\nAuthMethod=password\nJumpHost=unmapped\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	a.importFiles([]string{file})
@@ -329,6 +341,9 @@ func TestImportTreeDrop(t *testing.T) {
 	wait(func() bool { return !a.writing && w.HasText("Imported 1 · Skipped 0") })
 	if len(a.data.Profiles) != 1 || a.data.Profiles[0].Group != "Xshell" || len(a.tabs) != 0 {
 		t.Fatal("unexpected drop result")
+	}
+	if p := a.data.Profiles[0]; p.Auth != "password" || p.RoutePending || p.JumpID != "" {
+		t.Fatal("an ignored Xshell jump should not require additional setup")
 	}
 }
 

@@ -82,6 +82,15 @@ end;
 
 
 class InstallerTest(unittest.TestCase):
+    def test_launch_on_finish(self):
+        source = SCRIPT.read_text(encoding="utf-8-sig")
+        run = source.split("[Run]", 1)[1].split("[Code]", 1)[0].strip()
+        self.assertIn(r'Filename: "{app}\Hoptern.exe"', run)
+        self.assertIn('WorkingDir: "{app}"', run)
+        self.assertIn('Description: "{code:LaunchDescription}"', run)
+        self.assertCountEqual(run.split("Flags:", 1)[1].split(), ["postinstall", "nowait", "skipifsilent"])
+        self.assertIn("Localized('Launch Hoptern', '启动 Hoptern')", source)
+
     def test_preflight_policy(self):
         source = SCRIPT.read_text(encoding="utf-8-sig")
         for directive in ("AppId=jacketzc.Hoptern", "PrivilegesRequired=lowest",

@@ -42,6 +42,9 @@ Type: dirifempty; Name: "{app}"; Check: CreatedAppDir
 Name: "{userprograms}\Hoptern"; Filename: "{app}\Hoptern.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\Hoptern"; Filename: "{app}\Hoptern.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
+[Run]
+Filename: "{app}\Hoptern.exe"; WorkingDir: "{app}"; Description: "{code:LaunchDescription}"; Flags: postinstall nowait skipifsilent
+
 [Code]
 type
   TImageFile = record
@@ -84,6 +87,11 @@ begin
     Result := Chinese
   else
     Result := English;
+end;
+
+function LaunchDescription(Param: String): String;
+begin
+  Result := Localized('Launch Hoptern', '启动 Hoptern');
 end;
 
 function RunningAtTarget(Path: String): Boolean;

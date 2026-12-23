@@ -39,7 +39,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 		if v.src.sourceName != "" {
 			ui.Text(v.src.sourceName).Tooltip(v.src.sourceName).Style(s.SingleLine(true), s.Width(s.Fill), s.FontWeight(s.Semibold))
 		}
-		ui.Text(a.tr("仅导入 SSH 会话，不会发起连接。密码、私钥和口令不会迁移，首次打开时可补充。", "Imports SSH settings only. No connections are opened. Enter credentials on first use.")).Style(s.Width(s.Fill))
+		ui.Text(a.tr("SSH 会话默认直连。需要跳板机时，请在连接前编辑会话。导入不会联网，也不会迁移密码、私钥或口令。", "SSH sessions default to Direct. Edit the session before connecting if it needs a jump host. Import opens no connections and skips credentials.")).Style(s.Width(s.Fill))
 		if v.src.privateKeys > 0 {
 			ui.Text(fmt.Sprintf(a.tr("归档中有 %d 个 .pri 文件，仅按名称匹配。使用私钥时请选择本机 OpenSSH 私钥。", "Archived .pri files (%d) are matched by name only. Choose a local OpenSSH key on first use."), v.src.privateKeys)).Style(s.Width(s.Fill), s.TextColor(formHint))
 		}
@@ -138,8 +138,11 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				}
 			}
 			var status []string
-			if v.src.xshell {
-				status = a.xshellAuthStatus(v.src.evidence[p.ID])
+			if row, ok := v.src.xshellRows[p.ID]; ok {
+				if row.hasRouteSettings {
+					status = append(status, a.tr("直连，未导入代理或跳板", "Direct, proxy or jump settings skipped"))
+				}
+				status = append(status, a.xshellAuthStatus(row.evidence)...)
 			}
 			if auth == "pending" {
 				status = append(status, a.tr("首次打开时补充", "Finish setup on first open"))
@@ -162,7 +165,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 			if len(status) == 0 {
 				status = append(status, a.tr("就绪", "Ready"))
 			}
-			if version := v.src.versions[p.ID]; version != "" {
+			if version := v.src.xshellRows[p.ID].version; version != "" {
 				status = append(status, "Xshell "+version)
 			}
 			if _, ok := v.src.Auth[p.ID]; ok && !v.configOnly.Get() {

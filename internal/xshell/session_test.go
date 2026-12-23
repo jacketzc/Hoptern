@@ -117,7 +117,7 @@ func TestDirectory(t *testing.T) {
 	}
 	for i, row := range rows {
 		p := row.Profile
-		if row.Problem != "" || row.NeedsAuth || row.NeedsJump || p.Name != "连接" || p.Keepalive != 0 ||
+		if row.Problem != "" || row.NeedsAuth || row.HasRouteSettings || p.Name != "连接" || p.Keepalive != 0 ||
 			p.Group != []string{"中国/上海", "中国/北京"}[i] || p.Auth != []string{"agent", "interactive"}[i] {
 			t.Errorf("unexpected directory row %d", i)
 		}
@@ -139,7 +139,7 @@ func TestPendingChoices(t *testing.T) {
 			t.Fatal("expected a remediable preview")
 		}
 		r := rows[0]
-		if r.Problem != "" || !r.NeedsAuth || !r.NeedsJump || r.Profile.Method() == "password" ||
+		if r.Problem != "" || !r.NeedsAuth || !r.HasRouteSettings || r.Profile.Method() == "password" ||
 			r.Profile.JumpID != "" || r.Profile.User != "" || r.Profile.ID == "" {
 			t.Error("lost remediation requirement or selected a fallback")
 		}
@@ -154,11 +154,11 @@ func TestIndependentRemediation(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatal("expected two previews")
 	}
-	if rows[0].Problem != "" || !rows[0].NeedsAuth || rows[0].NeedsJump || rows[0].Profile.Auth != "pending" {
+	if rows[0].Problem != "" || !rows[0].NeedsAuth || rows[0].HasRouteSettings || rows[0].Profile.Auth != "pending" {
 		t.Fatal("unverified numeric method must require explicit authentication")
 	}
-	if rows[1].Problem != "" || rows[1].NeedsAuth || !rows[1].NeedsJump || rows[1].Profile.Auth != "agent" {
-		t.Fatal("ambiguous jump name must require an explicit route")
+	if rows[1].Problem != "" || rows[1].NeedsAuth || !rows[1].HasRouteSettings || rows[1].Profile.Auth != "agent" {
+		t.Fatal("ambiguous jump name must be flagged in the preview")
 	}
 }
 
@@ -174,8 +174,8 @@ func TestAmbiguousProxyReferences(t *testing.T) {
 					t.Fatal("expected one remediable record")
 				}
 				r := rows[0]
-				if r.Problem != "" || !r.NeedsJump || r.Profile.JumpID != "" || r.NeedsAuth || r.Profile.Auth != "agent" {
-					t.Fatalf("Proxy=%s must require an explicit route and preserve agent auth", value)
+				if r.Problem != "" || !r.HasRouteSettings || r.Profile.JumpID != "" || r.NeedsAuth || r.Profile.Auth != "agent" {
+					t.Fatalf("Proxy=%s must flag route settings and preserve agent auth", value)
 				}
 			}
 		}

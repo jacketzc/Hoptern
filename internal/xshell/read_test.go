@@ -208,8 +208,8 @@ func TestZIPConflictingPayloadMetadata(t *testing.T) {
 	raw := buf.Bytes()
 	root := t.TempDir()
 	rows, err := Read([]string{fixture(t, root, "valid.xts", raw)})
-	if err != nil || len(rows) != 1 || rows[0].Problem != "" || !rows[0].NeedsJump || rows[0].Profile.Auth != "agent" {
-		t.Fatal("expected the complete stored session to require a jump choice")
+	if err != nil || len(rows) != 1 || rows[0].Problem != "" || !rows[0].HasRouteSettings || rows[0].Profile.Auth != "agent" {
+		t.Fatal("expected the complete stored session to flag route settings")
 	}
 
 	first := fixture(t, root, "first.xsh", []byte(session8))

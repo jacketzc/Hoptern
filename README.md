@@ -14,7 +14,7 @@ Once 0.1.1 is published, download the four packages below and `SHA256SUMS` from 
 | --- | --- |
 | `hoptern_0.1.1_amd64.deb` | Run `sudo apt install ./hoptern_0.1.1_amd64.deb`, then open Hoptern from Applications or run `hoptern`. |
 | `hoptern-0.1.1-linux-amd64.tar.gz` | Extract with `tar -xzf hoptern-0.1.1-linux-amd64.tar.gz`, enter the extracted folder and run `./hoptern`. |
-| `Hoptern-0.1.1-x64-Setup.exe` | Install for the current user. The installer creates a Start menu entry and offers a desktop shortcut. |
+| `Hoptern-0.1.1-x64-Setup.exe` | Install for the current user. The installer creates a Start menu entry and offers a desktop shortcut. On the final page, leave **Launch Hoptern** checked to open the app when you click **Finish**. Silent installs skip this step. |
 | `Hoptern-0.1.1-windows-x64.zip` | Extract all files to a new folder and run `Hoptern.exe`. |
 
 Verify the download **before** installing or extracting the inner packages. Run `sha256sum -c SHA256SUMS` on Linux or the following in PowerShell from the directory containing the manifest.
@@ -67,7 +67,7 @@ Windows restores secrets to Credential Manager and keys to the data folder under
 
 The preview flags populated password, key reference and passphrase fields. It matches `UserKey` by name against nonempty `.pri` files under `UserKeys` in the same archive. A name match does not verify the key. If the method is missing and the fields agree, the editor suggests password or private key authentication for you to confirm. Reenter passwords and passphrases and select a local OpenSSH private key as needed.
 
-You can import sessions with a missing username, authentication method or route. Double-click a session marked **Setup needed** or choose **Edit**. Missing fields have a red border and an inline prompt that clears as you fill them in. Choose Direct or a saved jump host if the original proxy could not be mapped. Import never opens a connection. Hoptern ignores saved Xshell secrets, key paths, scripts, host trust and proprietary settings. Synthetic tests cover Xshell 7 and 8, including UTF-16 sessions with the Xshell 8.1 `[SessionInfo]` header.
+New Xshell sessions default to **Direct**. The preview flags proxy and jump settings that will be skipped. If a session needs a jump host, choose one in **Edit** before connecting. You can import sessions with a missing username or authentication method. Double-click a session marked **Setup needed** or choose **Edit**. Missing fields have a red border and an inline prompt that clears as you fill them in. Import never opens a connection. Hoptern ignores saved Xshell secrets, key paths, scripts, host trust and proprietary settings. Synthetic tests cover Xshell 7 and 8, including UTF-16 sessions with the Xshell 8.1 `[SessionInfo]` header.
 
 **Settings → General** restores window geometry, sidebar and file split by default. Terminal font size is independent of UI zoom. Session history stays closed. Tray support and hiding on close are opt-in. Linux needs a StatusNotifier host, which may require a desktop extension. Wayland controls window placement. If the tray is unavailable, closing follows the normal quit flow. Hiding keeps tasks running. **File → Quit** and **Quit** in the tray show one summary of live terminals, unfinished transfers, mappings and pending edits when applicable. Cancel keeps work running.
 

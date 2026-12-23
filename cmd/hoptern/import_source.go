@@ -14,18 +14,23 @@ import (
 	"github.com/jacketzc/Hoptern/internal/xshell"
 )
 
+type xshellPreview struct {
+	version          string
+	evidence         xshell.AuthEvidence
+	hasRouteSettings bool
+}
+
 type importSource struct {
 	archive.Payload
 	xshell      bool
 	sourceName  string
-	versions    map[string]string
-	evidence    map[string]xshell.AuthEvidence
+	xshellRows  map[string]xshellPreview
 	privateKeys int
 	failed      []string
 }
 
 func fromXshell(records []xshell.Record) importSource {
-	src := importSource{xshell: true, versions: map[string]string{}, evidence: map[string]xshell.AuthEvidence{}}
+	src := importSource{xshell: true, xshellRows: map[string]xshellPreview{}}
 	src.Backup.Version = 1
 	for _, r := range records {
 		p := r.Profile
@@ -33,13 +38,14 @@ func fromXshell(records []xshell.Record) importSource {
 			src.failed = append(src.failed, r.Problem)
 			continue
 		}
-		src.versions[p.ID] = r.Version
-		src.evidence[p.ID] = r.Evidence
+		// Show discarded route settings before import. Leave JumpID and
+		// RoutePending unset so even incomplete sessions start on Direct.
+		src.xshellRows[p.ID] = xshellPreview{r.Version, r.Evidence, r.HasRouteSettings}
 		row := profile.BackupProfile{
 			ID: p.ID, Name: p.Name, Group: p.Group, Host: p.Host, User: p.User, Port: p.Port,
-			Auth: p.Auth, AuthHint: p.AuthHint, Keepalive: p.Keepalive, Timeout: p.Timeout, RoutePending: r.NeedsJump,
+			Auth: p.Auth, AuthHint: p.AuthHint, Keepalive: p.Keepalive, Timeout: p.Timeout,
 		}
-		if r.NeedsAuth || r.NeedsJump || p.User == "" || p.Auth == "" || p.Auth == "key" {
+		if r.NeedsAuth || p.User == "" || p.Auth == "" || p.Auth == "key" {
 			row.Auth = "pending"
 			if p.Auth != "pending" {
 				row.AuthHint = p.Auth

@@ -22,17 +22,17 @@ import (
 )
 
 // A Record is a preview, never a connection request. Skip rows with a Problem.
-// Require a user and explicit choices for NeedsAuth and NeedsJump before
-// connecting. Group is relative to the selected directory or archive root.
+// HasRouteSettings flags source routing for the preview only. Imported sessions
+// default to Direct. Group is relative to the selected directory or archive root.
 // Version retains the numeric source version. Problem is empty or one of
 // encoding, malformed, version, protocol, port, address and timing.
 type Record struct {
-	Profile   profile.Profile
-	Evidence  AuthEvidence
-	Version   string
-	Problem   string
-	NeedsAuth bool
-	NeedsJump bool
+	Profile          profile.Profile
+	Evidence         AuthEvidence
+	Version          string
+	Problem          string
+	NeedsAuth        bool
+	HasRouteSettings bool
 }
 
 // AuthEvidence describes populated fields, never their values. KeyMatches
