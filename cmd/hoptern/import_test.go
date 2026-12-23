@@ -1,17 +1,87 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/archive"
 	"github.com/jacketzc/Hoptern/internal/profile"
 	"github.com/jacketzc/Hoptern/internal/remote"
 	"github.com/jacketzc/Hoptern/internal/xshell"
 )
+
+func TestImportSourcePicker(t *testing.T) {
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	entry, err := z.Create("Sessions/研发/测试.xsh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte("[Session_Info]\nVersion=8.0\n[Connection]\nProtocol=SSH\nHost=example.invalid\nUserName=user\nAuthMethod=password\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "会话导出.xts")
+	if err := os.WriteFile(file, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		lang, label string
+		ext         []string
+		dir, multi  bool
+	}{
+		{"zh", "选择 Xshell 文件（.xts、.xsh）…", []string{"xts", "xsh"}, false, true},
+		{"en", "Choose Xshell files (.xts, .xsh)…", []string{"xts", "xsh"}, false, true},
+		{"zh", "选择 Xshell 会话目录…", nil, true, false},
+		{"en", "Choose a Hoptern backup (.hoptern, .json)…", []string{"hoptern", "json"}, false, false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			a, w := fixtureWindow(t)
+			a.language.Set(tc.lang)
+			picked := make(chan mygo.OpenDialogOptions, 1)
+			a.chooseImportSource(func(o mygo.OpenDialogOptions) ([]string, error) {
+				picked <- o
+				if tc.multi {
+					return []string{file}, nil
+				}
+				return nil, nil
+			})
+			w.Frame()
+			if err := w.Click(tc.label); err != nil {
+				t.Fatal(err)
+			}
+			w.Frame()
+			select {
+			case opts := <-picked:
+				if opts.Directory != tc.dir || opts.Multiple != tc.multi ||
+					(tc.dir && len(opts.Filters) != 0) ||
+					(!tc.dir && (len(opts.Filters) != 1 || !slices.Equal(opts.Filters[0].Extensions, tc.ext))) {
+					t.Fatalf("wrong picker options: %+v", opts)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("picker did not open")
+			}
+			if !tc.multi {
+				return
+			}
+			for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && !w.HasText("user@example.invalid"); time.Sleep(5 * time.Millisecond) {
+				w.Frame()
+			}
+			if !w.HasText("user@example.invalid") || !w.HasText("Xshell/研发") || !a.modal.Peek() || len(a.data.Profiles) != 0 || len(a.tabs) != 0 {
+				t.Fatal("expected an Xshell preview without writing or connecting")
+			}
+		})
+	}
+}
 
 func TestImportXshellBatch(t *testing.T) {
 	rows := []xshell.Record{

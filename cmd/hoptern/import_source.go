@@ -44,19 +44,20 @@ func fromXshell(records []xshell.Record) importSource {
 }
 
 func (a *app) importBackup() {
+	a.chooseImportSource(mygo.Dialog.Open)
+}
+
+func (a *app) chooseImportSource(open func(mygo.OpenDialogOptions) ([]string, error)) {
 	page := ui.NewSignal(0)
 	a.show(&dialog{form: true, compact: true, build: func() {
 		a.formHeader(a.tr("导入", "Import"), "download", page, a.tr("选择来源", "Choose source"))
 		formPages(page, func(int) {
 			ui.Text(a.tr("可直接拖入连接树。Xshell 仅导入连接信息，不读取保存的密码、密钥路径或脚本。", "You can also drop onto Connections. Xshell passwords, key paths and scripts are ignored.")).Style(s.Width(s.Fill))
-			pick := func(dir bool) {
-				opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("选择备份或会话", "Select backup or sessions"), Directory: dir, Multiple: !dir}
-				if !dir {
-					opts.Filters = []mygo.FileFilter{{Name: "Hoptern / Xshell", Extensions: []string{"hoptern", "json", "xts", "xsh"}}}
-				}
+			pick := func(opts mygo.OpenDialogOptions) {
+				opts.Parent = a.w
 				a.finish()
 				a.jobs.Go(func() {
-					names, err := mygo.Dialog.Open(opts)
+					names, err := open(opts)
 					a.post(func() {
 						if err != nil {
 							a.badImport()
@@ -66,8 +67,22 @@ func (a *app) importBackup() {
 					})
 				})
 			}
-			formButton(a.tr("选择文件…", "Choose files…"), func() { pick(false) })
-			formButton(a.tr("选择 Xshell 会话目录…", "Choose Xshell Sessions folder…"), func() { pick(true) })
+			formButton(a.tr("选择 Hoptern 备份（.hoptern、.json）…", "Choose a Hoptern backup (.hoptern, .json)…"), func() {
+				pick(mygo.OpenDialogOptions{
+					Title:   a.tr("选择 Hoptern 备份", "Select a Hoptern backup"),
+					Filters: []mygo.FileFilter{{Name: "Hoptern", Extensions: []string{"hoptern", "json"}}},
+				})
+			})
+			formButton(a.tr("选择 Xshell 文件（.xts、.xsh）…", "Choose Xshell files (.xts, .xsh)…"), func() {
+				pick(mygo.OpenDialogOptions{
+					Title:    a.tr("选择 Xshell 导出包或会话文件", "Select Xshell exports or session files"),
+					Multiple: true,
+					Filters:  []mygo.FileFilter{{Name: "Xshell", Extensions: []string{"xts", "xsh"}}},
+				})
+			})
+			formButton(a.tr("选择 Xshell 会话目录…", "Choose Xshell Sessions folder…"), func() {
+				pick(mygo.OpenDialogOptions{Title: a.tr("选择 Xshell 会话目录", "Select an Xshell Sessions folder"), Directory: true})
+			})
 		})
 		formFooter(a.cancelButton)
 	}})
