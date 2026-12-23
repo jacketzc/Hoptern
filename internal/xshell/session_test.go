@@ -66,8 +66,9 @@ func TestSessionAuthenticationHints(t *testing.T) {
 		{"Password=x\nMethod=12", "", AuthEvidence{Password: true}},
 		{"UserKey=demo\nMethod=unknown", "", AuthEvidence{UserKey: true, KeyMatches: 1}},
 		{"Password=x\nPASSWORD=", "", AuthEvidence{Password: true}},
-		{"UserKey=demo\nUserKey=other", "", AuthEvidence{UserKey: true}},
-		{"UserKey=C:\\keys\\demo.pri", "", AuthEvidence{UserKey: true}},
+		{"UserKey=demo\nUserKey=other", "", AuthEvidence{UserKey: true, KeyUnresolved: true}},
+		{"UserKey=demo\nUserKey=demo", "", AuthEvidence{UserKey: true, KeyUnresolved: true}},
+		{"UserKey=C:\\keys\\demo.pri", "", AuthEvidence{UserKey: true, KeyUnresolved: true}},
 		{"[Connection:Proxy]\nPassword=x\nUserKey=demo\nPassphrase=y", "", AuthEvidence{}},
 	} {
 		var r Record

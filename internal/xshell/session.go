@@ -124,6 +124,7 @@ func (a *authFields) observe(key, value string, keys map[string]int) {
 		a.ambiguous = true
 		if key == "userkey" {
 			a.UserKey = a.UserKey || value != ""
+			a.KeyUnresolved = a.UserKey
 			a.KeyMatches = 0
 			return
 		}
@@ -141,6 +142,7 @@ func (a *authFields) observe(key, value string, keys map[string]int) {
 		a.UserKey = true
 		if len(value) > 4096 || !validName(value) {
 			a.ambiguous = true
+			a.KeyUnresolved = true
 			return
 		}
 		name := strings.ToLower(value)

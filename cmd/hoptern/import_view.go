@@ -17,10 +17,12 @@ func (a *app) xshellAuthStatus(e xshell.AuthEvidence) []string {
 		status = append(status, a.tr("有密码记录", "Password present"))
 	}
 	if e.UserKey {
-		switch e.KeyMatches {
-		case 0:
+		switch {
+		case e.KeyUnresolved:
+			status = append(status, a.tr("密钥引用重复或无效，请确认", "Duplicate or invalid key reference"))
+		case e.KeyMatches == 0:
 			status = append(status, a.tr("有密钥引用，未匹配 .pri", "Key reference, no .pri match"))
-		case 1:
+		case e.KeyMatches == 1:
 			status = append(status, a.tr("已匹配同名 .pri", "Matching .pri name"))
 		default:
 			status = append(status, a.tr("密钥引用匹配多个 .pri", "Multiple .pri matches"))

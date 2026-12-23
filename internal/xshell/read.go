@@ -39,6 +39,7 @@ type Record struct {
 // counts matching filenames in the same archive, without opening private keys.
 type AuthEvidence struct {
 	Password, UserKey, Passphrase bool
+	KeyUnresolved                 bool // Duplicate or invalid reference. No match result.
 	KeyMatches                    int
 }
 

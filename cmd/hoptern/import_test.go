@@ -186,6 +186,19 @@ func TestImportXshell81(t *testing.T) {
 	}
 }
 
+func TestImportXshellUnresolvedKey(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.previewImport(fromXshell([]xshell.Record{{
+		Profile:   profile.Profile{ID: "one", Name: "demo", Host: "demo.invalid", User: "test", Port: 22, Auth: "pending"},
+		Evidence:  xshell.AuthEvidence{UserKey: true, KeyUnresolved: true},
+		NeedsAuth: true,
+	}}), nil)
+	w.Frame()
+	if !w.HasText("Duplicate or invalid key reference") || w.HasText("no .pri match") {
+		t.Fatal("an ambiguous reference must not be reported as a missing key")
+	}
+}
+
 func TestImportXshellAllRejected(t *testing.T) {
 	a, w := fixtureWindow(t)
 	a.previewImport(fromXshell([]xshell.Record{{Problem: "version"}, {Problem: "version"}}), nil)
