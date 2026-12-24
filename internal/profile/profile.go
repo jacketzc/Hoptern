@@ -31,6 +31,9 @@ type Profile struct {
 }
 
 type Settings struct {
+	EnterCopy                                bool
+	HistoryMiB                               int
+	WorkspaceLayout                          string
 	RestoreWindow, Tray, HideOnClose         bool
 	ShowHidden, DoubleClickEdit              bool
 	FileLocalDir, FileRemoteDir, Editor      string
@@ -161,6 +164,7 @@ func (d Data) With(p Profile, remove bool) Data {
 func Load(dir string) (Data, *os.File, error) {
 	const trayDefault = runtime.GOOS == "windows"
 	d := Data{Version: 2, Settings: Settings{
+		EnterCopy: true, HistoryMiB: 10, WorkspaceLayout: "Islands",
 		Zoom: 100, Points: 12, RestoreWindow: true, Tray: trayDefault, HideOnClose: trayDefault,
 		GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch",
 	}}
@@ -194,6 +198,9 @@ func Load(dir string) (Data, *os.File, error) {
 	if e == nil {
 		var saved Data
 		// Pre-fill only new fields. Missing legacy dimensions still fail validation.
+		saved.Settings.EnterCopy = d.Settings.EnterCopy
+		saved.Settings.HistoryMiB = d.Settings.HistoryMiB
+		saved.Settings.WorkspaceLayout = d.Settings.WorkspaceLayout
 		saved.Settings.RestoreWindow = true
 		saved.Settings.Tray = trayDefault
 		// Only default a missing hide preference when the tray is enabled.
