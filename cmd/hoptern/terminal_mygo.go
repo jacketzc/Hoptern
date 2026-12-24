@@ -1,11 +1,11 @@
 package main
 
 import (
-	"github.com/ebitengine/purego"
 	"reflect"
 	"sync"
 	"unsafe"
 
+	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -79,8 +79,6 @@ func (k *enterKeys) watchWindow(c *ui.Context) {
 	watchers.Set(reflect.Append(watchers, watch))
 }
 
-// SelectionText reports selection presence separately from text, which
-// Ghostty trims. A spaces-only selection still owns the entire Enter press.
 // Check again under MyGo's VT lock before clearing after clipboard completion.
 func terminalSelection(term *terminal.Terminal, clearIf *string) (string, bool) {
 	t := reflect.ValueOf(term).Elem()
@@ -93,13 +91,15 @@ func terminalSelection(term *terminal.Terminal, clearIf *string) (string, bool) 
 		return "", false
 	}
 	vt := reflect.NewAt(field.Type().Elem(), field.UnsafePointer())
-	selection := vt.Interface().(interface{ SelectionText() (string, bool) })
-	text, ok := selection.SelectionText()
-	if !ok {
+	handle := uintptr(vt.Elem().FieldByName("h").Uint())
+	text, result := readSelection(handle, true)
+	if result == selectionAbsent {
 		return "", false
 	}
-	if text == "" {
-		text = untrimmedSelection(uintptr(vt.Elem().FieldByName("h").Uint()))
+	if result == 0 && text == "" {
+		// A spaces-only selection still owns the entire Enter press.
+		// Retry without trimming only after a successful empty read.
+		text, _ = readSelection(handle, false)
 	}
 	if clearIf == nil {
 		return text, true
@@ -113,7 +113,7 @@ func terminalSelection(term *terminal.Terminal, clearIf *string) (string, bool) 
 }
 
 // Same by-value GhosttyTerminalSelectionFormatOptions ABI as the pinned
-// MyGo VT binding. Reuse the loaded, verified library, with trimming off.
+// MyGo VT binding. Reuse the loaded, verified library.
 type selectionOptions struct {
 	Size         uintptr
 	Emit         int32
@@ -135,17 +135,23 @@ var selectionFunctions = sync.OnceValues(func() (formatSelection, freeSelection)
 	return format, free
 })
 
-func untrimmedSelection(handle uintptr) string {
+// MyGo's SelectionText collapses every error to false. Only the pinned
+// GhosttyResult.NoValue permits sending Enter. An unreadable selection
+// must consume it and remain available for retry.
+const selectionAbsent int32 = -4
+
+func readSelection(handle uintptr, trim bool) (string, int32) {
 	format, free := selectionFunctions()
 	if format == nil {
-		return ""
+		return "", -1
 	}
 	var p *byte
 	var n uintptr
-	opts := selectionOptions{Size: unsafe.Sizeof(selectionOptions{}), Unwrap: true}
-	if format(handle, 0, opts, &p, &n) != 0 || p == nil {
-		return ""
+	opts := selectionOptions{Size: unsafe.Sizeof(selectionOptions{}), Unwrap: true, Trim: trim}
+	result := format(handle, 0, opts, &p, &n)
+	if result != 0 || p == nil {
+		return "", result
 	}
 	defer free(0, p, n)
-	return string(unsafe.Slice(p, n))
+	return string(unsafe.Slice(p, n)), 0
 }

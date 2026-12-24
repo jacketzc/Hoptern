@@ -741,3 +741,34 @@ func TestTerminalEnterSelectedSpaces(t *testing.T) {
 		t.Fatal("next Enter blocked")
 	}
 }
+
+func TestTerminalEnterExtractionFailure(t *testing.T) {
+	a, w := terminalFixture(t)
+	p := attachProbe(t, a, w, false, nil)
+	p.term.Feed([]byte("\x1b[>11u"))
+	p.drag(t, w, 0)
+	original := selectionFunctions
+	defer func() { selectionFunctions = original }()
+	selectionFunctions = func() (formatSelection, freeSelection) {
+		return func(uintptr, uintptr, selectionOptions, **byte, *uintptr) int32 {
+			return -1 // GhosttyResult.OutOfMemory
+		}, nil
+	}
+	w.KeyPress(0, ui.KeyEnter)
+	w.Type("\r")
+	w.KeyRepeat(0, ui.KeyEnter)
+	w.KeyRelease(0, ui.KeyEnter)
+	w.Frame()
+	if p.delta(t) != "" || w.Clipboard() != "" || a.notice.Peek().kind != failed || a.notice.Peek().text != "Could not read selected text" {
+		t.Fatal("extraction failure must be visible and consume Enter without copying")
+	}
+	selectionFunctions = original
+	w.Key(0, ui.KeyEnter)
+	if w.Clipboard() != selectionSample || p.delta(t) != "" {
+		t.Fatal("selection not available for retry")
+	}
+	w.Key(0, ui.KeyEnter)
+	if p.delta(t) == "" {
+		t.Fatal("next Enter blocked")
+	}
+}
