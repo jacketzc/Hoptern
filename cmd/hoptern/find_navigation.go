@@ -246,11 +246,11 @@ func (n *findNavigation) refresh() bool {
 		for fixed < len(prior) && fixed < len(n.hits) && prior[fixed] == n.hits[fixed] {
 			fixed++
 		}
-		// Break ties in favor of the original position only when the
+		// Trust stationary matches only if the grid did not shrink and the
 		// whole matching history above the editable screen still agrees.
 		stable := fixed > 0 && state.Total >= n.seen.Total &&
 			(fixed == len(prior) || int(prior[fixed].row) >= n.seen.Total-n.height)
-		if fixed > kept || fixed == kept && stable {
+		if stable && fixed >= kept {
 			pos = len(prior) - n.selected
 			if state.Top != n.seen.Top {
 				n.manual = true

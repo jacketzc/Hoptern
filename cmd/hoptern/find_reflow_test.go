@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
@@ -471,5 +472,42 @@ func TestFindTopLastRowRewrite(t *testing.T) {
 				t.Fatal("wrong next occurrence", v)
 			}
 		})
+	}
+}
+
+// Matching rows alone suggest a longer unchanged prefix than the retained
+// suffix. The separator and the loss of an entire VT page prove eviction.
+func TestFindTopPageEviction(t *testing.T) {
+	if os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("needs verified native library")
+	}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	term, err := terminal.New(terminal.Options{Conn: findTestStream{conn}, Scrollback: 1 << 20, NoExitMessage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Resize(80, 32)
+	group := "hit start\r\n" + strings.Repeat("hit\r\n", 574) + "hit end\r\n"
+	term.Feed([]byte(group + "hit\r\nseparator\r\n" + group))
+	n := findNavigation{term: term, query: "hit", selected: 20}
+	if got := n.seek(0); got != "20 / 1153" {
+		t.Fatal("fixture", got, term.Viewport())
+	}
+	term.ScrollToRow(0)
+	n.seek(0)
+	before := term.Viewport()
+	term.Feed([]byte("hit\r\nother\r\n"))
+	after := term.Viewport()
+	if before.Total != 1155 || after.Total != 579 || after.Top != 0 || strings.Contains(term.Text(), "separator") {
+		t.Fatal("expected one VT page evicted", before, after)
+	}
+	if got := n.seek(0); got != "21 / 577" {
+		t.Fatal("lost result on page eviction", got)
+	}
+	n.seek(1)
+	if v := term.Viewport(); v.Top+v.Rows/2 != 555 {
+		t.Fatal("wrong next occurrence", v)
 	}
 }
