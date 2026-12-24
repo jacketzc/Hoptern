@@ -86,6 +86,8 @@ Manual desktop checks require a disposable profile and temporary data roots on e
 
 The Enter-copy adapter depends on the pinned MyGo event dispatch and selection internals. Recheck these on every MyGo change. With the verified VT library, run `go test -race -count=1 -tags mygo_noinspector -run 'Test(Terminal|WorkspaceLayout|GroupCreate|Find|ImportWorkspace)' ./cmd/hoptern`. Repeat on real X11 and Wayland desktops. Hold Enter with a local selection, switch focus to another control, open and dismiss a native menu, leave the application, return and release. Verify that the receiver got no input and the next independent Enter behaves normally. Repeat with keypad Enter, an active input method and a remote mouse application. Check search navigation through live output, reflow and history eviction.
 
+For the opt-in native message probes, use the same verified VT library. On Windows run `go test -count=1 -v -tags mygo_noinspector,hoptern_enter_probe -run TestTerminalEnterWin32 ./cmd/hoptern`. On each Ubuntu desktop run `GDK_BACKEND=x11 go test -count=1 -v -tags mygo_noinspector,hoptern_enter_probe -run TestTerminalEnterDesktop ./cmd/hoptern` or use `GDK_BACKEND=wayland` in a Wayland session. Follow the focus instructions in the probe window. This exercises native event ordering. Verify the system clipboard separately.
+
 ## Desktop preferences and recovery checks
 
 Use a temporary home and a disposable configuration and data directory. The standard race suite covers backup references and rejected writes, live concurrency reductions, a private D-Bus tray watcher on Linux and exit immediately after an editor save. To repeat these checks locally, run the following after building.
