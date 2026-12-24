@@ -410,6 +410,12 @@ func TestFindManualScrollWithOutput(t *testing.T) {
 }
 
 func TestFindEvictionAfterManualScroll(t *testing.T) {
+	for _, top := range []int{4000, 0, 10} {
+		t.Run(fmt.Sprint(top), func(t *testing.T) { checkScrolledEviction(t, top) })
+	}
+}
+
+func checkScrolledEviction(t *testing.T, top int) {
 	_, tab, _ := reflowSearchWindow(t)
 	term := tab.term
 	term.Feed([]byte(strings.Repeat("hit\r\n", 6000)))
@@ -417,7 +423,7 @@ func TestFindEvictionAfterManualScroll(t *testing.T) {
 	if n.seek(0) != "200 / 6000" {
 		t.Fatal("fixture")
 	}
-	term.ScrollToRow(4000)
+	term.ScrollToRow(top)
 	n.seek(0)
 	before := term.Viewport()
 	lines := 0
@@ -428,7 +434,7 @@ func TestFindEvictionAfterManualScroll(t *testing.T) {
 	term.Feed([]byte("hit\r\n"))
 	after := term.Viewport()
 	dropped := before.Total + lines + 1 - after.Total
-	if dropped <= 0 || dropped >= before.Top || after.Top != before.Top-dropped {
+	if dropped <= 0 || dropped >= 5799 || after.Top != max(0, before.Top-dropped) {
 		t.Fatal("expected history eviction")
 	}
 	if got := n.seek(0); got != fmt.Sprintf("201 / %d", 6001-dropped) || term.Viewport().Top != after.Top {

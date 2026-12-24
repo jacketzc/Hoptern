@@ -166,6 +166,37 @@ func findRetainedIndex(hits []findHit, pos int, want uint64) int {
 	return pos
 }
 
+// At the top of history the viewport delta is only a lower bound on
+// eviction. Align the longest surviving suffix with the new prefix, using
+// both occurrence keys and row gaps to separate runs of identical lines.
+// KMP keeps this linear even for dense, repetitive output.
+func retainedHits(old, current []findHit) int {
+	if len(current) == 0 {
+		return 0
+	}
+	matches := func(h []findHit, i, j int) bool {
+		return h[i].key == current[j].key && (j == 0 || h[i].row-h[i-1].row == current[j].row-current[j-1].row)
+	}
+	prefix := make([]int, len(current))
+	advance := func(h []findHit, i, j int) int {
+		for j > 0 && (j == len(current) || !matches(h, i, j)) {
+			j = prefix[j-1]
+		}
+		if matches(h, i, j) {
+			j++
+		}
+		return j
+	}
+	for i := 1; i < len(current); i++ {
+		prefix[i] = advance(current, i, prefix[i-1])
+	}
+	count := 0
+	for i := range old {
+		count = advance(old, i, count)
+	}
+	return count
+}
+
 func (n *findNavigation) refresh() bool {
 	state := n.observe()
 	if !n.dirty && state == n.seen {
@@ -200,7 +231,17 @@ func (n *findNavigation) refresh() bool {
 	if retain {
 		pos, key = n.anchor(state.Viewport, appended)
 	}
+	var prior []findHit
+	if retain && sameGrid && !appended && state.Top == 0 && !state.AtBottom {
+		// The old and new positions must coexist for alignment.
+		prior, n.hits = n.hits, nil
+	}
 	n.hits = findRows(n.term, text, n.query, !n.exact, n.hits)
+	if len(prior) > 0 {
+		if kept := retainedHits(prior, n.hits); kept > 0 {
+			pos = kept - n.selected
+		}
+	}
 	if retain {
 		n.selected = len(n.hits) - findRetainedIndex(n.hits, pos, key)
 	} else if n.nativeTotal > 0 {
