@@ -43,6 +43,7 @@ type app struct {
 	queue                            *transfer.Manager
 	fileRev                          *ui.Signal[int]
 	stopQueueUI                      context.CancelFunc
+	uploadReviews                    int
 	fileErr                          error
 	shutdownDone                     chan struct{}
 	shutdownErr                      error

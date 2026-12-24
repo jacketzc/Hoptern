@@ -157,6 +157,26 @@ func (m *Manager) Snapshot() []Task {
 	return out
 }
 
+// TakeUploadConflict consumes a single prompt, never the conflict itself.
+// The UI may hold an older snapshot while another dialog or batch is active.
+func (m *Manager) TakeUploadConflict(task Task) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, j := range m.jobs {
+		if j.ID != task.ID {
+			continue
+		}
+		if m.closing || j.mismatch || m.blocked[j.Target.ID] || !j.PromptUpload ||
+			j.State != Conflict || task.State != Conflict || j.Request != task.Request ||
+			j.Reason != task.Reason || j.ExistingSize != task.ExistingSize || !j.ExistingModified.Equal(task.ExistingModified) {
+			return false
+		}
+		j.PromptUpload = false
+		return true
+	}
+	return false
+}
+
 var errNameConflict = errors.Join(errConflict, errors.New("文件名无效或重名，请改名或跳过 / Invalid or duplicate name, rename or skip"))
 
 // Queued names are reserved even while paused. Completed uploads only
@@ -212,8 +232,16 @@ func (j *job) blockDuplicate() {
 	if j.State == Conflict || active(j.State) && (j.cancel != nil || j.reviewDone != nil) {
 		// Cancel the worker's private snapshot before it can publish its
 		// next checkpoint. Other names may still use the batch grant.
+		if j.State != Conflict {
+			j.PromptUpload = j.needsUploadPrompt()
+		}
 		j.stop(Conflict, errNameConflict.Error())
 	}
+}
+
+// ReviewUpload owns its follow-up dialog. Edited copies use their own flow.
+func (j *job) needsUploadPrompt() bool {
+	return j.Upload && j.reviewDone == nil && j.ExpectedDigest == "" && j.EditOriginal == ""
 }
 
 // A directory may be canceled while a child is crossing the commit
@@ -601,6 +629,7 @@ func (m *Manager) schedule() {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		j.cancel = cancel
+		j.PromptUpload = false
 		j.createdHere = false
 		j.State, j.Reason = Waiting, ""
 		j.VerifiedOffset, j.FirstWriteOffset = -1, -1
@@ -669,6 +698,7 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 				j.State, j.Replace, j.Policy = Queued, true, ""
 			}
 			j.tryBatchUpload()
+			j.PromptUpload = j.State == Conflict && j.needsUploadPrompt()
 		case errors.Is(err, errUploadIdentity):
 			for _, other := range m.jobs {
 				if other.Route == j.Route {

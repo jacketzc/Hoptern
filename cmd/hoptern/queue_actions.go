@@ -346,11 +346,43 @@ func queueTimestamp(t time.Time) string {
 	return t.Local().Format("2006-01-02 15:04:05 MST")
 }
 
+// Offer one decision at a time. Revisit pending uploads on the next queue
+// tick, including when a dialog closed without any transfer state change.
+func (a *app) promptUploadConflict(tasks []transfer.Task) {
+	if a.closing || a.uploadReviews != 0 || len(a.dialogs) != 0 || a.modal.Peek() || a.openMenus != 0 {
+		return
+	}
+	t := a.current.Peek()
+	if t == nil || t.queueView == nil {
+		return // Never interrupt terminal input.
+	}
+	for _, task := range tasks {
+		if task.State != transfer.Conflict || !task.PromptUpload || t.files != nil && t.actual != task.Target {
+			continue
+		}
+		if a.w != nil && (!a.w.IsVisible() || a.w.IsMinimized()) {
+			return
+		}
+		if a.queue.TakeUploadConflict(task) {
+			a.showQueueDetails(task)
+			return
+		}
+	}
+}
+
 func (a *app) queueDetails(id string) {
 	task, ok := a.queueFind(id)
 	if !ok {
 		return
 	}
+	if task.PromptUpload {
+		a.queue.TakeUploadConflict(task)
+	}
+	a.showQueueDetails(task)
+}
+
+func (a *app) showQueueDetails(task transfer.Task) {
+	id := task.ID
 	conflict := task.State == transfer.Conflict
 	restart := task.State == transfer.Failed && !task.Directory && !task.InCommit
 	title := a.tr("传输详情", "Transfer details")
@@ -391,10 +423,12 @@ func (a *app) queueDetails(id string) {
 					problem.Set(err.Error())
 					return
 				}
+				a.uploadReviews++
 				a.finish()
 				a.jobs.Go(func() {
 					checked := <-review
 					a.post(func() {
+						a.uploadReviews--
 						if checked.State == transfer.Conflict && checked.ReviewID != "" {
 							a.confirmUpload(checked, batch)
 						} else if checked.State == transfer.Conflict || checked.State == transfer.Failed {

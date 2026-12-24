@@ -61,6 +61,7 @@ func (j *job) revokeUpload() {
 	if !j.Upload {
 		return
 	}
+	j.PromptUpload = false
 	if j.batchGrant != nil {
 		j.batchGrant.revoked.Store(true)
 	}

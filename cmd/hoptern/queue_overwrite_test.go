@@ -100,6 +100,20 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				return len(tasks) == 2 && tasks[0].State == transfer.Conflict && tasks[1].State == transfer.Conflict
 			})
 			if kind == "single" {
+				// Both dropped files need their own decision. Neither should
+				// reappear when closed or stack behind the other.
+				for range 2 {
+					wait(func() bool { return w.HasText("Overwrite file") })
+					if len(a.dialogs) != 1 {
+						t.Fatal("stacked conflict prompts")
+					}
+					click("Close")
+				}
+				for _, task := range a.queue.Snapshot() {
+					if task.PromptUpload || task.State != transfer.Conflict {
+						t.Fatal("missing or resolved conflict on close")
+					}
+				}
 				// A second drop is a new batch. Only the original conflict
 				// can offer overwrite while it reserves this destination.
 				area, ok := w.Find("dst")
@@ -115,7 +129,6 @@ func TestQueueUploadOverwrite(t *testing.T) {
 					!tasks[2].NameConflict || tasks[2].CanOverwrite || !tasks[0].CanOverwrite {
 					t.Fatal("second drop bypassed the pending upload reservation")
 				}
-				a.queueDetails(tasks[2].ID)
 				wait(func() bool { return w.HasText("Skip") && w.HasText("Rename") })
 				if w.HasText("Overwrite file") {
 					t.Fatal("duplicate drop offered overwrite")
@@ -141,8 +154,21 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				a.watchQueue()
 			}
 			j := a.queue.Snapshot()[0]
-			a.queueDetails(j.ID)
+			if kind == "batch" {
+				stale := j
+				stale.ExistingSize++
+				if a.queue.TakeUploadConflict(stale) {
+					t.Fatal("outdated snapshot consumed a newer conflict")
+				}
+				a.openTransfers()
+				wait(func() bool { return w.HasText("Overwrite file") })
+			} else {
+				a.queueDetails(j.ID)
+			}
 			if kind == "recheck" {
+				if j.PromptUpload {
+					t.Fatal("restored conflict prompted on startup")
+				}
 				wait(func() bool { return w.HasText("Recheck destination") })
 				if w.HasText("Overwrite file") || j.CanOverwrite {
 					t.Fatal("offered overwrite before refresh")
@@ -172,12 +198,14 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				}
 				return
 			}
-			click("Close")
-			if a.queue.Snapshot()[0].State != transfer.Conflict {
-				t.Fatal("close resolved conflict")
+			if kind != "batch" {
+				click("Close")
+				if a.queue.Snapshot()[0].State != transfer.Conflict {
+					t.Fatal("close resolved conflict")
+				}
+				a.queueDetails(j.ID)
+				wait(func() bool { return w.HasText("Overwrite file") })
 			}
-			a.queueDetails(j.ID)
-			wait(func() bool { return w.HasText("Overwrite file") })
 			click("Overwrite file")
 			wait(func() bool { return w.HasText("Overwrite only this file.") })
 			click("Back")
@@ -186,6 +214,9 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				click("Apply within this batch (rename affects this item)")
 			}
 			click("Overwrite file")
+			if kind == "batch" {
+				a.promptUploadConflict(a.queue.Snapshot())
+			}
 			wait(func() bool { return w.HasText("Confirm and overwrite") })
 			if kind == "batch" && !w.HasText("Overwrite eligible regular files in this batch on this host and jump route, including files found later.") {
 				t.Fatal("missing batch scope")
@@ -194,6 +225,7 @@ func TestQueueUploadOverwrite(t *testing.T) {
 			if err != nil || string(original) != "original" {
 				t.Fatal("wrote before confirmation")
 			}
+			pending := a.queue.Snapshot()
 			click("Confirm and overwrite")
 			wait(func() bool {
 				tasks := a.queue.Snapshot()
@@ -213,6 +245,10 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				}
 			}
 			if kind == "batch" {
+				a.promptUploadConflict(pending)
+				if len(a.dialogs) != 0 {
+					t.Fatal("stale snapshot reopened a batch conflict")
+				}
 				fresh := batch[0]
 				fresh.Destination = path.Join(dest, "fresh")
 				if err := os.WriteFile(fresh.Source, make([]byte, meterSize), 0600); err != nil {
@@ -233,4 +269,72 @@ func TestQueueUploadOverwrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRepeatedUploadPrompts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	a, w := fixtureWindow(t)
+	peer := loopbackFiles(t, a.dir)
+	a.data = a.data.With(peer.Profile, false)
+	if err := a.initFiles(); err != nil {
+		t.Fatal(err)
+	}
+	a.watchQueue()
+	a.openFiles(peer.Profile)
+	page := a.current.Peek()
+	mappingWait(t, w, func() bool { return page.files.online && page.files.remote.ready() })
+	src := filepath.Join(home, "repeat.txt")
+	upload := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(src, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		a.enqueueFiles(page, true, []string{src}, peer.root)
+	}
+	upload("first")
+	mappingWait(t, w, func() bool {
+		jobs := a.queue.Snapshot()
+		return len(jobs) == 1 && jobs[0].State == transfer.Completed
+	})
+	upload("second")
+	mappingWait(t, w, func() bool { return w.HasText("Resolve transfer conflict") && w.HasText("Overwrite file") })
+	check := func(want string) {
+		t.Helper()
+		b, err := os.ReadFile(path.Join(peer.root, "repeat.txt"))
+		if err != nil || string(b) != want {
+			t.Fatal("wrong remote contents", err)
+		}
+	}
+	check("first")
+	jumpClick(t, w, "Close")
+	w.Frame()
+	task := a.queue.Snapshot()[1]
+	if task.State != transfer.Conflict || task.PromptUpload {
+		t.Fatal("close must defer the conflict without repeating the prompt")
+	}
+	// Closing leaves the conflict available through the existing manual path.
+	a.queueDetails(task.ID)
+	w.Frame()
+	jumpClick(t, w, "Overwrite file")
+	mappingWait(t, w, func() bool { return w.HasText("Confirm and overwrite") })
+	check("first")
+	jumpClick(t, w, "Confirm and overwrite")
+	mappingWait(t, w, func() bool { return a.queue.Snapshot()[1].State == transfer.Completed })
+	check("second")
+
+	// A dialog already in use must finish before another prompt opens.
+	upload("third")
+	a.settings()
+	w.Frame()
+	mappingWait(t, w, func() bool { return a.queue.Snapshot()[2].State == transfer.Conflict })
+	a.promptUploadConflict(a.queue.Snapshot())
+	if len(a.dialogs) != 1 || !w.HasText("Workspace layout") {
+		t.Fatal("conflict interrupted preferences")
+	}
+	jumpClick(t, w, "Cancel")
+	mappingWait(t, w, func() bool { return w.HasText("Resolve transfer conflict") })
+	jumpClick(t, w, "Skip")
+	check("second")
 }
