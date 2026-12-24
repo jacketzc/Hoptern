@@ -76,7 +76,7 @@ func (fs filesystem) version(ctx context.Context, name string, before os.FileInf
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	stable := func(info os.FileInfo) bool {
-		return sameSource(before, info, fs.client != nil)
+		return sameSource(before, info, fs.client != nil) && before.Mode().Perm() == info.Mode().Perm()
 	}
 	opened, err := f.Stat()
 	if err != nil {
@@ -105,14 +105,14 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 	old, err := fs.stat(r.Destination)
 	if errors.Is(err, os.ErrNotExist) {
 		r.Replace, r.Existing = false, nil
+		r.approved = nil
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	if fs.client != nil {
-		r.ExistingSize, r.ExistingModified, r.Replace, r.Existing = old.Size(), old.ModTime(), false, nil
-		return errRemoteReplace
+		return fs.uploadConflict(ctx, r, old)
 	}
 	var current *destinationVersion
 	if old.Mode().IsRegular() {
@@ -132,7 +132,7 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 	return errConflict
 }
 
-var errRemoteReplace = errors.Join(errConflict, errors.New("safe remote replacement unavailable, rename or skip"))
+var errRemoteReplace = fmt.Errorf("remote %w", errConflict)
 
 func (m *Manager) publicationBarrier(ctx context.Context, publish func() error) func() error {
 	return func() error {
@@ -294,6 +294,9 @@ func (fs filesystem) verify(ctx context.Context, name string, r *record, source 
 }
 
 func (fs filesystem) recoverCommit(ctx context.Context, r *record, persist func() error) (bool, error) {
+	if r.Replacement != nil {
+		return fs.recoverReplacement(ctx, r, persist)
+	}
 	if r.Published {
 		// The user may have moved the file. Only the private links remain
 		// our responsibility, even if the destination no longer exists.

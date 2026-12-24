@@ -128,6 +128,7 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 			if j.ID == r.ID {
 				for _, c := range children {
 					c.Policy = j.Policy
+					c.batchGrant = j.batchGrant
 				}
 				break
 			}

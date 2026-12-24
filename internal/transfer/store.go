@@ -60,6 +60,10 @@ func (r record) valid() bool {
 	if r.RenameStage && (!r.Upload || r.Nonce == "" || r.Witness != "") {
 		return false
 	}
+	if v := r.Replacement; v != nil && (!r.overwriteCandidate() || !r.Sealed || !r.Committing || r.Replace ||
+		!validHex(v.Before.Digest, 64) || v.Before.Size < 0 || v.Before.Mode != v.Before.Mode.Perm() || r.Published && !v.Attempted || v.Verified && !r.Published) {
+		return false
+	}
 	if r.LinkCommit && (!r.RenameStage || !r.Sealed || !r.Committing || r.Replace || r.ExpectedDigest == "" || r.ExpectedDigest != r.Digest) {
 		return false
 	}
@@ -168,6 +172,9 @@ func (m *Manager) load() error {
 		if r.State == Canceled && r.Reason == CancelChecking {
 			r.Reason = CancelIncomplete
 		}
+		if r.Upload && r.Policy == "overwrite" {
+			r.Policy = ""
+		}
 		if active(r.State) {
 			r.State, r.Reason = Disconnected, "reconnect to verify saved transfer"
 		}
@@ -193,6 +200,7 @@ func (m *Manager) snapshotForDisk() manifest {
 		}
 		keep[j.ID] = true
 		r := j.record
+		r.review, r.approved, r.ReviewID, r.reviewing = nil, nil, "", false
 		r.Target = redact(r.Target)
 		r.Speed = 0
 		d.Records = append(d.Records, r)

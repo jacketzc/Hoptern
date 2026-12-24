@@ -39,14 +39,20 @@ const (
 	CheckPublished Phase = "published"
 	CheckCleanup   Phase = "cleanup"
 	CheckRecovery  Phase = "recovery"
+	CheckOverwrite Phase = "overwrite"
+	Replacing      Phase = "replacing"
 )
 
 type Task struct {
-	download          *downloadStamp
-	Phase             Phase `json:"-"`
-	InCommit          bool  `json:"-"`
-	CanClean          bool  `json:"-"`
-	UploadUnavailable bool  `json:",omitempty"` // Retained for v1 manifest checksums.
+	download           *downloadStamp
+	Phase              Phase  `json:"-"`
+	InCommit           bool   `json:"-"`
+	CanClean           bool   `json:"-"`
+	UploadUnavailable  bool   `json:",omitempty"` // Retained for v1 manifest checksums.
+	CanOverwrite       bool   `json:",omitempty"`
+	ReviewID           string `json:"-"`
+	ReplacementPending bool   `json:"-"`
+	ReplacementDone    bool   `json:"-"`
 
 	Request
 	ID, Batch, Parent, State, Reason  string

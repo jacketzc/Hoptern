@@ -49,6 +49,14 @@ func SupportsHardlink(c *sftp.Client) bool {
 	return ok && v == "1"
 }
 
+func SupportsPosixRename(c *sftp.Client) bool {
+	if c == nil {
+		return false
+	}
+	v, ok := c.HasExtension("posix-rename@openssh.com")
+	return ok && v == "1"
+}
+
 type FileSession struct {
 	Client           *sftp.Client
 	HostKey, JumpKey string

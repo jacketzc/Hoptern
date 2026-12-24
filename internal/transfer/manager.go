@@ -33,18 +33,24 @@ type record struct {
 	Scanned             bool
 	PausedBy            string
 	Policy              string
-	RecheckLocal        bool `json:",omitempty"`
-	RescanLocal         bool `json:",omitempty"`
+	RecheckLocal        bool               `json:",omitempty"`
+	RescanLocal         bool               `json:",omitempty"`
+	Replacement         *replacementIntent `json:",omitempty"`
+	ReviewRequired      bool               `json:",omitempty"` // denies batch grants, including after restart
+	reviewing           bool
+	review, approved    *uploadApproval
 	createdHere         bool // only true on the exclusive creator attempt
 }
 
 type job struct {
 	record
-	cancel   context.CancelFunc
-	retry    *time.Timer
-	failures int
-	mismatch bool
-	discard  bool
+	cancel     context.CancelFunc
+	retry      *time.Timer
+	failures   int
+	mismatch   bool
+	discard    bool
+	reviewDone chan Task
+	batchGrant *uploadGrant
 }
 
 // Manager owns all mutable queue state. Workers operate on private copies,
@@ -124,8 +130,17 @@ func (m *Manager) enqueue(requests []Request) (string, error) {
 	}
 	batch := newID()
 	var id string
+	type uploadName struct{ host, path string }
+	names := make(map[uploadName]*job)
 	for _, r := range requests {
 		j := newJob(r, batch, "", fingerprint(r.Target))
+		if r.Upload {
+			key := uploadName{r.Target.ID, r.Destination}
+			if prior := names[key]; prior != nil {
+				j.NameConflict, prior.NameConflict = true, true
+			}
+			names[key] = j
+		}
 		m.jobs = append(m.jobs, j)
 		id = j.ID
 	}
@@ -138,7 +153,10 @@ func (m *Manager) Snapshot() []Task {
 	out := make([]Task, len(m.jobs))
 	for i, j := range m.jobs {
 		out[i] = j.Task
+		out[i].ReviewID = ""
 		out[i].InCommit = j.Committing || j.Published
+		out[i].ReplacementPending = j.Replacement != nil && j.Replacement.Attempted && !j.Replacement.Verified
+		out[i].ReplacementDone = j.Replacement != nil && j.Replacement.Verified
 		out[i].CanClean = j.canClean() && !m.blocked[j.Target.ID] && !m.closing
 	}
 	m.mu.Unlock()
@@ -237,6 +255,7 @@ func (j *job) stop(state, why string) {
 		j.retry = nil
 	}
 	j.State, j.Reason, j.Speed = state, why, 0
+	j.finishReview()
 	if j.cancel != nil {
 		j.cancel()
 	}
@@ -264,11 +283,15 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 	if selected == nil {
 		return os.ErrNotExist
 	}
+	if action == "overwrite" && selected.Upload {
+		return m.approveUpload(selected, value, batch)
+	}
 	if action == "cancel-clean" {
 		if batch || !selected.canClean() || m.blocked[selected.Target.ID] {
 			return errors.New("cleanup unavailable, keep temporary files instead")
 		}
 		selected.discard = true
+		selected.revokeUpload()
 		selected.State, selected.Reason, selected.Speed = Canceled, CancelChecking, 0
 		m.changed()
 		return nil
@@ -311,10 +334,17 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		if terminal(j.State) || j.Committing && j.cancel != nil {
 			continue
 		}
-		// A lost overwrite acknowledgement may leave the old target pinned
-		// with a temporary timestamp. Retry must reconcile it before disposal.
-		if j.Upload && j.Committing && j.Replace && action != "resume" && action != "retry" && action != "pause" {
-			continue
+		// Preserve unresolved rename evidence and legacy pin probes.
+		if j.Upload && j.Committing && (j.Replace || j.Replacement != nil) {
+			switch action {
+			case "resume", "retry", "pause":
+			case "cancel":
+				if j.Replace || j.Replacement.Attempted {
+					continue
+				}
+			default:
+				continue
+			}
 		}
 		if action == "overwrite" && (j.Upload || j.Directory || j.NameConflict) {
 			continue
@@ -333,6 +363,7 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			if action == "skip" && j.State != Conflict {
 				continue
 			}
+			j.revokeUpload()
 			j.stop(Canceled, action+" (partial file retained if present)")
 		case "resume", "retry":
 			if m.blocked[j.Target.ID] || j.mismatch || fingerprint(j.Target) != j.Route || (j.State != Failed && j.State != Paused && j.State != Disconnected) {
@@ -357,6 +388,9 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			j.Replace = action == "overwrite"
 			j.Policy = ""
 			if !j.Replace {
+				j.clearReview()
+				j.ReviewRequired = j.Upload
+				j.approved = nil
 				dest := j.renamed(value)
 
 				if j.State == Failed {
@@ -390,6 +424,9 @@ func (m *Manager) Disconnect(id string) {
 	defer m.changed()
 	m.blocked[id] = true
 	for _, j := range m.jobs {
+		if j.Target.ID == id {
+			j.revokeUpload()
+		}
 		if j.Target.ID == id && j.discard {
 			j.cancel()
 		}
@@ -413,6 +450,7 @@ func (m *Manager) Reconnect(t remote.Target) {
 		}
 		j.mismatch = j.Route != route
 		if j.mismatch {
+			j.revokeUpload()
 			if j.discard {
 				j.cancel()
 			}
@@ -435,6 +473,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	if !m.closing {
 		m.closing = true
 		for _, j := range m.jobs {
+			j.revokeUpload()
 			if j.discard {
 				j.cancel()
 			}
@@ -559,12 +598,20 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 			j.State, j.Reason, j.PausedBy = Paused, err.Error(), j.ID
 		case errors.Is(err, errConflict):
 			j.State, j.Reason = Conflict, err.Error()
-			if j.Policy == "skip" {
+			if j.Policy == "skip" && j.Replacement == nil {
 				j.stop(Canceled, "skipped conflict, partial file retained")
 			}
-			if j.Policy == "overwrite" && err == errConflict && !j.Replace {
+			if !j.Upload && j.Policy == "overwrite" && err == errConflict && !j.Replace {
 				j.State, j.Replace, j.Policy = Queued, true, ""
 			}
+			j.tryBatchUpload()
+		case errors.Is(err, errUploadIdentity):
+			for _, other := range m.jobs {
+				if other.Route == j.Route {
+					other.revokeUpload()
+				}
+			}
+			j.State, j.Reason = Failed, err.Error()
 		case networkError(err):
 			j.State, j.Reason = Disconnected, "connection lost, reconnect to resume"
 			if j.failures < 3 {
@@ -576,6 +623,13 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 	}
 	j.Speed = 0
 	j.Phase = ""
+	if j.State != Queued && j.State != Paused {
+		j.approved = nil
+	}
+	if terminal(j.State) {
+		j.batchGrant = nil
+	}
+	j.finishReview()
 	j.cancel()
 	j.cancel = nil
 	m.schedule()
@@ -655,10 +709,10 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	}
 	if l.Client == nil || l.HostKey == "" || r.Target.Jump.ID != "" && l.JumpKey == "" ||
 		r.HostKey != "" && r.HostKey != l.HostKey || (r.HostKey != "" || r.JumpKey != "") && r.JumpKey != l.JumpKey {
-		return errors.New("file connection identity mismatch")
+		return errUploadIdentity
 	}
 	r.HostKey, r.JumpKey = l.HostKey, l.JumpKey
-	r.State, r.Phase, r.UploadUnavailable = Verifying, CheckPrefix, false
+	r.State, r.Phase, r.UploadUnavailable, r.CanOverwrite = Verifying, CheckPrefix, false, false
 	if r.Committing {
 		r.Phase = CheckRecovery
 	}
@@ -708,6 +762,11 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	}
 	if r.Directory {
 		return errors.New("source directory changed")
+	}
+	if r.reviewing || r.approved != nil {
+		if err := r.prepareOverwrite(ctx, src, dst, info, publish); err != nil {
+			return err
+		}
 	}
 	if r.Sealed {
 		if err := r.checkSource(info); err != nil {
