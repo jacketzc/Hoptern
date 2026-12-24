@@ -188,6 +188,9 @@ func (c *Client) Download(ctx context.Context, r *Release, k Kind, progress func
 		file.path, file.receipt = filepath.Join(dir, a.Name), e
 		owned, err := probeCacheObject(dir, e.DirectoryID, true)
 		if owned {
+			if !e.clearPartial(file.path) {
+				return "", ErrCache
+			}
 			owned, err = probeCacheObject(file.path, e.FileID, false)
 		}
 		if err != nil {

@@ -139,6 +139,11 @@ func matchesCacheObject(path, id string, directory bool) bool {
 	return match
 }
 
+// A pending receipt must survive a sharing violation on its partial.
+func (e cacheReceipt) clearPartial(path string) bool {
+	return !e.Pending || runtime.GOOS != "windows" || removeOwned(path+".part", e.FileID, false)
+}
+
 // Cleanup only visits recorded objects. An anonymous Linux download never
 // grants ownership of a corresponding .part name.
 func (c *Client) Cleanup() {
@@ -165,7 +170,7 @@ func (c *Client) Cleanup() {
 			continue
 		}
 		if owned {
-			if runtime.GOOS == "windows" && e.Pending && !removeOwned(path+".part", e.FileID, false) {
+			if !e.clearPartial(path) {
 				continue
 			}
 			if version > local {

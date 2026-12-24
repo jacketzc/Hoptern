@@ -39,3 +39,39 @@ func TestLockedCacheRetry(t *testing.T) {
 		t.Fatal("owned package survived upgrade", err)
 	}
 }
+
+func TestLockedPendingCacheRetry(t *testing.T) {
+	data, cache := t.TempDir(), t.TempDir()
+	c := New(data, cache, "1.0.0", true)
+	r := testRelease()
+	name := r.Name(Portable)
+	e, dir, err := c.reserve(r.Version())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := stagePackage(dir, name)
+	dir.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	e.Pending, e.FileID = true, cacheIdentity(f)
+	if err = c.saveIndex(cacheIndex{name: e}); err != nil {
+		t.Fatal(err)
+	}
+	next := New(data, cache, "1.0.0", true)
+	next.transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, payload), nil })
+	next.Cleanup()
+	if path, err := next.Download(t.Context(), r, Portable, nil); err != ErrCache || path != "" {
+		t.Fatal("lost locked partial receipt", err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = next.Download(t.Context(), r, Portable, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Lstat(f.Name()); !os.IsNotExist(err) {
+		t.Fatal("unlocked partial left behind", err)
+	}
+}
