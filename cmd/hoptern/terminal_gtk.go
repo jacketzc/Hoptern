@@ -41,12 +41,19 @@ type enterXIDeviceEvent struct {
 	flags               uint32
 }
 
-const enterXGenericEvent = 35
+const (
+	enterXGenericEvent = 35
+	enterXIKeyPress    = 2
+)
+
+func (ev *enterXCookie) keyPress(opcode int32) bool {
+	return ev != nil && ev.kind == enterXGenericEvent && ev.extension == opcode &&
+		ev.eventType == enterXIKeyPress && ev.data != nil
+}
 
 func (k *enterKeys) x11Press(ev *enterXCookie, opcode int32, window uintptr) {
-	const xiKeyPress, xiKeyRepeat = 2, 1 << 16
-	if ev.kind != enterXGenericEvent || ev.extension != opcode || ev.eventType != xiKeyPress ||
-		ev.data == nil || ev.data.window != window {
+	const xiKeyRepeat = 1 << 16
+	if !ev.keyPress(opcode) || window == 0 || ev.data.window != window {
 		return
 	}
 	k.nativePress(ev.data.detail-8, ev.data.flags&xiKeyRepeat != 0)

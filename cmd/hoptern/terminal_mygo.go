@@ -49,7 +49,7 @@ func (k *enterKeys) watchWindow(c *ui.Context) {
 		return []reflect.Value{reflect.ValueOf(true)}
 	}))
 	watch := reflect.MakeFunc(watchers.Type().Elem(), func(args []reflect.Value) []reflect.Value {
-		if k.held == 0 {
+		if k.held|k.lifted == 0 {
 			return nil
 		}
 		ev := args[0].Elem()

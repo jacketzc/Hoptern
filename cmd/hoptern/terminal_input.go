@@ -27,6 +27,11 @@ func enterFor(key ui.Key, code ui.KeyCode) enterKey {
 type enterKeys struct {
 	held enterKey
 	text enterKey
+	// A native menu can release the UI key while the user still holds
+	// it. Remember only enough to recognize a confirmed repeat. A menu
+	// can also take the physical up, so a fresh down always ends a lift.
+	lifted enterKey
+	inMenu func() bool
 	// GTK clears MyGo's repeat tracking on blur. Only backend evidence
 	// can distinguish a resumed hold from a fresh press after a lost up.
 	resumed enterKey
@@ -36,19 +41,27 @@ func (k *enterKeys) takeKey(key enterKey, down, repeat bool) bool {
 	if key == 0 {
 		return false
 	}
-	owned := k.held&key != 0
-	if down {
-		k.text = 0
-		if owned && (repeat || k.resumed&key != 0) {
-			k.resumed &^= key // the backend tracks repeats again after this down
-			k.text = key
-			return true
-		}
-	}
+	held, lifted := k.held&key != 0, k.lifted&key != 0
+	resumed := k.resumed&key != 0
 	k.held &^= key
-	k.text &^= key
+	k.lifted &^= key
 	k.resumed &^= key
-	return owned && !down
+	if !down {
+		k.text &^= key
+		// HeldKeys.Track normally drops the real up after LiftAll, but
+		// SurfaceBlur clears that filter. Consume a second up only once.
+		if held && (k.inMenu == nil || k.inMenu()) {
+			k.lifted |= key
+		}
+		return held || lifted
+	}
+	k.text = 0
+	if held && (repeat || resumed) || lifted && repeat {
+		k.held |= key
+		k.text = key
+		return true
+	}
+	return false
 }
 
 func (a *app) terminalView(t *tab) ui.Element {

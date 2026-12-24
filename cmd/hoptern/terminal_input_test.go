@@ -217,6 +217,111 @@ func TestTerminalEnterCopy(t *testing.T) {
 	}
 }
 
+// MyGo beta.13 HeldKeys.LiftAll sends a normal KeyReleased when Windows
+// enters a native menu loop. Dismissing the menu can return the same hold
+// (WM_KEYDOWN bit 30) or the menu can have taken the physical up.
+func TestTerminalEnterMenuLift(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		local, focus, resume bool
+	}{
+		{"SSH resume", false, false, true},
+		{"local resume after blur", true, true, true},
+		{"released in menu", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, w := terminalFixture(t)
+			p := nativeInputProbe(t, a, w, tc.local)
+			mode := "\x1b[>11u"
+			if tc.local && runtime.GOOS == "windows" {
+				mode = "\x1b[?9001h"
+			}
+			p.term.Feed([]byte(mode))
+			w.KeyPress(0, ui.KeyEnter)
+			down := p.delta(t)
+			w.KeyRelease(0, ui.KeyEnter)
+			up := p.delta(t)
+			p.drag(t, w, 0)
+			w.KeyPress(0, ui.KeyEnter)
+			if w.Clipboard() != selectionSample || down == "" || up == "" {
+				t.Fatal("missing copy or key controls")
+			}
+			menu := true
+			a.terminalEnter.inMenu = func() bool { return menu }
+			w.KeyRelease(0, ui.KeyEnter) // LiftAll, still physically down
+			menu = false
+			lift := p.delta(t)
+			if tc.focus {
+				w.SetFocused(false)
+				w.SetFocused(true)
+			}
+			var resumed, release string
+			if tc.resume {
+				w.KeyRepeat(0, ui.KeyEnter)
+				w.Type("\r")
+				w.KeyRepeat(ui.Shift, ui.KeyEnter)
+				resumed = p.delta(t)
+				w.KeyRelease(ui.Shift, ui.KeyEnter)
+				release = p.delta(t)
+			}
+			w.Key(0, ui.KeyEnter)
+			next := p.delta(t)
+			t.Logf("receiver bytes press+lift=%d resumed=%d release=%d next=%d control=%d", len(lift), len(resumed), len(release), len(next), len(down+up))
+			if lift+resumed+release != "" || next != down+up || a.terminalEnter.lifted != 0 {
+				t.Fatal("menu leaked copy input or changed independent Enter")
+			}
+		})
+	}
+}
+
+func TestTerminalEnterLiftControl(t *testing.T) {
+	a, w := terminalFixture(t)
+	p := attachProbe(t, a, w, false, nil)
+	p.drag(t, w, 0)
+	w.KeyPress(0, ui.KeyEnter)
+	w.KeyRelease(0, ui.KeyEnter) // LiftAll
+	if err := w.Focus("Close tab"); err != nil {
+		t.Fatal(err)
+	}
+	w.KeyRepeat(0, ui.KeyEnter)
+	w.KeyRelease(0, ui.KeyEnter)
+	if len(a.tabs) != 1 || a.current.Peek() != p.tab {
+		t.Fatal("resumed Enter closed the tab")
+	}
+	w.Key(0, ui.KeyEnter)
+	if len(a.tabs) != 0 {
+		t.Fatal("independent Enter did not close the tab")
+	}
+}
+
+func TestTerminalEnterLiftState(t *testing.T) {
+	for _, key := range []enterKey{mainEnter, keypadEnter} {
+		k := enterKeys{held: key, text: key}
+		other := (mainEnter | keypadEnter) &^ key
+		if !k.takeKey(key, false, false) || k.text != 0 || k.held != 0 {
+			t.Fatal("lift did not release UI state")
+		}
+		if k.takeKey(other, true, false) || k.takeKey(other, true, true) || k.takeKey(other, false, false) {
+			t.Fatal("other Enter swallowed")
+		}
+		if !k.takeKey(key, true, true) || !k.takeKey(key, false, false) {
+			t.Fatal("lost repeat or release after lift")
+		}
+		if k.takeKey(key, true, false) || k.takeKey(key, true, true) || k.takeKey(key, false, false) {
+			t.Fatal("independent press or its repeat swallowed")
+		}
+		k.held = key
+		if !k.takeKey(key, false, false) || !k.takeKey(key, false, false) || k.takeKey(key, true, true) {
+			t.Fatal("physical up after blur must end a lifted gesture")
+		}
+		k.held = key
+		k.inMenu = func() bool { return false }
+		if !k.takeKey(key, false, false) || k.takeKey(key, true, true) {
+			t.Fatal("a physical release outside the menu must not claim a later repeat")
+		}
+	}
+}
+
 func TestTerminalEnterFocus(t *testing.T) {
 	a, w := terminalFixture(t)
 	other := attachProbe(t, a, w, false, nil)
