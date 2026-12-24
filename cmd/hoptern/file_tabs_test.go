@@ -111,7 +111,7 @@ func loopbackFiles(t *testing.T, dir string) *filePeer {
 									ch = &meterChannel{Channel: ch, meter: meter}
 								}
 								if p.openSSH.Load() {
-									cmd := exec.CommandContext(t.Context(), "/usr/lib/openssh/sftp-server")
+									cmd := exec.CommandContext(t.Context(), sftptest.OpenSSHServer())
 									cmd.Dir = p.root
 									cmd.Stdin, cmd.Stdout = ch, ch
 									r.Reply(true, nil)
@@ -272,7 +272,7 @@ func TestFileTabLifetime(t *testing.T) {
 }
 
 func TestServerSideCopy(t *testing.T) {
-	if _, err := os.Stat("/usr/lib/openssh/sftp-server"); err != nil {
+	if _, err := os.Stat(sftptest.OpenSSHServer()); err != nil {
 		t.Skip("needs OpenSSH sftp-server")
 	}
 	dir := t.TempDir()

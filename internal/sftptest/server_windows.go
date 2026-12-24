@@ -12,6 +12,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func OpenSSHServer() string {
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "OpenSSH", "sftp-server.exe")
+}
+
 func Path(name string) string {
 	return filepath.ToSlash(name[len(filepath.VolumeName(name)):])
 }
