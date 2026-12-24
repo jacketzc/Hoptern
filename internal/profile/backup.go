@@ -30,7 +30,7 @@ type Backup struct {
 	Favorites       []string          `json:",omitempty"`
 	Mappings        []Mapping         `json:",omitempty"`
 	References      map[string]string `json:",omitempty"`
-	Preferences     *Settings         `json:",omitempty"`
+	Preferences     *BackupSettings   `json:",omitempty"`
 	// Selection metadata stays local to the import, outside the wire format.
 	implicitJumps []string
 }
@@ -51,6 +51,31 @@ type BackupProfile = backupProfile
 
 type BackupParts struct{ Profiles, Favorites, Mappings, Preferences bool }
 
+// BackupSettings shadows the new fields so absent preferences stay absent
+// through selection and canonical re-encoding of v1 encrypted archives.
+type BackupSettings struct {
+	Settings
+	EnterCopy       *bool   `json:",omitempty"`
+	HistoryMiB      *int    `json:",omitempty"`
+	WorkspaceLayout *string `json:",omitempty"`
+}
+
+func (p BackupSettings) apply(local Settings) Settings {
+	s := portableSettings(p.Settings)
+	s.EnterCopy, s.HistoryMiB, s.WorkspaceLayout = local.EnterCopy, local.HistoryMiB, local.WorkspaceLayout
+	if p.EnterCopy != nil {
+		s.EnterCopy = *p.EnterCopy
+	}
+	if p.HistoryMiB != nil {
+		s.HistoryMiB = *p.HistoryMiB
+	}
+	if p.WorkspaceLayout != nil {
+		s.WorkspaceLayout = *p.WorkspaceLayout
+	}
+	return s
+}
+
+// Copy only the original v1 fields. Later fields use pointers above.
 func portableSettings(s Settings) Settings {
 	return Settings{
 		Terminal: s.Terminal, CopySelection: s.CopySelection, RightPaste: s.RightPaste, TerminalCtrlK: s.TerminalCtrlK,
@@ -74,8 +99,9 @@ func (d Data) reference(p Profile) string {
 func (d Data) Backup(parts BackupParts) Backup {
 	b := Backup{Version: 1, References: map[string]string{}}
 	if parts.Preferences {
-		s := portableSettings(d.Settings)
-		b.Preferences = &s
+		s := d.Settings
+		b.Preferences = &BackupSettings{Settings: portableSettings(s),
+			EnterCopy: new(s.EnterCopy), HistoryMiB: new(s.HistoryMiB), WorkspaceLayout: new(s.WorkspaceLayout)}
 	}
 	if parts.Profiles {
 		b.Groups = slices.Clone(d.Groups)
@@ -226,7 +252,8 @@ func (b Backup) Subset(ids map[string]bool, prefix string, flatten bool) (Backup
 	}
 	out := Backup{Version: b.Version, implicitJumps: slices.Clone(added)}
 	if b.Preferences != nil {
-		s := portableSettings(*b.Preferences)
+		s := *b.Preferences
+		s.Settings = portableSettings(s.Settings)
 		out.Preferences = &s
 	}
 	if len(b.References) != 0 {
@@ -322,7 +349,8 @@ func (b Backup) validate() (Data, error) {
 		return d, Invalid
 	}
 	if s := b.Preferences; s != nil {
-		if !s.ValidExperience() || s.HideOnClose && !s.Tray || s.Zoom < 75 || s.Zoom > 200 || s.Points < 8 || s.Points > 32 || !validTerm(s.Terminal) ||
+		if s.HistoryMiB != nil && !validHistory(*s.HistoryMiB) || s.WorkspaceLayout != nil && !validLayout(*s.WorkspaceLayout) ||
+			!s.ValidExperience() || s.HideOnClose && !s.Tray || s.Zoom < 75 || s.Zoom > 200 || s.Points < 8 || s.Points > 32 || !validTerm(s.Terminal) ||
 			s.Language != "" && s.Language != "zh" && s.Language != "en" || s.Theme != "" && s.Theme != "system" && s.Theme != "dark" && s.Theme != "light" ||
 			!validPath(s.LocalShell) || !validPath(s.LocalDir) || !validPath(s.FileLocalDir) || !validPath(s.Editor) ||
 			s.FileRemoteDir != "" && (!path.IsAbs(s.FileRemoteDir) || strings.ContainsRune(s.FileRemoteDir, 0)) ||
@@ -429,7 +457,7 @@ func (b Backup) Plan(base Data, policy DuplicatePolicy) (ImportPlan, error) {
 	}
 	next := base
 	if b.Preferences != nil {
-		next.Settings = portableSettings(*b.Preferences)
+		next.Settings = b.Preferences.apply(base.Settings)
 	}
 	next.Groups = slices.Clone(base.Groups)
 	for _, g := range src.Groups {

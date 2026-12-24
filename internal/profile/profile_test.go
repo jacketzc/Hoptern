@@ -104,6 +104,9 @@ func TestExperienceDefaultsAndMigration(t *testing.T) {
 		f.Close()
 		p := d.Settings
 		wantTray := runtime.GOOS == "windows"
+		if !p.EnterCopy || p.WorkspaceLayout != "Islands" || p.HistoryMiB != 10 {
+			t.Fatal("missing workspace defaults")
+		}
 		if !p.RestoreWindow || p.Tray != wantTray || p.HideOnClose != wantTray || p.ShowHidden || p.DoubleClickEdit || p.GlobalTransfers != 4 || p.HostTransfers != 2 || p.RateLimit != 0 || p.Notifications != "batch" {
 			t.Fatalf("defaults %+v", p)
 		}
@@ -119,6 +122,7 @@ func TestExperienceDefaultsAndMigration(t *testing.T) {
 	}
 	d.Settings.RestoreWindow = false
 	d.Settings.Tray, d.Settings.HideOnClose = false, false
+	d.Settings.EnterCopy, d.Settings.WorkspaceLayout, d.Settings.HistoryMiB = false, "Classic", 101
 	d.Settings.HostTransfers = 3
 	if err := d.Save(dir); err != nil {
 		t.Fatal(err)
@@ -128,6 +132,9 @@ func TestExperienceDefaultsAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
+	if got.Settings.EnterCopy || got.Settings.WorkspaceLayout != "Classic" || got.Settings.HistoryMiB != 101 {
+		t.Fatal("explicit settings lost")
+	}
 	if got.LegacyRate || got.Settings.RestoreWindow || got.Settings.Tray || got.Settings.HideOnClose || got.Settings.HostTransfers != 3 {
 		t.Fatal("explicit preferences lost")
 	}

@@ -51,6 +51,9 @@ type Settings struct {
 	Zoom, Points                             int
 }
 
+func validHistory(n int) bool      { return n >= 1 && n <= 500 }
+func validLayout(name string) bool { return name == "Islands" || name == "Classic" }
+
 func (s Settings) ValidExperience() bool {
 	return s.GlobalTransfers >= 1 && s.GlobalTransfers <= 64 && s.HostTransfers >= 1 && s.HostTransfers <= 64 && s.RateLimit >= 0 && (s.Notifications == "batch" || s.Notifications == "file" || s.Notifications == "off")
 }
@@ -224,7 +227,8 @@ func Load(dir string) (Data, *os.File, error) {
 				saved.LegacyRate = true
 			}
 			seen := map[string]bool{}
-			if !saved.Settings.ValidExperience() || (saved.Version != 1 && saved.Version != 2) || saved.Settings.Zoom < 75 || saved.Settings.Zoom > 200 || saved.Settings.Points < 8 || saved.Settings.Points > 32 {
+			if !validHistory(saved.Settings.HistoryMiB) || !validLayout(saved.Settings.WorkspaceLayout) ||
+				!saved.Settings.ValidExperience() || (saved.Version != 1 && saved.Version != 2) || saved.Settings.Zoom < 75 || saved.Settings.Zoom > 200 || saved.Settings.Points < 8 || saved.Settings.Points > 32 {
 				e = Invalid
 			}
 			for _, p := range saved.Profiles {
