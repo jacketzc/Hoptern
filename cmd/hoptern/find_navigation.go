@@ -238,7 +238,24 @@ func (n *findNavigation) refresh() bool {
 	}
 	n.hits = findRows(n.term, text, n.query, !n.exact, n.hits)
 	if len(prior) > 0 {
-		if kept := retainedHits(prior, n.hits); kept > 0 {
+		// A progress line can change in place while the user scrolls to
+		// the top. Compare stationary and shifted matches before treating
+		// a coincidental suffix (e.g. equal first and last lines) as eviction.
+		kept := retainedHits(prior, n.hits)
+		fixed := 0
+		for fixed < len(prior) && fixed < len(n.hits) && prior[fixed] == n.hits[fixed] {
+			fixed++
+		}
+		// Break ties in favor of the original position only when the
+		// whole matching history above the editable screen still agrees.
+		stable := fixed > 0 && state.Total >= n.seen.Total &&
+			(fixed == len(prior) || int(prior[fixed].row) >= n.seen.Total-n.height)
+		if fixed > kept || fixed == kept && stable {
+			pos = len(prior) - n.selected
+			if state.Top != n.seen.Top {
+				n.manual = true
+			}
+		} else if kept > 0 {
 			pos = kept - n.selected
 		}
 	}

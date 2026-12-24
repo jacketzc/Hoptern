@@ -446,3 +446,30 @@ func checkScrolledEviction(t *testing.T, top int) {
 		t.Fatal("wrong next occurrence")
 	}
 }
+
+func TestFindTopLastRowRewrite(t *testing.T) {
+	for _, separate := range []bool{true, false} {
+		t.Run(fmt.Sprint(separate), func(t *testing.T) {
+			_, tab, _ := reflowSearchWindow(t)
+			term := tab.term
+			term.Feed([]byte("hit edge\r\n" + strings.Repeat("hit\r\n", 118) + "hit edge"))
+			n := findNavigation{term: term, query: "hit", selected: 20}
+			if n.seek(0) != "20 / 120" {
+				t.Fatal("fixture")
+			}
+			before := term.Viewport()
+			term.ScrollToRow(0)
+			if separate {
+				n.seek(0)
+			}
+			term.Feed([]byte("\rhit new!\r\n"))
+			if got := n.seek(0); got != "20 / 120" || term.Viewport().Top != 0 || term.Viewport().Total != before.Total+1 {
+				t.Fatal("changed match on a last-row rewrite", got, term.Viewport())
+			}
+			n.seek(1)
+			if v := term.Viewport(); v.Top+v.Rows/2 != 99 {
+				t.Fatal("wrong next occurrence", v)
+			}
+		})
+	}
+}
