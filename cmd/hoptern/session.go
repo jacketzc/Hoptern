@@ -343,7 +343,7 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 	t.output = &loggedStream{terminalStream: shell}
 	t.recording = ui.NewSignal(false)
 	term, err := terminal.New(terminal.Options{
-		Conn: t.output, NoExitMessage: true, Font: a.fontFor(t), Scrollback: 10 << 20,
+		Conn: t.output, NoExitMessage: true, Font: a.fontFor(t), Scrollback: a.data.Settings.HistoryMiB << 20,
 		NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny,
 		OnSearch: func(status terminal.SearchStatus) {
 			if t.exactFind {

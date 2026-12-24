@@ -198,6 +198,7 @@ func (a *app) settings() {
 	}
 	shell, dir := ui.NewSignal(pref.LocalShell), ui.NewSignal(pref.LocalDir)
 	copySel, right, ctrlK := ui.NewSignal(pref.CopySelection), ui.NewSignal(pref.RightPaste), ui.NewSignal(pref.TerminalCtrlK)
+	enterCopy, history := ui.NewSignal(pref.EnterCopy), number(pref.HistoryMiB)
 	timeout, keepalive := optionalNumber(pref.Timeout), optionalNumber(pref.Keepalive)
 	term := terminalForm(pref.Terminal)
 	alg := algorithms(pref.Algorithms, false)
@@ -247,6 +248,10 @@ func (a *app) settings() {
 					ui.Text("pt").Style(s.TextColor(formHint))
 				})
 				a.terminalEditor(term, points)
+				a.historyField(history)
+				formRow("", func() {
+					ui.Checkbox(enterCopy, a.tr("按 Enter 复制选中文本", "Press Enter to copy selected text"))
+				})
 				formRow("", func() { ui.Checkbox(copySel, a.tr("选中即复制", "Copy on selection")) })
 				formRow("", func() { ui.Checkbox(right, a.tr("右键粘贴", "Right click to paste")) })
 			case 2:
@@ -326,6 +331,13 @@ func (a *app) settings() {
 					return
 				}
 				var ok bool
+				pref.HistoryMiB, ok = parseHistoryMiB(history.Peek())
+				if !ok {
+					page.Set(1)
+					problem.Set(a.tr("滚动历史须为 1–500 MiB 的整数", "Use a whole number from 1 to 500 MiB for scrollback"))
+					return
+				}
+				pref.EnterCopy = enterCopy.Peek()
 				pref.Terminal, ok = term.read()
 				if !ok {
 					problem.Set(a.tr("请检查行高", "Check line height"))

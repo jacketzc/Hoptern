@@ -74,6 +74,29 @@ func (a *app) timers(timeout, keepalive *ui.Signal[string], global bool) {
 
 type termForm struct{ family, palette, points, height *ui.Signal[string] }
 
+func parseHistoryMiB(raw string) (int, bool) {
+	n, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 16)
+	return int(n), err == nil && n >= 1 && n <= 500
+}
+
+func (a *app) historyField(value *ui.Signal[string]) {
+	label := a.tr("滚动历史", "Scrollback")
+	formRow(label, func() {
+		presets := []string{"1", "5", "10", "20", "50", "100", "200", "500"}
+		input := ui.Autocomplete(value, presets, ui.AutocompleteOptions{OpenOnClick: true})
+		input.Label(label+" (MiB)").Style(formControl(), s.Width(120), s.MinWidth(70), s.Shrink(1))
+		ui.Text("MiB").Style(s.TextColor(formHint), s.NoShrink(true))
+		ui.Text(a.tr("每个终端，范围 1–500", "1–500 per terminal")).Style(s.TextColor(formHint))
+	})
+	ui.Text(func() string {
+		hint := a.tr("新建或重连时生效。", "Applies when opening or reconnecting a terminal.")
+		if n, ok := parseHistoryMiB(value.Get()); ok && n > 100 {
+			hint += a.tr(" 多个终端可能占用大量内存。", " Multiple terminals may use substantial memory.")
+		}
+		return hint
+	}).Style(s.TextColor(formHint))
+}
+
 func terminalForm(v profile.Terminal) termForm {
 	return termForm{ui.NewSignal(v.Family), ui.NewSignal(v.Palette), optionalNumber(v.Points), optionalNumber(v.LineHeight)}
 }

@@ -21,6 +21,7 @@ import (
 
 type app struct {
 	updates                          updateState
+	terminalEnter                    enterKeys
 	desktop                          desktopState
 	sidebarWidth, fileSplit          *ui.Signal[float32]
 	saveErr                          error

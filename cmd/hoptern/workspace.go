@@ -462,7 +462,7 @@ func (a *app) workspace() {
 				// Handle workspace keys before the terminal records a pending key.
 				// A tab switch may deliver the release to a different view.
 				a.findBar(t)
-				t.view = terminal.View(t.term).OnKey(func(e ui.KeyEvent) bool { return a.shortcut(e.Mods, e.Key) }).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+				t.view = a.terminalView(t).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
 				a.terminalMenu(t)
 				t.view.Focus()
 			} else {
