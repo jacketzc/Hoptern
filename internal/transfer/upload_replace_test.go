@@ -38,6 +38,10 @@ func (s *replacementServer) fail(fault string) bool {
 }
 
 func (s *replacementServer) acquire(ctx context.Context, target remote.Target) (Lease, error) {
+	return s.connect(nil)
+}
+
+func (s *replacementServer) connect(filter func(io.Reader) io.Reader) (Lease, error) {
 	a, b := net.Pipe()
 	h := s.Handlers
 	h.FileCmd = &replacementConn{s, a}
@@ -45,7 +49,11 @@ func (s *replacementServer) acquire(ctx context.Context, target remote.Target) (
 	srv := sftp.NewRequestServer(a, h)
 	done := make(chan struct{})
 	go func() { defer close(done); defer srv.Close(); _ = srv.Serve() }()
-	c, err := sftp.NewClientPipe(b, b)
+	var responses io.Reader = b
+	if filter != nil {
+		responses = filter(b)
+	}
+	c, err := sftp.NewClientPipe(responses, b)
 	if err != nil {
 		b.Close()
 		return Lease{}, err

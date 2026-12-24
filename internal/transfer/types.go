@@ -50,6 +50,7 @@ type Task struct {
 	CanClean           bool   `json:"-"`
 	UploadUnavailable  bool   `json:",omitempty"` // Retained for v1 manifest checksums.
 	CanOverwrite       bool   `json:",omitempty"`
+	RecheckUpload      bool   `json:",omitempty"` // metadata only, never consent
 	ReviewID           string `json:"-"`
 	ReplacementPending bool   `json:"-"`
 	ReplacementDone    bool   `json:"-"`

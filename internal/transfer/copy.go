@@ -85,7 +85,7 @@ func (fs filesystem) version(ctx context.Context, name string, before os.FileInf
 	if !stable(opened) {
 		return nil, errors.New("destination changed while opening")
 	}
-	h, err := prefix(ctx, f, before.Size(), "")
+	h, err := fullDigest(ctx, f, before.Size(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -151,6 +151,35 @@ func (fs filesystem) commit(ctx context.Context, r *record, persist func() error
 }
 
 func digest(h hash.Hash) string { return hex.EncodeToString(h.Sum(nil)) }
+
+// A v3 ATTRS reply need not carry a size. pkg/sftp exposes a missing
+// size as zero, so even matching LSTAT/FSTAT sizes don't prove EOF.
+// Only whole-file checks may probe beyond the hashed range. Checkpoint
+// prefixes, trailers and ordinary upload payloads keep their own bounds.
+func fullDigest(ctx context.Context, f file, size int64, want string) (hash.Hash, error) {
+	h, err := prefix(ctx, f, size, want)
+	if err == io.EOF {
+		// Shorter than the metadata promised, not a lost connection.
+		return nil, io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, remote := f.(*sftp.File); remote {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var extra [1]byte
+		n, err := f.ReadAt(extra[:], size)
+		if err != nil && err != io.EOF {
+			return nil, fmt.Errorf("cannot verify end of remote file: %w", err)
+		}
+		if n != 0 || err != io.EOF {
+			return nil, errors.New("cannot verify remote file size")
+		}
+	}
+	return h, nil
+}
 
 // Keep each ReadAt within one pkg/sftp request. Its larger concurrent
 // read path treats a short DATA response as EOF instead of filling the

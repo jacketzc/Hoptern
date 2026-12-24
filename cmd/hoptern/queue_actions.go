@@ -467,7 +467,9 @@ func (a *app) queueDetails(id string) {
 				if !task.Upload && !task.Directory && !task.NameConflict {
 					ui.Button(a.tr("覆盖", "Overwrite")).OnClick(func() { resolve("overwrite") })
 				}
-				if task.Upload && (task.CanOverwrite || task.UploadUnavailable) {
+				if task.Upload && task.RecheckUpload {
+					ui.Button(a.tr("重新检查目标", "Recheck destination")).OnClick(func() { resolve("overwrite") })
+				} else if task.Upload && (task.CanOverwrite || task.UploadUnavailable) {
 					ui.Button(a.tr("覆盖文件", "Overwrite file")).Disabled(func() bool { return !task.CanOverwrite }).OnClick(func() { resolve("overwrite") })
 				}
 			}

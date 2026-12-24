@@ -59,7 +59,7 @@ func (fs filesystem) stageMode(ctx context.Context, r *record, reset bool) error
 		if !r.matchesPayload(st, mode) {
 			return errStage
 		}
-		_, e = prefix(ctx, f, r.Size, r.Digest)
+		_, e = fullDigest(ctx, f, r.Size, r.Digest)
 		return e
 	}
 	err = verify(info.Mode())

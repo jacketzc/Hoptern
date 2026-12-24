@@ -105,7 +105,7 @@ func (m *Manager) ReviewUpload(id string) (<-chan Task, error) {
 		if j.ID != id {
 			continue
 		}
-		if m.closing || j.State != Conflict || !j.CanOverwrite || !j.overwriteCandidate() || j.UploadUnavailable || j.mismatch || m.blocked[j.Target.ID] || j.Route != fingerprint(j.Target) || j.Committing {
+		if m.closing || j.State != Conflict || (!j.CanOverwrite && !j.RecheckUpload) || !j.overwriteCandidate() || j.UploadUnavailable || j.mismatch || m.blocked[j.Target.ID] || j.Route != fingerprint(j.Target) || j.Committing {
 			break
 		}
 		j.clearReview()
@@ -156,6 +156,25 @@ func (fs filesystem) describeUpload(r *record, st os.FileInfo) {
 	regular := r.overwriteCandidate() && remoteRegular(st) && st.Size() >= 0
 	r.UploadUnavailable = regular && !remote.SupportsPosixRename(fs.client)
 	r.CanOverwrite = regular && !r.UploadUnavailable
+}
+
+// A restored conflict has no trusted type or extension information. Do
+// not read either payload, create a stage or issue a confirmation token.
+func (r *record) refreshUpload(dst filesystem, source os.FileInfo) error {
+	if err := r.checkSource(source); err != nil {
+		return err
+	}
+	st, err := dst.stat(r.Destination)
+	if errors.Is(err, os.ErrNotExist) {
+		r.RecheckUpload = false
+		return errors.New("目标已不存在，重试以上传新文件 / Destination no longer exists, retry to upload a new file")
+	}
+	if err != nil {
+		return err
+	}
+	r.RecheckUpload = false
+	dst.describeUpload(r, st)
+	return errRemoteReplace
 }
 
 // Go's FileMode also reports an empty SFTP type field as regular. Require

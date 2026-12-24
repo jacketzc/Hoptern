@@ -133,7 +133,7 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 				break
 			}
 		}
-		m.jobs = append(m.jobs, children...)
+		m.appendJobs(children, r.Batch)
 		m.schedule()
 		return nil
 	}

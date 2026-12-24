@@ -13,7 +13,7 @@ import (
 )
 
 func TestQueueUploadOverwrite(t *testing.T) {
-	for _, kind := range []string{"single", "batch", "unsupported"} {
+	for _, kind := range []string{"single", "batch", "unsupported", "recheck"} {
 		t.Run(kind, func(t *testing.T) {
 			if kind == "unsupported" {
 				if err := sftp.SetSFTPExtensions("hardlink@openssh.com"); err != nil {
@@ -29,7 +29,9 @@ func TestQueueUploadOverwrite(t *testing.T) {
 			if err := a.initFiles(); err != nil {
 				t.Fatal(err)
 			}
-			a.watchQueue()
+			if kind != "recheck" {
+				a.watchQueue()
+			}
 			dest := peer.root
 			if kind == "single" {
 				dest = path.Join(peer.root, "dst")
@@ -43,7 +45,13 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				if err := os.WriteFile(r.Source, []byte("upload"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(r.Destination, []byte("original"), 0600); err != nil {
+				if kind == "recheck" && name == "one" {
+					// Persist a conflict with neither eligibility flag, as
+					// in a pre-overwrite manifest. Recheck a regular file.
+					if err := os.Mkdir(r.Destination, 0700); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(r.Destination, []byte("original"), 0600); err != nil {
 					t.Fatal(err)
 				}
 				batch = append(batch, r)
@@ -91,8 +99,33 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				tasks := a.queue.Snapshot()
 				return len(tasks) == 2 && tasks[0].State == transfer.Conflict && tasks[1].State == transfer.Conflict
 			})
+			if kind == "recheck" {
+				if err := a.queue.Close(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(batch[0].Destination); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(batch[0].Destination, []byte("original"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				q, err := transfer.New(a.storageDir(), a.acquireFiles)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.queue = q
+				q.RestoreTargets(a.savedRoutes())
+				a.watchQueue()
+			}
 			j := a.queue.Snapshot()[0]
 			a.queueDetails(j.ID)
+			if kind == "recheck" {
+				wait(func() bool { return w.HasText("Recheck destination") })
+				if w.HasText("Overwrite file") || j.CanOverwrite {
+					t.Fatal("offered overwrite before refresh")
+				}
+				click("Recheck destination")
+			}
 			wait(func() bool { return w.HasText("Overwrite file") })
 			meter.Lock()
 			reads := meter.payloadRead
@@ -143,13 +176,13 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				tasks := a.queue.Snapshot()
 				return tasks[0].State == transfer.Completed && (kind != "batch" || tasks[1].State == transfer.Completed)
 			})
-			if kind == "single" && a.queue.Snapshot()[1].State != transfer.Conflict {
+			if kind != "batch" && a.queue.Snapshot()[1].State != transfer.Conflict {
 				t.Fatal("default batch consent")
 			}
 			for i, r := range batch {
 				got, err := os.ReadFile(r.Destination)
 				want := "upload"
-				if i == 1 && kind == "single" {
+				if i == 1 && kind != "batch" {
 					want = "original"
 				}
 				if err != nil || string(got) != want {
