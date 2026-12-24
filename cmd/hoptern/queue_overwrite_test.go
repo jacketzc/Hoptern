@@ -152,6 +152,7 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				a.queue = q
 				q.RestoreTargets(a.savedRoutes())
 				a.watchQueue()
+				a.openTransfers()
 			}
 			j := a.queue.Snapshot()[0]
 			if kind == "batch" {
@@ -277,6 +278,8 @@ func TestRepeatedUploadPrompts(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	a, w := fixtureWindow(t)
 	peer := loopbackFiles(t, a.dir)
+	meter := &fileMeter{}
+	peer.meter.Store(meter)
 	a.data = a.data.With(peer.Profile, false)
 	if err := a.initFiles(); err != nil {
 		t.Fatal(err)
@@ -317,7 +320,19 @@ func TestRepeatedUploadPrompts(t *testing.T) {
 	// Closing leaves the conflict available through the existing manual path.
 	a.queueDetails(task.ID)
 	w.Frame()
-	jumpClick(t, w, "Overwrite file")
+	// Delay the SFTP review until a non-file tab has focus.
+	func() {
+		meter.Lock()
+		defer meter.Unlock()
+		jumpClick(t, w, "Overwrite file")
+		a.newTab(peer.Profile, nil)
+		w.Frame()
+	}()
+	mappingWait(t, w, func() bool { return a.uploadReviews == 0 })
+	if len(a.dialogs) != 0 || a.modal.Peek() {
+		t.Fatal("delayed review interrupted another tab")
+	}
+	a.current.Set(page)
 	mappingWait(t, w, func() bool { return w.HasText("Confirm and overwrite") })
 	check("first")
 	jumpClick(t, w, "Confirm and overwrite")

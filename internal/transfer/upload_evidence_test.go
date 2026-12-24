@@ -177,6 +177,9 @@ func TestUploadLegacyConflict(t *testing.T) {
 				m.Reconnect(r.Target)
 				got = await(t, m, 0, func(task Task) bool { return !active(task.State) })
 			}
+			if got.PromptUpload {
+				t.Fatal("metadata refresh reopened a restored conflict")
+			}
 			m.mu.Lock()
 			refreshed := m.jobs[0].record
 			m.mu.Unlock()

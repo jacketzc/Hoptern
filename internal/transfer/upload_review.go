@@ -84,6 +84,21 @@ func (j *job) finishReview() {
 	}
 }
 
+// UploadReviewCurrent rejects results invalidated while the user was on
+// another tab. This check never consumes or grants overwrite approval.
+func (m *Manager) UploadReviewCurrent(result Task) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, j := range m.jobs {
+		if j.ID == result.ID {
+			return !m.closing && !j.mismatch && !m.blocked[j.Target.ID] &&
+				j.State == result.State && j.Request == result.Request && j.ReviewID == result.ReviewID &&
+				j.Reason == result.Reason && !j.PromptUpload
+		}
+	}
+	return false
+}
+
 // DismissUploadReview invalidates only the dialog that was dismissed.
 func (m *Manager) DismissUploadReview(id, token string) {
 	m.mu.Lock()

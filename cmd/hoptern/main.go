@@ -44,6 +44,7 @@ type app struct {
 	fileRev                          *ui.Signal[int]
 	stopQueueUI                      context.CancelFunc
 	uploadReviews                    int
+	readyReviews                     []uploadReview
 	fileErr                          error
 	shutdownDone                     chan struct{}
 	shutdownErr                      error

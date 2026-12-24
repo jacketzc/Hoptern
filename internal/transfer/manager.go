@@ -226,6 +226,7 @@ func (j *job) blockDuplicate() {
 		return
 	}
 	j.NameConflict, j.CanOverwrite, j.UploadUnavailable = true, false, false
+	refreshOnly := j.RecheckUpload
 	j.RecheckUpload = false
 	j.clearReview()
 	j.approved, j.batchGrant = nil, nil
@@ -233,7 +234,7 @@ func (j *job) blockDuplicate() {
 		// Cancel the worker's private snapshot before it can publish its
 		// next checkpoint. Other names may still use the batch grant.
 		if j.State != Conflict {
-			j.PromptUpload = j.needsUploadPrompt()
+			j.PromptUpload = !refreshOnly && j.needsUploadPrompt()
 		}
 		j.stop(Conflict, errNameConflict.Error())
 	}
@@ -643,6 +644,9 @@ func (m *Manager) schedule() {
 var errConflict = errors.New("destination exists")
 
 func (m *Manager) run(ctx context.Context, j *job, r record) {
+	// A reconnect can refresh a saved conflict and clear RecheckUpload.
+	// Remember the purpose of this attempt before its metadata changes.
+	refreshOnly := r.RecheckUpload
 	var last time.Time
 	publish := func() error {
 		m.mu.Lock()
@@ -698,7 +702,7 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 				j.State, j.Replace, j.Policy = Queued, true, ""
 			}
 			j.tryBatchUpload()
-			j.PromptUpload = j.State == Conflict && j.needsUploadPrompt()
+			j.PromptUpload = !refreshOnly && j.State == Conflict && j.needsUploadPrompt()
 		case errors.Is(err, errUploadIdentity):
 			for _, other := range m.jobs {
 				if other.Route == j.Route {

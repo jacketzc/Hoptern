@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -346,6 +347,11 @@ func queueTimestamp(t time.Time) string {
 	return t.Local().Format("2006-01-02 15:04:05 MST")
 }
 
+type uploadReview struct {
+	task  transfer.Task
+	batch bool
+}
+
 // Offer one decision at a time. Revisit pending uploads on the next queue
 // tick, including when a dialog closed without any transfer state change.
 func (a *app) promptUploadConflict(tasks []transfer.Task) {
@@ -353,15 +359,32 @@ func (a *app) promptUploadConflict(tasks []transfer.Task) {
 		return
 	}
 	t := a.current.Peek()
-	if t == nil || t.queueView == nil {
-		return // Never interrupt terminal input.
+	if t == nil || t.queueView == nil || a.w != nil && (!a.w.IsVisible() || a.w.IsMinimized()) {
+		return // Never interrupt terminal input or bring a hidden window forward.
+	}
+	// Deliver an explicit review before prompting for another file. The user
+	// may have changed tabs, canceled the job or disconnected in the meantime.
+	for i := 0; i < len(a.readyReviews); {
+		r := a.readyReviews[i]
+		if !a.queue.UploadReviewCurrent(r.task) {
+			a.readyReviews = slices.Delete(a.readyReviews, i, i+1)
+			continue
+		}
+		if t.files != nil && t.actual != r.task.Target {
+			i++
+			continue
+		}
+		a.readyReviews = slices.Delete(a.readyReviews, i, i+1)
+		if r.task.ReviewID != "" {
+			a.confirmUpload(r.task, r.batch)
+		} else {
+			a.queueDetails(r.task.ID)
+		}
+		return
 	}
 	for _, task := range tasks {
 		if task.State != transfer.Conflict || !task.PromptUpload || t.files != nil && t.actual != task.Target {
 			continue
-		}
-		if a.w != nil && (!a.w.IsVisible() || a.w.IsMinimized()) {
-			return
 		}
 		if a.queue.TakeUploadConflict(task) {
 			a.showQueueDetails(task)
@@ -429,11 +452,10 @@ func (a *app) showQueueDetails(task transfer.Task) {
 					checked := <-review
 					a.post(func() {
 						a.uploadReviews--
-						if checked.State == transfer.Conflict && checked.ReviewID != "" {
-							a.confirmUpload(checked, batch)
-						} else if checked.State == transfer.Conflict || checked.State == transfer.Failed {
-							a.queueDetails(checked.ID)
+						if checked.State == transfer.Conflict || checked.State == transfer.Failed {
+							a.readyReviews = append(a.readyReviews, uploadReview{checked, batch})
 						}
+						a.promptUploadConflict(nil)
 					})
 				})
 				return
