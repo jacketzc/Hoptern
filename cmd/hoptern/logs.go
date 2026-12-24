@@ -185,6 +185,7 @@ func (a *app) helpMenu(m *ui.Menu) {
 	m.Separator()
 	m.Item(a.tr("项目主页", "Project home")).OnClick(open(projectHome, true))
 	m.Item(a.tr("反馈问题", "Report an issue")).OnClick(open(projectHome+"/issues/new", true))
+	m.Item(a.tr("检查更新…", "Check for updates…")).OnClick(a.checkForUpdates)
 	m.Item(a.tr("关于 Hoptern", "About Hoptern")).OnClick(func() {
 		a.show(&dialog{build: func() {
 			icon("hoptern", 40)

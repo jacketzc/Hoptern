@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/jacketzc/Hoptern"
 	"github.com/jacketzc/Hoptern/assets"
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
@@ -80,6 +79,7 @@ func (a *app) mount() {
 	a.query = ui.NewSignal("")
 	a.quick = ui.NewSignal("")
 	a.notice = ui.NewSignal(message{})
+	a.initUpdates()
 	a.probing = ui.NewSignal(false)
 	a.revision = ui.NewSignal(0)
 	a.treeRev = ui.NewSignal(0)
@@ -493,7 +493,7 @@ func (a *app) status() {
 		ui.Text(func() string {
 			t := a.current.Get()
 			if t == nil {
-				return "Hoptern   ·   v" + hoptern.Version()
+				return "Hoptern"
 			}
 			if t.local != nil || t.mappingFilter != nil || t.globalQueue() {
 				return t.state.Get()
@@ -514,6 +514,7 @@ func (a *app) status() {
 				}
 			})
 		})
+		a.updateStatus()
 		messageText(a.notice).Style(s.MaxWidth(s.Percent(55)), s.SingleLine(true)).OnClick(func() {
 			a.notice.Set(message{})
 		})

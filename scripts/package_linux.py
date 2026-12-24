@@ -6,6 +6,8 @@ import stat
 import subprocess
 import tempfile
 
+import release
+
 
 def stage(root, files):
     for relative, (source, mode) in files.items():
@@ -34,16 +36,20 @@ def package(dist: Path, out: Path, version: str, deb_version: str,
         "hoptern": (dist / "hoptern", 0o755),
         "libghostty-vt.so": (dist / "libghostty-vt.so", 0o644),
         "LICENSES.txt": (dist / "LICENSES.txt", 0o644),
+        "hoptern.package": (dist / "hoptern.package", 0o644),
         "SHA256SUMS": (dist / "SHA256SUMS", 0o644),
     }
     icon = (Path("assets/brand/hoptern.svg"), 0o644)
     portable = {**payload, "hoptern.svg": icon}
-    installed = {f"usr/lib/hoptern/{name}": entry for name, entry in payload.items()}
+    installed = {}
     installed["usr/share/icons/hicolor/scalable/apps/hoptern.svg"] = icon
     installed["usr/share/applications/hoptern.desktop"] = (Path("packaging/linux/hoptern.desktop"), 0o644)
 
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         work = Path(tmp)
+        release.payload(dist, work / "installed", "linux", "installed")
+        for name, (_, mode) in payload.items():
+            installed[f"usr/lib/hoptern/{name}"] = (work / "installed" / name, mode)
         folder = f"hoptern-{version}-linux-amd64"
         stage(work / folder, portable)
         subprocess.run(["tar", "--owner=0", "--group=0", "-czf", archive, "-C", work, folder], check=True)

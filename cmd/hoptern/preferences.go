@@ -180,6 +180,7 @@ func (a *app) settings() {
 	a.checkTray()
 	pref := a.data.Settings
 	restore, tray, hide := ui.NewSignal(pref.RestoreWindow), ui.NewSignal(pref.Tray), ui.NewSignal(pref.HideOnClose)
+	autoUpdates := ui.NewSignal(a.updates.client.Automatic())
 	local, remoteDir, editor := ui.NewSignal(pref.FileLocalDir), ui.NewSignal(pref.FileRemoteDir), ui.NewSignal(pref.Editor)
 	hidden, edit := ui.NewSignal(pref.ShowHidden), ui.NewSignal(pref.DoubleClickEdit)
 	global, host, rate := number(pref.GlobalTransfers), number(pref.HostTransfers), ui.NewSignal(strconv.FormatInt(pref.RateLimit, 10))
@@ -223,6 +224,9 @@ func (a *app) settings() {
 				formRuleLine()
 				formRow("", func() {
 					ui.Checkbox(restore, a.tr("启动时恢复窗口和布局", "Restore window and layout on startup"))
+				})
+				formRow("", func() {
+					ui.Checkbox(autoUpdates, a.tr("在此设备上自动检查 GitHub 更新", "Automatically check GitHub for updates on this device"))
 				})
 				ui.Dynamic(func() {
 					enabled := a.traySupported()
@@ -339,6 +343,13 @@ func (a *app) settings() {
 				pref.Theme = themeModes[max(0, slices.Index(themes, theme.Peek()))]
 				pref.Zoom, _ = strconv.Atoi(zoom.Peek())
 				pref.Points, _ = strconv.Atoi(points.Peek())
+				if autoUpdates.Peek() != a.updates.client.Automatic() {
+					if err := a.updates.client.SetAutomatic(autoUpdates.Peek()); err != nil {
+						problem.Set(a.updateError(err))
+						return
+					}
+					a.refreshUpdateNotice()
+				}
 				for _, t := range a.tabs {
 					if pref.Points != a.data.Settings.Points && t.p.Terminal.Points == 0 {
 						t.points = pref.Points

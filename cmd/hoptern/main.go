@@ -20,6 +20,7 @@ import (
 )
 
 type app struct {
+	updates                          updateState
 	desktop                          desktopState
 	sidebarWidth, fileSplit          *ui.Signal[float32]
 	saveErr                          error
@@ -141,6 +142,7 @@ func run() error {
 		}
 	}
 	a := newApp(dir, dataDir, data)
+	a.updates.cache = cache
 	if err := a.restore.resume(dir, &a.data); err != nil {
 		return fmt.Errorf("cannot read restore journal: %w", err)
 	}
@@ -182,6 +184,9 @@ func (a *app) shutdown() {
 		a.save()
 	}
 	a.closing = true
+	if a.updates.stop != nil {
+		a.updates.stop()
+	}
 	a.stopTray()
 	for id := range a.runs {
 		a.stopMapping(id)

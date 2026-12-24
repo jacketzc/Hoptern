@@ -7,6 +7,22 @@ import release
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_package_markers(self):
+        for platform, exe, library in (("linux", "hoptern", "libghostty-vt.so"),
+                                       ("windows", "Hoptern.exe", "ghostty-vt.dll")):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as tmp:
+                dist = Path(tmp)
+                files = [exe, library, "LICENSES.txt"]
+                for name in files:
+                    (dist / name).write_bytes(name.encode("ascii"))
+                release.payload(dist, dist, platform, "portable")
+                release.payload(dist, dist / "setup", platform, "installed")
+                for folder, kind in ((dist, "portable"), (dist / "setup", "installed")):
+                    marker = folder / "hoptern.package"
+                    self.assertEqual(marker.read_bytes(), (kind + "\n").encode("ascii"))
+                    self.assertEqual((folder / "SHA256SUMS").read_bytes(),
+                                     release.manifest([*(dist / f for f in files), marker]))
+
     def test_versions(self):
         rc = "0.1.0-rc.1"
         for tag in (None, rc, "v" + rc):
