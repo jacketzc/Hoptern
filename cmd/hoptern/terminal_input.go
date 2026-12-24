@@ -66,7 +66,6 @@ func (k *enterKeys) takeKey(key enterKey, down, repeat bool) bool {
 
 func (a *app) terminalView(t *tab) ui.Element {
 	view := terminal.View(t.term)
-	client := mountedTerminalClient(t.term)
 	composing := false
 	view.ObserveInput(func(e ui.InputEvent) {
 		switch e.Kind {
@@ -82,18 +81,22 @@ func (a *app) terminalView(t *tab) ui.Element {
 			a.current.Peek() != t || a.modal.Peek() || a.openMenus > 0 || a.closing {
 			return a.shortcut(e.Mods, e.Key)
 		}
-		text := client.PrimarySelectionText()
-		if text == "" {
+		text, selected := terminalSelection(t.term, nil)
+		if !selected {
 			return false
 		}
 		a.terminalEnter.held |= key
 		a.terminalEnter.text = key
+		if text == "" {
+			a.notice.Set(failure(a.tr("无法提取选区内容", "Could not read selected text")))
+			return true
+		}
 		a.c.WriteClipboardThen(text, func(err error) {
 			if err != nil {
 				a.notice.Set(failure(a.tr("无法写入剪贴板", "Could not write to the clipboard")))
 				return
 			}
-			if clearCopiedSelection(t.term, text) {
+			if _, cleared := terminalSelection(t.term, &text); cleared {
 				t.term.Feed(nil) // request a redraw without adding any output
 			}
 		})

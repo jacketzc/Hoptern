@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"reflect"
 
 	"golang.org/x/sys/windows"
@@ -40,3 +41,17 @@ const (
 	nativeDigest  = "53e8e2dd979702e8f2c48107af19be5a76efc2e88eb7cf1097218e899665da41"
 	addressInUse  = windows.WSAEADDRINUSE
 )
+
+func selectionSymbols() (uintptr, uintptr) {
+	path, err := windows.UTF16PtrFromString(os.Getenv("MYGO_GHOSTTY_VT"))
+	if err != nil {
+		return 0, 0
+	}
+	var h windows.Handle
+	if windows.GetModuleHandleEx(windows.GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, path, &h) != nil {
+		return 0, 0
+	}
+	f, _ := windows.GetProcAddress(h, "ghostty_terminal_selection_format_alloc")
+	d, _ := windows.GetProcAddress(h, "ghostty_free")
+	return f, d
+}

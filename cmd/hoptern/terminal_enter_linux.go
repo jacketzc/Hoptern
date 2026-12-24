@@ -40,3 +40,15 @@ func (a *app) watchNativeEnter() {
 	}
 	a.w.OnClosed(stop)
 }
+
+func selectionSymbols() (uintptr, uintptr) {
+	const noLoad = 4 // RTLD_NOLOAD on Linux amd64
+	h, err := purego.Dlopen(os.Getenv("MYGO_GHOSTTY_VT"), purego.RTLD_NOW|noLoad)
+	if err != nil {
+		return 0, 0
+	}
+	defer purego.Dlclose(h)
+	f, _ := purego.Dlsym(h, "ghostty_terminal_selection_format_alloc")
+	d, _ := purego.Dlsym(h, "ghostty_free")
+	return f, d
+}

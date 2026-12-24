@@ -21,10 +21,6 @@ import (
 // Check the pinned adapter even on builders without the native VT library.
 func TestTerminalMyGoContract(t *testing.T) {
 	typ := reflect.TypeFor[terminal.Terminal]()
-	view, ok := typ.FieldByName("v")
-	if !ok || view.Type.Kind() != reflect.Pointer || !view.Type.Implements(reflect.TypeFor[terminalClient]()) {
-		t.Fatal("review MyGo's mounted text client")
-	}
 	lock, ok := typ.FieldByName("mu")
 	if !ok || lock.Type != reflect.TypeFor[sync.Mutex]() {
 		t.Fatal("review MyGo's VT synchronization")
@@ -32,6 +28,10 @@ func TestTerminalMyGoContract(t *testing.T) {
 	vt, ok := typ.FieldByName("term")
 	if !ok || vt.Type.Kind() != reflect.Pointer || !vt.Type.Implements(reflect.TypeFor[interface{ SelectionText() (string, bool) }]()) {
 		t.Fatal("review MyGo's VT selection access")
+	}
+	h, ok := vt.Type.Elem().FieldByName("h")
+	if !ok || h.Type.Kind() != reflect.Uintptr {
+		t.Fatal("review VT handle")
 	}
 	set, ok := vt.Type.MethodByName("SetSelection")
 	if !ok || set.Type.NumIn() != 2 || set.Type.In(1).Kind() != reflect.Pointer || set.Type.NumOut() != 0 {
@@ -708,5 +708,36 @@ func TestTerminalEnterCompositionAndFind(t *testing.T) {
 	w.Frame()
 	if !w.HasText("Connect once") || w.Clipboard() != "" || p.delta(t) != "" {
 		t.Fatal("modal Enter")
+	}
+}
+
+func TestTerminalEnterSelectedSpaces(t *testing.T) {
+	a, w := terminalFixture(t)
+	p := attachProbe(t, a, w, false, nil)
+	p.term.Feed([]byte("\x1b[H\x1b[2Ja      b"))
+	w.Frame()
+	w.Advance(time.Second)
+	r := p.view.Bounds()
+	cols, _ := p.term.Size()
+	cell := float32(int((r.W - 12) / float32(cols)))
+	h, top, _ := p.term.RowMetrics()
+	start := ui.Point{X: r.X + 6 + 1.2*cell, Y: r.Y + top + h/2}
+	end := ui.Point{X: r.X + 6 + 6.8*cell, Y: start.Y}
+	w.Press(start, 0)
+	w.MoveTo(end)
+	w.Release(end)
+	w.KeyPress(0, ui.KeyEnter)
+	w.Type("\r")
+	w.KeyRepeat(0, ui.KeyEnter)
+	w.KeyRelease(0, ui.KeyEnter)
+	if delta := p.delta(t); delta != "" {
+		t.Fatalf("selected spaces leaked %d bytes", len(delta))
+	}
+	if got := w.Clipboard(); got != "      " {
+		t.Fatalf("expected six selected spaces, got %d bytes", len(got))
+	}
+	w.Key(0, ui.KeyEnter)
+	if p.delta(t) != "\r" {
+		t.Fatal("next Enter blocked")
 	}
 }

@@ -1,17 +1,14 @@
 package main
 
 import (
+	"github.com/ebitengine/purego"
 	"reflect"
 	"sync"
+	"unsafe"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
-
-// MyGo beta.13 registers its client but doesn't return it.
-type terminalClient interface {
-	PrimarySelectionText() string
-}
 
 // MyGo beta.13 internal/platform.SurfaceEventKind. ObserveInput can see
 // input but cannot take it. A parent OnKey runs after the focused control.
@@ -82,17 +79,10 @@ func (k *enterKeys) watchWindow(c *ui.Context) {
 	watchers.Set(reflect.Append(watchers, watch))
 }
 
-// Only the UI thread reads v. Use the field's actual type and address,
-// never a copied terminal, hard-coded offsets or a mirrored struct.
-func mountedTerminalClient(term *terminal.Terminal) terminalClient {
-	v := reflect.ValueOf(term).Elem().FieldByName("v")
-	return reflect.NewAt(v.Type().Elem(), v.UnsafePointer()).Interface().(terminalClient)
-}
-
-// Clipboard completion can race with output or closing the tab. Check the
-// selection again and clear it under the same lock MyGo uses for its VT.
-// No grid references survive the lock and clipboard I/O never holds it.
-func clearCopiedSelection(term *terminal.Terminal, text string) bool {
+// SelectionText reports selection presence separately from text, which
+// Ghostty trims. A spaces-only selection still owns the entire Enter press.
+// Check again under MyGo's VT lock before clearing after clipboard completion.
+func terminalSelection(term *terminal.Terminal, clearIf *string) (string, bool) {
 	t := reflect.ValueOf(term).Elem()
 	lock := t.FieldByName("mu")
 	mu := reflect.NewAt(lock.Type(), lock.Addr().UnsafePointer()).Interface().(*sync.Mutex)
@@ -100,14 +90,62 @@ func clearCopiedSelection(term *terminal.Terminal, text string) bool {
 	defer mu.Unlock()
 	field := t.FieldByName("term")
 	if field.IsNil() {
-		return false
+		return "", false
 	}
 	vt := reflect.NewAt(field.Type().Elem(), field.UnsafePointer())
 	selection := vt.Interface().(interface{ SelectionText() (string, bool) })
-	if current, ok := selection.SelectionText(); !ok || current != text {
-		return false
+	text, ok := selection.SelectionText()
+	if !ok {
+		return "", false
+	}
+	if text == "" {
+		text = untrimmedSelection(uintptr(vt.Elem().FieldByName("h").Uint()))
+	}
+	if clearIf == nil {
+		return text, true
+	}
+	if text != *clearIf {
+		return "", false
 	}
 	set := vt.MethodByName("SetSelection")
 	set.Call([]reflect.Value{reflect.Zero(set.Type().In(0))})
-	return true
+	return text, true
+}
+
+// Same by-value GhosttyTerminalSelectionFormatOptions ABI as the pinned
+// MyGo VT binding. Reuse the loaded, verified library, with trimming off.
+type selectionOptions struct {
+	Size         uintptr
+	Emit         int32
+	Unwrap, Trim bool
+	Selection    uintptr
+}
+
+type formatSelection func(uintptr, uintptr, selectionOptions, **byte, *uintptr) int32
+type freeSelection func(uintptr, *byte, uintptr)
+
+var selectionFunctions = sync.OnceValues(func() (formatSelection, freeSelection) {
+	var format formatSelection
+	var free freeSelection
+	f, d := selectionSymbols()
+	if f != 0 && d != 0 {
+		purego.RegisterFunc(&format, f)
+		purego.RegisterFunc(&free, d)
+	}
+	return format, free
+})
+
+func untrimmedSelection(handle uintptr) string {
+	format, free := selectionFunctions()
+	if format == nil {
+		return ""
+	}
+	var p *byte
+	var n uintptr
+	opts := selectionOptions{Size: unsafe.Sizeof(selectionOptions{}), Unwrap: true}
+	if format(handle, 0, opts, &p, &n) != 0 || p == nil {
+		return ""
+	}
+	defer free(0, p, n)
+	return string(unsafe.Slice(p, n))
 }
