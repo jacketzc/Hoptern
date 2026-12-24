@@ -5,6 +5,7 @@ Hoptern runs as one Go desktop process. The product uses the root Go module. Kee
 | Location | Responsibility |
 | --- | --- |
 | `cmd/hoptern` | Process startup, library loading, desktop shell, menus, dialogs, terminal tabs and UI state |
+| `internal/update` | Release checks, package selection and verified downloads |
 | `internal/profile` | Connection data, address parsing, preferences, exclusive access and atomic saves |
 | `internal/remote` | SSH authentication, host trust, shared connections, PTY channels, independent file pool and cleanup |
 | `internal/transfer` | Background file scheduler, directory scans, checkpoint verification and publication |
@@ -59,7 +60,7 @@ Normal transfers hash sequentially as writes succeed. They check the source hand
 
 New uploads create one exclusive payload in a random private directory and store a random trailer outside the payload. A persisted RenameStage flag distinguishes them from older two-name records, which still require their independent witness. Resumption checks ownership, the marker and both confirmed prefixes before writing. The commit barrier precedes trailer removal. A sealed retry checks full contents. A missing payload after intent requires destination verification. An acknowledged rename permits only reconciliation and cleanup. SFTP v3 has no stable inode, so metadata and markers cannot distinguish a perfect clone made by someone with access to the private stage.
 
-Standard SFTP RENAME requires rejection of existing names. Hoptern rechecks immediately before sending it. Nonconforming servers can race this check. Neither standard nor POSIX rename provides conditional replacement of a specific approved remote object, so upload conflicts offer rename, skip and cancel. Downloads use no-replace rename for new names and revalidate approved replacements. Windows binds a partial to the volume serial and file index, checks the link count and change time, and publishes or discards by handle. New Windows download partials request a protected current-user ACL. Windows preserves POSIX checks on the remote side. Remote directory and symlink moves operate on the entry itself. Server-side copying negotiates copy-data independently of hard links.
+Standard SFTP RENAME requires rejection of existing names. Hoptern rechecks immediately before sending it. Nonconforming servers can race this check. For explicit regular-file overwrite, only the POSIX rename extension can publish. In-memory approval binds the route, host keys, path and target evidence. Batch consent is scoped to eligible peers and never becomes a persisted overwrite policy. The staged payload inherits ordinary rwx bits. The final digest and metadata check cannot close the race with another writer before path-based POSIX rename. Durable intent precedes the request. After a lost reply, reconcile target and stage before allowing cleanup or asking for new approval. Never replay an uncertain replacement. Downloads use no-replace rename for new names and revalidate approved replacements. Windows binds a partial to the volume serial and file index, checks the link count and change time, and publishes or discards by handle. New Windows download partials request a protected current-user ACL. Windows preserves POSIX checks on the remote side. Remote directory and symlink moves operate on the entry itself. Server-side copying negotiates copy-data independently of hard links.
 
 Cancellation keeps partials by default. Explicit removal runs only on a live writer before commit and never opens a replacement connection. Local cleanup checks the original inode and claims it without replacement. Remote cleanup writes a fresh marker through the exclusive creator handle and verifies it through the staging name. Cleanup permission does not survive a restart.
 
@@ -84,6 +85,12 @@ Version 1 backup JSON uses an explicit projection of connection and preference f
 MyGo stores normal bounds, display scale and maximization in the configuration directory's `window-state.json`. The profile snapshot retains sidebar state, shared file split and group folds. Recreating views never starts historical shells. A registered tray can keep the window hidden. Losing the tray host restores it. Only complete exit stops the queue and transports. The quit dialog samples working copies from disk independently of the watcher and treats unreadable copies as pending. Cancel does not revoke permissions or stop tasks.
 
 Application lifecycle events and manually enabled terminal recordings use separate files in the private data directory's `logs` folder. A bounded per-shell channel copies output only while authorized. A stalled recorder stops on overflow so terminal traffic can continue. Desktop completion notices use counts only.
+
+The workspace style is portable while sidebar geometry stays local. Profile loading seeds defaults before decoding explicit values. Backup preferences distinguish absent fields from zero values so old archives re-encode canonically and missing fields survive a partial import without replacing local choices.
+
+## Assisted updates
+
+Anonymous HTTPS requests use the fixed GitHub latest release endpoint independently of SSH connections. The update schedule, user choices and managed cache are machine-local. The UI requests downloads separately from the transfer queue. Size and digest verification gate access to the package, including cache reuse. Matching same-release checksums provide integrity only. Release notes are text. Only the user launches an installer, after the normal quit checks.
 
 ## Encrypted backups and recovery
 
