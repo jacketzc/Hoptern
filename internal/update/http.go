@@ -91,6 +91,14 @@ func (c *Client) limit(h http.Header) {
 }
 
 func (c *Client) get(ctx context.Context, target string) (*http.Response, error) {
+	// Check here as well as in Check: a download can issue separate
+	// requests for the checksum manifest and the selected release asset.
+	c.mu.Lock()
+	blocked := c.now().Before(c.prefs.Retry)
+	c.mu.Unlock()
+	if blocked {
+		return nil, ErrLimited
+	}
 	api := target == latest
 	client := http.Client{Transport: c.transport, CheckRedirect: redirect}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)

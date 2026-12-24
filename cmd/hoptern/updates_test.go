@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 type updateTransport struct {
 	started  chan struct{}
 	complete chan struct{}
+	refresh  func(*http.Request) (*http.Response, error)
 }
 
 func (f *updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -27,6 +29,9 @@ func (f *updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	name := newUpdateName()
 	resp := &http.Response{StatusCode: 200, Header: make(http.Header), ContentLength: -1}
 	if req.URL.Host == "api.github.com" {
+		if f.refresh != nil {
+			return f.refresh(req)
+		}
 		raw := fmt.Sprintf(`{"tag_name":"v9.9.9","body":"## 中文\n更新\n## English\nPlain text only","assets":[{"name":%q,"state":"uploaded","size":%d,"browser_download_url":"https://github.com/jacketzc/Hoptern/releases/download/v9.9.9/%s","digest":"sha256:%x"}]}`, name, len(contents), name, sha256.Sum256([]byte(contents)))
 		resp.Body = io.NopCloser(strings.NewReader(raw))
 		return resp, nil
@@ -58,7 +63,7 @@ func newUpdateName() string {
 func updateFixture(t *testing.T) (*app, *ui.Tester, *updateTransport, string) {
 	t.Helper()
 	a, w := fixtureWindow(t)
-	f := &updateTransport{make(chan struct{}), make(chan struct{})}
+	f := &updateTransport{started: make(chan struct{}), complete: make(chan struct{})}
 	cache := t.TempDir()
 	original := http.DefaultTransport
 	http.DefaultTransport = f
@@ -116,6 +121,71 @@ func TestUpdateNoticeAndSettings(t *testing.T) {
 	}
 }
 
+func TestUpdateRefreshKeepsVerifiedDownload(t *testing.T) {
+	a, w, f, name := updateFixture(t)
+	click := func(label string) {
+		t.Helper()
+		if err := w.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+	}
+	check := func() {
+		click("Help")
+		click("Check for updates…")
+	}
+	check()
+	mappingWait(t, w, func() bool { return !a.updates.checking })
+	click("Portable")
+	click("Download 0.0 MiB")
+	select {
+	case <-f.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not start")
+	}
+	click("Close")
+	close(f.complete)
+	mappingWait(t, w, func() bool { return a.updates.cancelDownload == nil })
+	if a.updates.path != name {
+		t.Fatal("background download failed", a.updates.err)
+	}
+	ready := func() {
+		t.Helper()
+		if a.updates.path != name || !w.HasText(newUpdateName()) || !w.HasText("Open download folder") || !w.HasText("Quit Hoptern") {
+			t.Error("lost verified package controls")
+		}
+	}
+	for _, tc := range []struct {
+		code int
+		want error
+	}{
+		{http.StatusServiceUnavailable, update.ErrNetwork},
+		{http.StatusTooManyRequests, update.ErrLimited},
+	} {
+		resume := make(chan struct{})
+		f.refresh = func(req *http.Request) (*http.Response, error) {
+			select {
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			case <-resume:
+			}
+			return &http.Response{StatusCode: tc.code, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+		check()
+		ready()
+		close(resume)
+		mappingWait(t, w, func() bool { return !a.updates.checking })
+		ready()
+		if a.updates.err != tc.want || !w.HasText(a.updateError(tc.want)) {
+			t.Fatal("missing refresh error", a.updates.err)
+		}
+		click("Close")
+	}
+	if err := a.updates.client.Reverify(t.Context(), name); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUpdateDownloadLifecycle(t *testing.T) {
 	for _, complete := range []bool{false, true} {
 		t.Run(fmt.Sprint(complete), func(t *testing.T) {
@@ -155,8 +225,11 @@ func TestUpdateDownloadLifecycle(t *testing.T) {
 				t.Fatal("missing confirmation")
 			}
 			click("Cancel")
-			if _, err := os.Stat(name + ".part"); err != nil || a.closing || a.updates.cancelDownload == nil {
-				t.Fatal("cancel quit stopped download", err)
+			if a.closing || a.updates.cancelDownload == nil {
+				t.Fatal("cancel quit stopped download")
+			}
+			if _, err := os.Stat(name + ".part"); (runtime.GOOS == "windows" && err != nil) || (runtime.GOOS == "linux" && !os.IsNotExist(err)) {
+				t.Fatal("expected a Windows partial or an unnamed Linux file", err)
 			}
 			if complete {
 				close(f.complete)

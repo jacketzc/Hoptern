@@ -3,11 +3,14 @@ package update
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const payload = "synthetic bytes"
@@ -155,6 +158,226 @@ func TestVerifiedDownload(t *testing.T) {
 	}
 }
 
+func TestDownloadRateLimit(t *testing.T) {
+	for _, target := range []string{"package", "checksum"} {
+		t.Run(target, func(t *testing.T) {
+			dir := t.TempDir()
+			r := testRelease()
+			line := hashText([]byte(payload)) + "  " + r.Name(Portable) + "\n"
+			r.assets = append(r.assets, testAsset(sums, line))
+			now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			calls := 0
+			start := func() *Client {
+				c := New(dir, dir, "1.0.0", true)
+				c.now = func() time.Time { return now }
+				c.transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+					calls++
+					if strings.HasSuffix(req.URL.Path, "/"+sums) && target == "package" {
+						return response(200, line), nil
+					}
+					limited := response(http.StatusTooManyRequests, "")
+					limited.Header.Set("Retry-After", "120")
+					return limited, nil
+				})
+				return c
+			}
+			check := func(c *Client) {
+				t.Helper()
+				if path, err := c.Download(t.Context(), r, Portable, nil); err != ErrLimited || path != "" {
+					t.Fatal(path, err)
+				}
+			}
+			c := start()
+			check(c)
+			first := calls
+			if first == 0 {
+				t.Fatal("missing initial request")
+			}
+			check(c)
+			now = now.Add(119 * time.Second)
+			c = start()
+			check(c)
+			if calls != first {
+				t.Fatalf("got %d requests during retry interval, want 0", calls-first)
+			}
+			now = now.Add(time.Second)
+			check(c)
+			if calls != 2*first {
+				t.Fatal("request did not resume on expiry")
+			}
+		})
+	}
+}
+
+// Exercise the actual publication primitive after verification. Both partials
+// must contend for one final name without a check-then-rename window.
+func TestPublishVerifiedFileOnce(t *testing.T) {
+	dir := t.TempDir()
+	parent, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	const name = "package.zip"
+	type result struct {
+		id  os.FileInfo
+		err error
+	}
+	ready := make(chan struct{})
+	results := make(chan result, 2)
+	var files []*os.File
+	for _, base := range []string{"one", "two"} {
+		f, err := stagePackage(parent, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+		if _, err := io.WriteString(f, payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		if err := verify(t.Context(), f, io.Discard, int64(len(payload)), hashText([]byte(payload)), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range files {
+		go func() {
+			id, err := f.Stat()
+			<-ready
+			if err == nil {
+				err = publishPackage(f, parent, name)
+			}
+			if err != nil {
+				_ = discardPackage(f)
+			}
+			_ = f.Close()
+			results <- result{id, err}
+		}()
+	}
+	close(ready)
+	a, b := <-results, <-results
+	if a.err != nil {
+		a, b = b, a
+	}
+	if a.err != nil || b.err == nil {
+		t.Fatalf("expected one publication, got %v and %v", a.err, b.err)
+	}
+	st, err := os.Stat(filepath.Join(dir, name))
+	if err != nil || !os.SameFile(st, a.id) {
+		t.Fatal("winner changed", err)
+	}
+}
+
+func TestDownloadCacheCompetition(t *testing.T) {
+	for _, mode := range []string{"collision", "swap", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			c := New(t.TempDir(), t.TempDir(), "1.0.0", true)
+			c.transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, payload), nil })
+			r := testRelease()
+			target := filepath.Join(c.cache, r.Version(), r.Name(Portable))
+			part := target + ".part"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			atBarrier, proceed := make(chan struct{}), make(chan struct{})
+			done := make(chan struct{})
+			var path string
+			var err error
+			go func() {
+				defer close(done)
+				path, err = c.Download(ctx, r, Portable, func(n, total int64) {
+					if n == total {
+						close(atBarrier)
+						<-proceed
+					}
+				})
+			}()
+			select {
+			case <-atBarrier:
+			case <-done:
+				t.Fatal("download ended before publication", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("download stalled")
+			}
+			competitor := target
+			if mode != "collision" {
+				competitor = part
+			}
+			// The last progress callback holds the verified file open. A
+			// Windows writer with exclusive ownership prevents substitution.
+			// Linux can instead keep its temporary inode entirely unnamed.
+			var original os.FileInfo
+			var locked bool
+			if mode != "collision" {
+				original, _ = os.Lstat(part)
+				if original != nil {
+					// Force Windows to load the identity before the path changes.
+					if !os.SameFile(original, original) {
+						t.Error("could not pin original file identity")
+					}
+					if moveErr := os.Rename(part, part+".moved"); moveErr != nil {
+						if runtime.GOOS != "windows" {
+							t.Error(moveErr)
+						}
+						locked = true
+						if writeErr := os.WriteFile(part, []byte("changed"), 0600); writeErr == nil {
+							t.Error("verified file remained writable")
+						}
+					}
+				}
+			}
+			// Identical data still does not transfer ownership of the other file.
+			data := "competitor"
+			if mode == "swap" {
+				data = payload
+			}
+			var other os.FileInfo
+			if !locked {
+				if writeErr := os.WriteFile(competitor, []byte(data), 0600); writeErr != nil {
+					t.Error(writeErr)
+				}
+				other, _ = os.Lstat(competitor)
+				if !os.SameFile(other, other) {
+					t.Error("could not pin competitor identity")
+				}
+			}
+			if mode == "cancel" {
+				cancel()
+			}
+			close(proceed)
+			<-done
+			if !locked {
+				b, readErr := os.ReadFile(competitor)
+				info, _ := os.Lstat(competitor)
+				if readErr != nil || string(b) != data || !os.SameFile(other, info) {
+					t.Error("competing file moved, replaced or deleted")
+				}
+			}
+			if mode == "collision" || mode == "cancel" {
+				if err == nil || path != "" {
+					t.Fatal("unexpected delivery", path, err)
+				}
+			} else if err == nil {
+				published, _ := os.Lstat(path)
+				if path != target || original != nil && !os.SameFile(original, published) || os.SameFile(other, published) {
+					t.Fatal("published different file")
+				}
+				if data, readErr := os.ReadFile(path); readErr != nil || string(data) != payload {
+					t.Fatal("published bytes differ from verified download")
+				}
+			} else if locked || original == nil {
+				t.Fatal("could not publish protected file", err)
+			}
+			if err != nil && mode != "collision" {
+				if _, statErr := os.Lstat(target); !os.IsNotExist(statErr) {
+					t.Fatal("unexpected installable file")
+				}
+			}
+		})
+	}
+}
+
 func TestCancelRetryCacheCleanup(t *testing.T) {
 	root := t.TempDir()
 	c := New(root, root, "1.0.0", true)
@@ -167,8 +390,8 @@ func TestCancelRetryCacheCleanup(t *testing.T) {
 		if n != total || n != int64(len(payload)) {
 			t.Fatal("progress")
 		}
-		if _, err := os.Stat(partial); err != nil {
-			t.Fatal(err)
+		if _, err := os.Stat(partial); (runtime.GOOS == "windows" && err != nil) || (runtime.GOOS == "linux" && !os.IsNotExist(err)) {
+			t.Fatal("expected a Windows partial or an unnamed Linux file", err)
 		}
 		cancel()
 	}); err != context.Canceled {

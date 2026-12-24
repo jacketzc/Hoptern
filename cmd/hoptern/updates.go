@@ -103,12 +103,16 @@ func (a *app) checkForUpdates() {
 	u := &a.updates
 	if !u.checking && u.cancelDownload == nil {
 		u.checking = true
-		u.path = ""
 		a.jobs.Go(func() {
 			r, err := u.client.Check(u.ctx, true)
 			a.post(func() {
 				u.checking = false
-				u.release, u.err = r, err
+				u.err = err
+				// Keep a completed download paired with the release that
+				// verified it until a successful check supersedes it.
+				if u.path == "" || (err == nil && (r == nil || r.Version() != u.release.Version())) {
+					u.release, u.path = r, ""
+				}
 				a.refreshUpdateNotice()
 			})
 		})
@@ -152,6 +156,9 @@ func (a *app) updateDetails() {
 			switch {
 			case u.checking:
 				ui.Text(a.tr("正在检查更新…", "Checking for updates…"))
+				if u.path != "" {
+					a.updatePackage()
+				}
 			case u.release != nil:
 				a.updatePackage()
 			case u.err == nil:

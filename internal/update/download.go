@@ -193,7 +193,7 @@ func verify(ctx context.Context, src io.Reader, dst io.Writer, size int64, diges
 				return ErrCache
 			}
 			h.Write(buf[:count])
-			if progress != nil {
+			if progress != nil && n < size {
 				progress(n, size)
 			}
 		}
@@ -312,38 +312,62 @@ func (c *Client) Download(ctx context.Context, r *Release, k Kind, progress func
 	if resp.ContentLength >= 0 && resp.ContentLength != a.Size {
 		return "", ErrLength
 	}
-	part := a.Name + ".part"
-	f, err := dir.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	parent, err := dir.Open(".")
 	if err != nil {
 		return "", ErrCache
 	}
-	defer dir.Remove(part)
-	err = verify(ctx, resp.Body, f, a.Size, digest, progress)
-	if err == nil && f.Sync() != nil {
-		err = ErrCache
-	}
-	if f.Close() != nil && err == nil {
-		err = ErrCache
-	}
-	if err != nil {
+	defer parent.Close()
+	if err := file.receive(ctx, parent, resp.Body, progress); err != nil {
 		return "", err
-	}
-	if err := file.verifyDisk(ctx, target+".part"); err != nil {
-		return "", err
-	}
-	if ctx.Err() != nil {
-		return "", requestError(ctx, ctx.Err())
-	}
-	// Windows renameat may reject a directory handle. Check that the
-	// absolute destination still names our opened directory before publishing.
-	parent, err := dir.Stat(".")
-	current, statErr := os.Lstat(filepath.Dir(target))
-	if err != nil || statErr != nil || !os.SameFile(parent, current) {
-		return "", ErrCache
-	}
-	if _, err := dir.Lstat(a.Name); !errors.Is(err, os.ErrNotExist) || os.Rename(target+".part", target) != nil {
-		return "", ErrCache
 	}
 	c.lastFile = file
 	return target, nil
+}
+
+// Keep both handles open through the disk readback and the atomic no-replace
+// operation. Neither publication nor cancellation reopens a partial by name.
+func (v verifiedFile) receive(ctx context.Context, parent *os.File, body io.Reader, progress func(int64, int64)) (err error) {
+	name := filepath.Base(v.path)
+	f, err := stagePackage(parent, name)
+	if err != nil {
+		return ErrCache
+	}
+	published := false
+	defer func() {
+		if !published && discardPackage(f) != nil {
+			err = ErrCache
+		}
+		if f.Close() != nil {
+			err = ErrCache
+		}
+	}()
+	if err := verify(ctx, body, f, v.size, v.digest, progress); err != nil {
+		return err
+	}
+	if f.Sync() != nil {
+		return ErrCache
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return ErrCache
+	}
+	if err := verify(ctx, f, io.Discard, v.size, v.digest, nil); err != nil {
+		return err
+	}
+	// Report the last bytes only after the on-disk digest has passed.
+	if progress != nil {
+		progress(v.size, v.size)
+	}
+	opened, err := parent.Stat()
+	current, statErr := os.Lstat(filepath.Dir(v.path))
+	if err != nil || statErr != nil || !os.SameFile(opened, current) {
+		return ErrCache
+	}
+	if ctx.Err() != nil {
+		return requestError(ctx, ctx.Err())
+	}
+	if publishPackage(f, parent, name) != nil {
+		return ErrCache
+	}
+	published = true
+	return nil
 }
