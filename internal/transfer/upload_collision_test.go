@@ -35,6 +35,50 @@ func pauseUploads(t *testing.T, acquire Acquire, batch []Request, indices ...int
 	return m
 }
 
+func TestUploadAdmissionReservedByPausedBatch(t *testing.T) {
+	s, peer, c := replacementFixture(t)
+	first := request(t, true, []byte("first"))
+	first.Destination = "/vacant"
+	m := pauseUploads(t, s.acquire, []Request{peer, first}, 1)
+	approveReplacement(t, m, await(t, m, 0, state(Conflict)), true)
+	await(t, m, 0, state(Completed))
+	paused := m.Snapshot()[1]
+	if paused.State != Paused || paused.Offset != 0 || s.calls.Load() != 1 {
+		t.Fatal("expected a paused sibling and one approved replacement")
+	}
+
+	second := request(t, true, []byte("second"))
+	second.Destination = first.Destination
+	must(t, m.Enqueue([]Request{second}))
+	later := await(t, m, 2, func(j Task) bool { return !active(j.State) })
+	if later.Batch == paused.Batch || later.State != Conflict || !later.NameConflict || later.CanOverwrite {
+		t.Error("later batch did not stop at a name conflict", later.State)
+	}
+	if _, err := c.Lstat(first.Destination); !os.IsNotExist(err) {
+		t.Error("later batch took the reserved destination", err)
+	}
+
+	// Resume even if the second upload was admitted. It must never be
+	// silently replaced using the grant from the first batch's peer.
+	must(t, m.Action(paused.ID, "resume", "", false))
+	await(t, m, 1, state(Completed))
+	if n := s.calls.Load(); n != 1 {
+		t.Fatalf("expected only the peer replacement, got %d POSIX replacements", n)
+	}
+	checkReplacement(t, c, first.Destination, "first")
+	must(t, m.Action(later.ID, "rename", "separate", false))
+	await(t, m, 2, state(Completed))
+	checkReplacement(t, c, "/separate", "second")
+
+	// A completed upload in another batch no longer reserves the name.
+	id, err := m.EnqueueTracked(second)
+	must(t, err)
+	fresh := await(t, m, 3, state(Conflict))
+	if fresh.ID != id || fresh.NameConflict || !fresh.CanOverwrite {
+		t.Fatal("completed batch prevented a fresh overwrite review")
+	}
+}
+
 func TestUploadRenamePausedDestination(t *testing.T) {
 	s, a, c := replacementFixture(t)
 	b := request(t, true, []byte("second"))

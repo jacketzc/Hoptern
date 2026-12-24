@@ -136,7 +136,7 @@ func (m *Manager) enqueue(requests []Request) (string, error) {
 		jobs = append(jobs, j)
 		id = j.ID
 	}
-	m.appendJobs(jobs, "")
+	m.appendJobs(jobs, batch)
 	m.schedule()
 	return id, nil
 }
@@ -165,9 +165,10 @@ func (j *job) reservesUpload(batch string) bool {
 	return j.Upload && j.State != Canceled && (j.State != Completed || j.Batch == batch)
 }
 
-// Admission, rename and worker checkpoints all use mu. Directory scans
-// arrive in chunks, possibly after an earlier review or publication.
-func (m *Manager) appendJobs(incoming []*job, scanBatch string) {
+// Enqueue and directory scans check reservations under the same lock as
+// rename and worker checkpoints. Only loading a multi-batch manifest into
+// an empty queue passes an empty batch ID.
+func (m *Manager) appendJobs(incoming []*job, batch string) {
 	type uploadName struct{ batch, host, path string }
 	names := make(map[uploadName]*job)
 	for _, j := range incoming {
@@ -181,14 +182,14 @@ func (m *Manager) appendJobs(incoming []*job, scanBatch string) {
 		}
 		names[key] = j
 	}
-	if scanBatch != "" && len(names) != 0 {
+	if batch != "" && len(names) != 0 {
 		for _, prior := range m.jobs {
-			if !prior.reservesUpload(scanBatch) {
+			if !prior.reservesUpload(batch) {
 				continue
 			}
-			if j := names[uploadName{scanBatch, prior.Target.ID, prior.Destination}]; j != nil {
+			if j := names[uploadName{batch, prior.Target.ID, prior.Destination}]; j != nil {
 				// Don't interrupt a separate batch which got here first.
-				if prior.Batch == scanBatch {
+				if prior.Batch == batch {
 					prior.blockDuplicate()
 				}
 				j.blockDuplicate()

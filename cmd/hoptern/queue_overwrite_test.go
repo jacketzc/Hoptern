@@ -99,6 +99,29 @@ func TestQueueUploadOverwrite(t *testing.T) {
 				tasks := a.queue.Snapshot()
 				return len(tasks) == 2 && tasks[0].State == transfer.Conflict && tasks[1].State == transfer.Conflict
 			})
+			if kind == "single" {
+				// A second drop is a new batch. Only the original conflict
+				// can offer overwrite while it reserves this destination.
+				area, ok := w.Find("dst")
+				if !ok || !w.DropFiles(ui.Point{X: area.X + 3, Y: area.Y + 3}, batch[0].Source) {
+					t.Fatal("second drop failed")
+				}
+				wait(func() bool {
+					tasks := a.queue.Snapshot()
+					return len(tasks) == 3 && tasks[2].State == transfer.Conflict
+				})
+				tasks := a.queue.Snapshot()
+				if tasks[2].Batch == tasks[0].Batch || tasks[2].Destination != tasks[0].Destination ||
+					!tasks[2].NameConflict || tasks[2].CanOverwrite || !tasks[0].CanOverwrite {
+					t.Fatal("second drop bypassed the pending upload reservation")
+				}
+				a.queueDetails(tasks[2].ID)
+				wait(func() bool { return w.HasText("Skip") && w.HasText("Rename") })
+				if w.HasText("Overwrite file") {
+					t.Fatal("duplicate drop offered overwrite")
+				}
+				click("Skip")
+			}
 			if kind == "recheck" {
 				if err := a.queue.Close(t.Context()); err != nil {
 					t.Fatal(err)
