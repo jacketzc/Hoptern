@@ -26,6 +26,8 @@ The manager reserves a transport generation before the tab starts asynchronous s
 
 Local and remote tabs share a resizable byte stream. Each local tab owns a controlling PTY and Linux session or a ConPTY and Windows Job Object. The Windows shell joins its job at process creation. Closing the job ends descendants. Output drains concurrently with console shutdown. Reopening a tab reuses its resolved program, argument vector and starting directory. No local process starts during workspace restoration.
 
+A terminal takes its history budget when attached. The live Enter-copy preference is checked on the initial press. Once consumed, subsequent input belongs to the window so it can be filtered even when a different tab or control receives focus. MyGo beta.13 lacks a public pre-dispatch filter and conditional selection clearing. Keep the adapter isolated and test it against the pinned version. The workspace split changes geometry in place so adjusting layout and theme preserves the mounted terminal and its session.
+
 ## Port mappings
 
 The configuration stores rules by stable profile and rule IDs. The UI owns temporary rules and live instances separately. Saving a running rule keeps its ID and transport reference. Only application startup and successful interactive terminal attachment dispatch automatic starts.
@@ -90,7 +92,7 @@ The workspace style is portable while sidebar geometry stays local. Profile load
 
 ## Assisted updates
 
-Anonymous HTTPS requests use the fixed GitHub latest release endpoint independently of SSH connections. The update schedule, user choices and managed cache are machine-local. The UI requests downloads separately from the transfer queue. Size and digest verification gate access to the package, including cache reuse. Matching same-release checksums provide integrity only. Release notes are text. Only the user launches an installer, after the normal quit checks.
+Anonymous HTTPS requests use the fixed GitHub latest release endpoint independently of SSH connections. The update schedule, user choices and managed cache are machine-local. The UI requests downloads separately from the transfer queue. Size and digest verification gate access to the package, including cache reuse. Matching same-release checksums provide integrity only. The package marker selects the default asset format. The build flag controls the initial automatic-check setting. Cached packages have local ownership records outside the download directory. Windows publishes by an exclusive handle. Linux links an unnamed file into its original directory and requires filesystem support for `O_TMPFILE` and birth times. An unsupported cache cannot provide a verified download. Release notes are text. Only the user launches an installer, after the normal quit checks.
 
 ## Encrypted backups and recovery
 

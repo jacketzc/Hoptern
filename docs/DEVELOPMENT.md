@@ -19,6 +19,8 @@ To repeat aggregation locally, extract the two platform artifacts from one commi
 
 The adjacent `hoptern.package` identifies development, installed and portable builds. Plain builds default to no automatic checks. Packaging reuses one executable and writes separate markers and inner checksums for the two distributions. Keep the marker beside the program. Use simulated releases in tests and never install a downloaded test asset.
 
+To check both published assets for the current platform, set `HOPTERN_TEST_UPDATES=1` for `go test -count=1 -tags mygo_noinspector -run TestOfficialRelease -v ./internal/update`. This opt-in test contacts GitHub, downloads into temporary storage and verifies both packages without running them. The regular suite uses synthetic releases.
+
 ### Package checks
 
 Run `bash scripts/smoke-linux.sh` after packaging with GTK, Xvfb, xauth, xfwm4, xdotool, x11-utils, desktop-file-utils, D-Bus and fakeroot. Its temporary dpkg database contains only Hoptern. CI also asks APT to simulate dependency resolution on Ubuntu. The Windows smoke script requires PowerShell 7.4+ on a clean GitHub-hosted runner because Inno modifies the current user’s registry and shortcuts. Both tests launch the installed and portable applications from unrelated working directories, check the loaded library and clean exit, and test upgrade from older installer metadata using the same application bytes. They check synthetic profiles, rules, a paused queue checkpoint and a pending edit through upgrade and uninstall.
@@ -79,6 +81,10 @@ For historical context, inspect the tree at [ec837914](https://github.com/jacket
 Run the file and editor integration tests with the verified VT library and the normal race checks. `TestMoveTraffic` checks zero payload reads with both extensions on Linux and OpenSSH, four reads with only hard links and zero reads on the standard rename path. Test the same-byte source swap, competing Save As destination, lost link acknowledgement and queue rename after restart. Check that a native drag offers only a completed download and refuses changed files. `TestRelocateDownloadRestart` checks both real directories after restart. The editor tests use disposable loopback SSH servers and temporary files. MyGo event tests cover filtering, drop destinations, delayed completion and keyboard focus.
 
 Manual desktop checks require a disposable profile and temporary data roots on each platform. Open a text copy with the system association and a chosen editor, save twice while a transfer runs and recover a pending copy after restart. Test actual file manager drops into filtered subfolders and reveal completed downloads. Drag a completed file from Transfers into another folder, verify its contents and confirm that the original local download remains. Repeat with cancellation and with a replaced local file. On Windows also check This PC, known folders, removable drives and a controlled UNC share. A simulated drag or a cross-build does not cover the native desktop.
+
+## Terminal input and workspace checks
+
+The Enter-copy adapter depends on the pinned MyGo event dispatch and selection internals. Recheck these on every MyGo change. With the verified VT library, run `go test -race -count=1 -tags mygo_noinspector -run 'Test(Terminal|WorkspaceLayout|GroupCreate|Find|ImportWorkspace)' ./cmd/hoptern`. Repeat on real X11 and Wayland desktops. Hold Enter with a local selection, switch focus to another control, open and dismiss a native menu, leave the application, return and release. Verify that the receiver got no input and the next independent Enter behaves normally. Repeat with keypad Enter, an active input method and a remote mouse application. Check search navigation through live output, reflow and history eviction.
 
 ## Desktop preferences and recovery checks
 

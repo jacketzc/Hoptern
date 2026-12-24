@@ -38,7 +38,7 @@ Windows Setup checks the selected installation folder. If prompted, save your wo
 
 Upgrade from 0.1.1 manually. Starting with 0.1.2, release packages check GitHub anonymously for a newer stable release about five seconds after startup and at most once every 24 hours, including while in the tray. Disable automatic checks in **Settings → General** or check manually via **Help → Check for updates**. Click the status bar version when an update is available to view details, defer for 24 hours or skip that version.
 
-Confirm the installed or portable format before starting the download. Closing the details or hiding to the tray lets it continue. Hoptern checks the size and SHA-256. Digests from the same source verify integrity and cannot replace an independent signature. If verification fails, visit the official release page. Open the download folder, save your work and quit fully. Run the installer yourself or extract to a fresh directory. Hoptern never runs the downloaded file.
+Confirm the installed or portable format before starting the download. Closing the details or hiding to the tray lets it continue. Hoptern checks the size and SHA-256. Digests from the same source verify integrity and cannot replace an independent signature. If verification fails or the Linux cache filesystem lacks anonymous temporary files or birth times, visit the official release page. Open the download folder, save your work and quit fully. Run the installer yourself or extract to a fresh directory. Hoptern never runs the downloaded file.
 
 ## First connection
 
