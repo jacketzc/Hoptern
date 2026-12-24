@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -78,103 +77,6 @@ func hashText(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Only this folder and the exact package names it owns are eligible for cleanup.
-const owner = ".hoptern-update"
-
-func (c *Client) root(create bool) (*os.Root, error) {
-	if create {
-		if err := os.Mkdir(c.cache, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, ErrCache
-		}
-	}
-	if info, err := os.Lstat(c.cache); err != nil || !info.IsDir() {
-		return nil, ErrCache
-	}
-	return os.OpenRoot(c.cache)
-}
-
-func versionDir(root *os.Root, v string, create bool) (*os.Root, error) {
-	made := false
-	if create {
-		err := root.Mkdir(v, 0700)
-		made = err == nil
-		if err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, ErrCache
-		}
-	}
-	if info, err := root.Lstat(v); err != nil || !info.IsDir() {
-		return nil, ErrCache
-	}
-	dir, err := root.OpenRoot(v)
-	if err != nil {
-		return nil, ErrCache
-	}
-	if made {
-		err = dir.WriteFile(owner, []byte(v), 0600)
-	}
-	info, statErr := dir.Lstat(owner)
-	if err == nil && statErr == nil && info.Mode().IsRegular() && info.Size() == int64(len(v)) {
-		if b, err := dir.ReadFile(owner); err == nil && string(b) == v {
-			return dir, nil
-		}
-	}
-	dir.Close()
-	return nil, ErrCache
-}
-
-// Cleanup removes only managed remnants and packages superseded by the running build.
-func (c *Client) Cleanup() {
-	c.download.Lock()
-	defer c.download.Unlock()
-	local, ok := parseVersion(c.current)
-	if !ok {
-		return
-	}
-	root, err := c.root(false)
-	if err != nil {
-		return
-	}
-	defer root.Close()
-	top, err := root.Open(".")
-	if err != nil {
-		return
-	}
-	defer top.Close()
-	entries, _ := top.ReadDir(-1)
-	for _, entry := range entries {
-		v := entry.Name()
-		value, ok := parseVersion(v)
-		if !entry.IsDir() || !ok || strings.HasPrefix(v, "v") || strings.Contains(v, "-") {
-			continue
-		}
-		dir, err := versionDir(root, v, false)
-		if err != nil {
-			continue
-		}
-		r := Release{tag: v}
-		for _, k := range []Kind{Installed, Portable} {
-			name := r.Name(k)
-			removeRegular(dir, name+".part")
-			if value <= local {
-				removeRegular(dir, name)
-			}
-		}
-		if value <= local {
-			removeRegular(dir, owner)
-		}
-		dir.Close()
-		if value <= local {
-			_ = root.Remove(v)
-		}
-	}
-}
-
-func removeRegular(dir *os.Root, name string) {
-	if info, err := dir.Lstat(name); err == nil && info.Mode().IsRegular() {
-		_ = dir.Remove(name)
-	}
-}
-
 func verify(ctx context.Context, src io.Reader, dst io.Writer, size int64, digest string, progress func(int64, int64)) error {
 	h := sha256.New()
 	buf := make([]byte, 64<<10)
@@ -219,24 +121,25 @@ func verify(ctx context.Context, src io.Reader, dst io.Writer, size int64, diges
 type verifiedFile struct {
 	path, digest string
 	size         int64
+	receipt      cacheReceipt
 }
 
-func (v verifiedFile) verifyDisk(ctx context.Context, path string) error {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
+func (v verifiedFile) verifyDisk(ctx context.Context) error {
+	if !matchesCacheObject(filepath.Dir(v.path), v.receipt.DirectoryID, true) {
 		return ErrCache
 	}
-	f, err := os.Open(path)
+	f, err := openCacheObject(v.path, false, false)
 	if err != nil {
 		return ErrCache
 	}
 	defer f.Close()
+	if cacheIdentity(f) != v.receipt.FileID {
+		return ErrCache
+	}
 	if err := verify(ctx, f, io.Discard, v.size, v.digest, nil); err != nil {
 		return err
 	}
-	opened, err := f.Stat()
-	current, statErr := os.Lstat(path)
-	if err != nil || statErr != nil || !os.SameFile(opened, info) || !os.SameFile(opened, current) {
+	if !matchesCacheObject(v.path, v.receipt.FileID, false) {
 		return ErrCache
 	}
 	return nil
@@ -250,7 +153,7 @@ func (c *Client) Reverify(ctx context.Context, path string) error {
 	if path == "" || c.lastFile.path != path {
 		return ErrCache
 	}
-	return c.lastFile.verifyDisk(ctx, path)
+	return c.lastFile.verifyDisk(ctx)
 }
 
 // Download verifies both cached and fresh bytes. Only a verified file receives
@@ -275,33 +178,29 @@ func (c *Client) Download(ctx context.Context, r *Release, k Kind, progress func
 	if err != nil {
 		return "", err
 	}
-	root, err := c.root(true)
-	if err != nil {
-		return "", ErrCache
-	}
-	defer root.Close()
-	dir, err := versionDir(root, r.Version(), true)
+	index, err := c.loadIndex()
 	if err != nil {
 		return "", err
 	}
-	defer dir.Close()
-	target := filepath.Join(c.cache, r.Version(), a.Name)
-	file := verifiedFile{target, digest, a.Size}
-	if info, err := dir.Lstat(a.Name); err == nil {
-		if !info.Mode().IsRegular() {
-			return "", ErrCache
+	file := verifiedFile{digest: digest, size: a.Size}
+	if e, ok := index[a.Name]; ok {
+		dir := filepath.Join(c.cache, e.Folder)
+		file.path, file.receipt = filepath.Join(dir, a.Name), e
+		if matchesCacheObject(dir, e.DirectoryID, true) && matchesCacheObject(file.path, e.FileID, false) {
+			err = file.verifyDisk(ctx)
+			if err == nil {
+				c.lastFile = file
+				return file.path, nil
+			}
+			if err == ErrLength || err == ErrChecksum {
+				// A fresh identity check on the deletion handle protects
+				// a replacement that arrived during the digest read.
+				if removeOwned(file.path, e.FileID, false) {
+					removeOwned(dir, e.DirectoryID, true)
+				}
+			}
+			return "", err
 		}
-		err = file.verifyDisk(ctx, target)
-		if err == nil {
-			c.lastFile = file
-			return target, nil
-		}
-		if err == ErrLength || err == ErrChecksum {
-			removeRegular(dir, a.Name)
-		}
-		return "", err
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", ErrCache
 	}
 
 	resp, err := c.get(ctx, a.URL)
@@ -312,21 +211,40 @@ func (c *Client) Download(ctx context.Context, r *Release, k Kind, progress func
 	if resp.ContentLength >= 0 && resp.ContentLength != a.Size {
 		return "", ErrLength
 	}
-	parent, err := dir.Open(".")
+	e, parent, err := c.reserve(r.Version())
 	if err != nil {
 		return "", ErrCache
 	}
-	defer parent.Close()
-	if err := file.receive(ctx, parent, resp.Body, progress); err != nil {
+	dir := filepath.Join(c.cache, e.Folder)
+	file.path = filepath.Join(dir, a.Name)
+	record := func(f *os.File) error {
+		e.FileID = cacheIdentity(f)
+		if e.FileID == "" {
+			return ErrCache
+		}
+		e.Pending = true
+		index[a.Name] = e
+		return c.saveIndex(index)
+	}
+	err = file.receive(ctx, parent, resp.Body, progress, record)
+	parent.Close()
+	if err != nil {
+		removeOwned(dir, e.DirectoryID, true)
 		return "", err
 	}
+	// If the final record cannot be saved, the durable pending record
+	// still binds the published object to this same file identity.
+	e.Pending = false
+	index[a.Name] = e
+	_ = c.saveIndex(index)
+	file.receipt = e
 	c.lastFile = file
-	return target, nil
+	return file.path, nil
 }
 
 // Keep both handles open through the disk readback and the atomic no-replace
 // operation. Neither publication nor cancellation reopens a partial by name.
-func (v verifiedFile) receive(ctx context.Context, parent *os.File, body io.Reader, progress func(int64, int64)) (err error) {
+func (v verifiedFile) receive(ctx context.Context, parent *os.File, body io.Reader, progress func(int64, int64), record func(*os.File) error) (err error) {
 	name := filepath.Base(v.path)
 	f, err := stagePackage(parent, name)
 	if err != nil {
@@ -341,6 +259,9 @@ func (v verifiedFile) receive(ctx context.Context, parent *os.File, body io.Read
 			err = ErrCache
 		}
 	}()
+	if err := record(f); err != nil {
+		return err
+	}
 	if err := verify(ctx, body, f, v.size, v.digest, progress); err != nil {
 		return err
 	}

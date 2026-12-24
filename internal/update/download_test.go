@@ -273,7 +273,8 @@ func TestPublishVerifiedFileOnce(t *testing.T) {
 func TestDownloadCacheCompetition(t *testing.T) {
 	for _, mode := range []string{"collision", "swap", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
-			c := New(t.TempDir(), t.TempDir(), "1.0.0", true)
+			dataDir, cacheDir := t.TempDir(), t.TempDir()
+			c := New(dataDir, cacheDir, "1.0.0", true)
 			c.transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, payload), nil })
 			r := testRelease()
 			target := filepath.Join(c.cache, r.Version(), r.Name(Portable))
@@ -374,6 +375,252 @@ func TestDownloadCacheCompetition(t *testing.T) {
 					t.Fatal("unexpected installable file")
 				}
 			}
+			if !locked {
+				checkOther := func() {
+					t.Helper()
+					b, err := os.ReadFile(competitor)
+					st, _ := os.Lstat(competitor)
+					if err != nil || string(b) != data || !os.SameFile(other, st) {
+						t.Fatal("lost competitor after retry or cleanup", err)
+					}
+				}
+				retry, err := c.Download(t.Context(), r, Portable, nil)
+				checkOther()
+				if err != nil || retry == competitor || filepath.Base(retry) != r.Name(Portable) || c.Reverify(t.Context(), retry) != nil {
+					t.Fatal("retry did not produce a verified package beside the competitor", err)
+				}
+				next := New(dataDir, cacheDir, "1.0.0", true)
+				next.Cleanup()
+				checkOther()
+				next.transport = roundTrip(func(*http.Request) (*http.Response, error) {
+					t.Fatal("lost verified cache entry on restart")
+					return nil, ErrNetwork
+				})
+				if reused, err := next.Download(t.Context(), r, Portable, nil); err != nil || reused != retry {
+					t.Fatal("cache not reused", err)
+				}
+				New(dataDir, cacheDir, r.Version(), true).Cleanup()
+				checkOther()
+				if _, err := os.Lstat(retry); !os.IsNotExist(err) {
+					t.Fatal("owned retry survived upgrade")
+				}
+			}
+		})
+	}
+}
+
+func TestCacheReplacedAfterDownload(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		retry      bool
+	}{
+		{"different-length", "user file", true},
+		{"wrong-digest", strings.ToUpper(payload), true},
+		{"same-content", payload, true},
+		{"upgrade-without-retry", payload, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir, cacheDir := t.TempDir(), t.TempDir()
+			r := testRelease()
+			start := func(version string) *Client {
+				c := New(dataDir, cacheDir, version, true)
+				c.transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, payload), nil })
+				return c
+			}
+			get := func(c *Client, k Kind) string {
+				t.Helper()
+				path, err := c.Download(t.Context(), r, k, nil)
+				if err != nil || c.Reverify(t.Context(), path) != nil {
+					t.Fatal("download or verification failed", err)
+				}
+				return path
+			}
+			c := start("1.0.0")
+			sibling := get(c, Portable)
+			path := get(c, Installed)
+			old, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := path + ".other"
+			if err := os.WriteFile(other, []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(other, old.ModTime(), old.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(other, path); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Reverify(t.Context(), path); err == nil {
+				t.Fatal("verified a substituted file for reveal")
+			}
+			replacement, err := os.Stat(path)
+			if err != nil || !os.SameFile(replacement, replacement) {
+				t.Fatal("cannot pin fixture identity", err)
+			}
+			check := func() {
+				t.Helper()
+				b, err := os.ReadFile(path)
+				st, _ := os.Lstat(path)
+				if err != nil || string(b) != tc.body || !os.SameFile(replacement, st) {
+					t.Fatal("replaced package was not preserved", err)
+				}
+			}
+			next := start("1.0.0")
+			next.Cleanup()
+			check()
+			owned := []string{sibling}
+			if tc.retry {
+				retry := get(next, Installed)
+				check()
+				if retry == path {
+					t.Fatal("adopted a replacement as an owned download")
+				}
+				owned = append(owned, retry)
+			}
+			start("2.0.0").Cleanup()
+			check()
+			for _, p := range owned {
+				if _, err := os.Stat(p); !os.IsNotExist(err) {
+					t.Fatal("owned package survived upgrade", p)
+				}
+			}
+		})
+	}
+}
+
+func TestCacheOccupiedPartial(t *testing.T) {
+	data, cache := t.TempDir(), t.TempDir()
+	c := New(data, cache, "1.0.0", true)
+	c.transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, payload), nil })
+	r := testRelease()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if _, err := c.Download(ctx, r, Installed, func(n, total int64) { cancel() }); err != context.Canceled {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(c.cache, r.Version())
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	partial := filepath.Join(dir, r.Name(Installed)+".part")
+	if err := os.WriteFile(partial, []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := New(data, cache, "1.0.0", true)
+	next.transport = c.transport
+	next.Cleanup()
+	path, err := next.Download(t.Context(), r, Installed, nil)
+	if err != nil || next.Reverify(t.Context(), path) != nil {
+		t.Fatal("occupied partial blocked retry", err)
+	}
+	New(data, cache, r.Version(), true).Cleanup()
+	if b, err := os.ReadFile(partial); err != nil || string(b) != "unrelated" {
+		t.Fatal("unowned partial changed", err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("owned package survived cleanup")
+	}
+}
+
+func TestCacheDirectorySubstituted(t *testing.T) {
+	data, cache := t.TempDir(), t.TempDir()
+	c := New(data, cache, "1.0.0", true)
+	c.transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, payload), nil })
+	r := testRelease()
+	path, err := c.Download(t.Context(), r, Installed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir+".old", filepath.Base(path)), path); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Reverify(t.Context(), path); err == nil {
+		t.Fatal("accepted a replacement parent")
+	}
+	New(data, cache, r.Version(), true).Cleanup()
+	if b, err := os.ReadFile(path); err != nil || string(b) != payload {
+		t.Fatal("deleted through a replacement parent", err)
+	}
+}
+
+func TestCacheInterruptedStage(t *testing.T) {
+	for _, mode := range []string{"unfinished", "substituted", "published"} {
+		t.Run(mode, func(t *testing.T) {
+			data, cache := t.TempDir(), t.TempDir()
+			c := New(data, cache, "1.0.0", true)
+			r := testRelease()
+			name := r.Name(Portable)
+			e, dir, err := c.reserve(r.Version())
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := stagePackage(dir, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Pending = true
+			e.FileID = cacheIdentity(f)
+			if err := c.saveIndex(cacheIndex{name: e}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(f, payload); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "published" {
+				if err := publishPackage(f, dir, name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Simulate process exit before the deferred discard or final receipt.
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			dir.Close()
+			target := filepath.Join(c.cache, e.Folder, name)
+			partial := target + ".part"
+			if mode == "substituted" {
+				if runtime.GOOS == "windows" {
+					if err := os.Rename(partial, partial+".old"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(partial, []byte(payload), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next := New(data, cache, "1.0.0", true)
+			next.Cleanup()
+			switch mode {
+			case "unfinished":
+				if _, err := os.Lstat(partial); !os.IsNotExist(err) {
+					t.Fatal("owned partial survived restart")
+				}
+			case "substituted":
+				if b, err := os.ReadFile(partial); err != nil || string(b) != payload {
+					t.Fatal("replacement partial lost", err)
+				}
+			case "published":
+				next.transport = roundTrip(func(*http.Request) (*http.Response, error) {
+					t.Fatal("redownload after publication")
+					return nil, ErrNetwork
+				})
+				if path, err := next.Download(t.Context(), r, Portable, nil); err != nil || path != target {
+					t.Fatal("published file lost", err)
+				}
+				New(data, cache, r.Version(), true).Cleanup()
+				if _, err := os.Lstat(target); !os.IsNotExist(err) {
+					t.Fatal("owned package survived upgrade")
+				}
+			}
 		})
 	}
 }
@@ -439,14 +686,14 @@ func TestCancelRetryCacheCleanup(t *testing.T) {
 	if _, err := os.Stat(name); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(partial); !os.IsNotExist(err) {
-		t.Fatal("stale partial")
+	if data, err := os.ReadFile(partial); err != nil || string(data) != "keep" {
+		t.Fatal("deleted an unrelated file matching the partial name", err)
 	}
 	New(root, root, "2.0.0", true).Cleanup()
 	if _, err := os.Stat(name); !os.IsNotExist(err) {
 		t.Fatal("old update retained")
 	}
-	for _, path := range []string{other, unrelated} {
+	for _, path := range []string{other, unrelated, partial} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatal("removed unrelated file")
 		}
