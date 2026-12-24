@@ -379,3 +379,32 @@ func TestFindDenseWrappedHistory(t *testing.T) {
 		t.Fatal("navigation across repeated lines skipped the adjacent row")
 	}
 }
+
+func TestFindManualScrollWithOutput(t *testing.T) {
+	_, tab, w := reflowSearchWindow(t)
+	term := tab.term
+	term.Feed([]byte(strings.Repeat("hit\r\n", 120)))
+	w.Frame()
+	w.Type("hit")
+	w.Frame()
+	jumpClick(t, w, "Aa")
+	term.ScrollToRow(10)
+	for _, line := range []string{"other", "another"} {
+		term.Feed([]byte(line + "\r\n"))
+		w.Advance(300 * time.Millisecond)
+		w.Frame()
+		if term.Viewport().Top != 10 || !w.HasExactText("1 / 120") {
+			t.Fatal("output overrode manual scroll or changed selection", term.Viewport().Top)
+		}
+	}
+	term.Feed([]byte("hit\r\n"))
+	w.Advance(300 * time.Millisecond)
+	w.Frame()
+	if term.Viewport().Top != 10 || !w.HasExactText("2 / 121") {
+		t.Fatal("manual scroll lost on new match")
+	}
+	jumpClick(t, w, "Next match")
+	if !term.Viewport().AtBottom || !w.HasExactText("3 / 121") {
+		t.Fatal("navigation changed after live scroll")
+	}
+}

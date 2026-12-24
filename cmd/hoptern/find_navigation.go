@@ -109,6 +109,8 @@ type findNavigation struct {
 	nativeTotal  int
 	seen         findOutput
 	digest       uint64
+	textBytes    int
+	manual       bool
 	dirty        bool
 }
 
@@ -136,10 +138,10 @@ func (n *findNavigation) resized() bool {
 // Appending changes the newest-first number. Eviction changes the row
 // even if the same number of matches remains. A scrolled-back viewport
 // follows surviving output, so its shift also disambiguates repeated lines.
-func (n *findNavigation) anchor(v terminal.Viewport) (int, uint64) {
+func (n *findNavigation) anchor(v terminal.Viewport, appended bool) (int, uint64) {
 	old := len(n.hits) - n.selected
 	pos := old
-	if v.Cols == n.seen.Cols && v.Rows == n.seen.Rows && v.Top < n.seen.Top {
+	if !appended && !n.manual && v.Cols == n.seen.Cols && v.Rows == n.seen.Rows && v.Top < n.seen.Top {
 		dropped := n.seen.Top - v.Top
 		pos -= sort.Search(len(n.hits), func(i int) bool { return int(n.hits[i].row) >= dropped })
 	}
@@ -170,6 +172,17 @@ func (n *findNavigation) refresh() bool {
 	n.dirty = false
 	text := n.term.Text()
 	digest := maphash.String(findLineSeed, text)
+	// Compare the previous contents against the prefix of the new buffer.
+	// Scrolling and new output can arrive within the same refresh interval.
+	// A retained prefix means a change in Top alone cannot prove eviction.
+	sameGrid := state.Cols == n.cols && state.Rows == n.height
+	appended := sameGrid && state.Total >= n.seen.Total && len(text) > n.textBytes &&
+		maphash.String(findLineSeed, text[:n.textBytes]) == n.digest
+	if !sameGrid {
+		n.manual = false
+	} else if state.Top != n.seen.Top && (appended || digest == n.digest && state.cycle == n.seen.cycle) {
+		n.manual = !(state.AtBottom && n.seen.AtBottom)
+	}
 	// A change in Top alone can be either eviction or a user scrolling.
 	// Leave a manually moved viewport alone when its history is unchanged.
 	if state.Cols == n.cols && state.Rows == n.height && digest == n.digest &&
@@ -183,7 +196,7 @@ func (n *findNavigation) refresh() bool {
 	var key uint64
 	retain := len(n.hits) > 0
 	if retain {
-		pos, key = n.anchor(state.Viewport)
+		pos, key = n.anchor(state.Viewport, appended)
 	}
 	n.hits = findRows(n.term, text, n.query, !n.exact, n.hits)
 	if retain {
@@ -193,7 +206,7 @@ func (n *findNavigation) refresh() bool {
 		n.selected += max(0, len(n.hits)-n.nativeTotal)
 		n.nativeTotal = 0
 	}
-	n.seen, n.digest = state, digest
+	n.seen, n.digest, n.textBytes = state, digest, len(text)
 	n.cols, n.height = state.Cols, state.Rows
 	return true
 }
@@ -202,7 +215,10 @@ func (n *findNavigation) seek(step int) string {
 	updated := n.refresh()
 	total := len(n.hits)
 	n.selected = min(max(1, n.selected), total)
-	if total > 0 && (updated || step != 0) {
+	if step != 0 {
+		n.manual = false
+	}
+	if total > 0 && (updated && !n.manual || step != 0) {
 		n.selected = 1 + (n.selected-1+step+total)%total
 		top := max(0, min(int(n.hits[total-n.selected].row)-n.height/2, n.seen.Total-n.height))
 		if top != n.seen.Top {
