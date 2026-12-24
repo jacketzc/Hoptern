@@ -141,7 +141,9 @@ func (n *findNavigation) resized() bool {
 func (n *findNavigation) anchor(v terminal.Viewport, appended bool) (int, uint64) {
 	old := len(n.hits) - n.selected
 	pos := old
-	if !appended && !n.manual && v.Cols == n.seen.Cols && v.Rows == n.seen.Rows && v.Top < n.seen.Top {
+	// A manual viewport still follows retained rows on later eviction.
+	// Only suppress recentering in seek, never the identity adjustment.
+	if !appended && v.Cols == n.seen.Cols && v.Rows == n.seen.Rows && v.Top < n.seen.Top {
 		dropped := n.seen.Top - v.Top
 		pos -= sort.Search(len(n.hits), func(i int) bool { return int(n.hits[i].row) >= dropped })
 	}

@@ -408,3 +408,35 @@ func TestFindManualScrollWithOutput(t *testing.T) {
 		t.Fatal("navigation changed after live scroll")
 	}
 }
+
+func TestFindEvictionAfterManualScroll(t *testing.T) {
+	_, tab, _ := reflowSearchWindow(t)
+	term := tab.term
+	term.Feed([]byte(strings.Repeat("hit\r\n", 6000)))
+	n := findNavigation{term: term, query: "hit", selected: 200}
+	if n.seek(0) != "200 / 6000" {
+		t.Fatal("fixture")
+	}
+	term.ScrollToRow(4000)
+	n.seek(0)
+	before := term.Viewport()
+	lines := 0
+	for lines < 30000 && term.Viewport().Total == before.Total+lines {
+		term.Feed([]byte(strings.Repeat("tail\r\n", 1024)))
+		lines += 1024
+	}
+	term.Feed([]byte("hit\r\n"))
+	after := term.Viewport()
+	dropped := before.Total + lines + 1 - after.Total
+	if dropped <= 0 || dropped >= before.Top || after.Top != before.Top-dropped {
+		t.Fatal("expected history eviction")
+	}
+	if got := n.seek(0); got != fmt.Sprintf("201 / %d", 6001-dropped) || term.Viewport().Top != after.Top {
+		t.Fatal("lost identical match after manual scroll", got, dropped)
+	}
+	n.seek(1)
+	v := term.Viewport()
+	if v.Top+v.Rows/2 != 5799-dropped {
+		t.Fatal("wrong next occurrence")
+	}
+}
