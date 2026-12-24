@@ -14,6 +14,12 @@ import (
 
 func reflowSearchWindow(t *testing.T) (*app, *tab, *ui.Tester) {
 	t.Helper()
+	a, tab, w, _ := reflowSearchStream(t)
+	return a, tab, w
+}
+
+func reflowSearchStream(t *testing.T) (*app, *tab, *ui.Tester, net.Conn) {
+	t.Helper()
 	if os.Getenv("MYGO_GHOSTTY_VT") == "" {
 		t.Skip("needs verified native library")
 	}
@@ -29,7 +35,7 @@ func reflowSearchWindow(t *testing.T) (*app, *tab, *ui.Tester) {
 	w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
 	w.Frame()
 	w.Frame()
-	return a, tab, w
+	return a, tab, w, peer
 }
 
 func TestFindExactWrappedReflow(t *testing.T) {
@@ -179,6 +185,167 @@ func TestFindNativeIdleReflow(t *testing.T) {
 	}
 }
 
+func TestFindLiveReflow(t *testing.T) {
+	for _, mode := range []string{"native", "exact"} {
+		for _, output := range []string{"append", "evict"} {
+			t.Run(mode+"/"+output, func(t *testing.T) {
+				a, tab, w := reflowSearchWindow(t)
+				term := tab.term
+				cols, _ := term.Size()
+				var history strings.Builder
+				if output == "evict" {
+					history.WriteString(strings.Repeat("padding\r\n", 4000))
+				}
+				for i := range 41 {
+					if output == "evict" && i == 1 {
+						// Leave room to evict one match without losing its successors.
+						history.WriteString(strings.Repeat("gap\r\n", 2000))
+					}
+					fmt.Fprintf(&history, "%s\r\nHit-%03d\r\n", strings.Repeat("a", cols+1), i)
+				}
+				term.Feed([]byte(history.String()))
+				w.Frame()
+				w.Type("Hit")
+				mappingWait(t, w, func() bool {
+					w.Advance(10 * time.Millisecond)
+					return term.SearchStatus().Total == 41 && !term.SearchStatus().Searching
+				})
+				if mode == "exact" {
+					jumpClick(t, w, "Aa")
+				}
+				for range 20 {
+					jumpClick(t, w, "Next match")
+				}
+				a.sidebar.Set(false)
+				first := 0
+				check := func(id, total int) {
+					t.Helper()
+					for range 6 {
+						w.Advance(50 * time.Millisecond)
+						w.Frame()
+					}
+					if !w.HasExactText(fmt.Sprintf("%d / %d", total-id, total-first)) {
+						t.Fatalf("wrong ordinal for occurrence %d of %d", id, total)
+					}
+					if !strings.Contains(term.RowText(term.Viewport().Rows/2), fmt.Sprintf("Hit-%03d", id)) {
+						t.Fatalf("lost occurrence %d of %d", id, total)
+					}
+				}
+				check(20, 41)
+				total := 41
+				if output == "append" {
+					for range 3 {
+						term.Feed(fmt.Appendf(nil, "Hit-%03d\r\n", total))
+						total++
+						check(20, total)
+					}
+				} else {
+					// Drop only older padding, leaving exactly the same matches.
+					before := term.Viewport()
+					lines := 0
+					for lines < 30000 && term.Viewport().Total == before.Total+lines {
+						term.Feed([]byte(strings.Repeat("tail\r\n", 1024)))
+						lines += 1024
+					}
+					dropped := before.Total + lines - term.Viewport().Total
+					if dropped <= 0 || dropped >= before.Top {
+						t.Fatalf("fixture needs eviction before the selected row, dropped %d", dropped)
+					}
+					t.Logf("evicted %d rows with unchanged match count", dropped)
+					check(20, total)
+				}
+				jumpClick(t, w, "Next match")
+				check(19, total)
+				if output == "evict" {
+					// Replace the oldest match in the same update. The count
+					// stays constant while both the row and ordinal change.
+					current := term.Text()
+					oldest := strings.Index(current, "Hit-000")
+					if oldest < 0 {
+						t.Fatal("oldest match evicted too early")
+					}
+					lines := strings.Count(current[:oldest], "\n") + 500
+					term.Feed([]byte(strings.Repeat("tail\r\n", lines)))
+					term.Feed(fmt.Appendf(nil, "Hit-%03d\r\n", total))
+					first++
+					total++
+					if current := term.Text(); strings.Contains(current, "Hit-000") || !strings.Contains(current, "Hit-001") {
+						t.Fatal("fixture did not replace just the oldest match")
+					}
+					check(19, total)
+				}
+				// A new result and navigation may arrive in the same frame.
+				term.Feed(fmt.Appendf(nil, "Hit-%03d\r\n", total))
+				total++
+				jumpClick(t, w, "Previous match")
+				check(20, total)
+				chooseWorkspaceLayout(t, a, w, "Classic", "Apply")
+				jumpClick(t, w, "Connections")
+				check(20, total)
+				jumpClick(t, w, "Previous match")
+				check(21, total)
+			})
+		}
+	}
+}
+
+func TestFindLivePartialLine(t *testing.T) {
+	a, tab, w, peer := reflowSearchStream(t)
+	term := tab.term
+	term.Feed([]byte("Match older\r\n" + strings.Repeat("padding\r\n", 100) +
+		"Match selected\r\n" + strings.Repeat("tail\r\n", 100)))
+	w.Frame()
+	w.Type("Match")
+	w.Frame()
+	jumpClick(t, w, "Aa")
+	a.sidebar.Set(false)
+	for range 4 {
+		w.Frame()
+	}
+	// Two reads complete a match without changing the cursor row or
+	// the number of rows. The cursor is outside the current viewport.
+	if err := peer.SetWriteDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"Ma", "tch new"} {
+		if _, err := peer.Write([]byte(part)); err != nil {
+			t.Fatal(err)
+		}
+		w.Advance(150 * time.Millisecond)
+	}
+	mappingWait(t, w, func() bool {
+		w.Advance(100 * time.Millisecond)
+		return w.HasExactText("2 / 3")
+	})
+	if !strings.Contains(term.RowText(term.Viewport().Rows/2), "selected") {
+		t.Fatal("partial output moved the selected match")
+	}
+	jumpClick(t, w, "Previous match")
+	if !term.Viewport().AtBottom {
+		t.Fatal("new match omitted from navigation")
+	}
+}
+
+func TestFindManualScroll(t *testing.T) {
+	_, tab, w := reflowSearchWindow(t)
+	term := tab.term
+	term.Feed([]byte(strings.Repeat("hit\r\n", 120)))
+	w.Frame()
+	w.Type("hit")
+	w.Frame()
+	jumpClick(t, w, "Aa")
+	term.ScrollToRow(10)
+	w.Advance(300 * time.Millisecond)
+	w.Frame()
+	if term.Viewport().Top != 10 || !w.HasExactText("1 / 120") {
+		t.Fatal("search refresh mistook manual scrolling for eviction")
+	}
+	jumpClick(t, w, "Next match")
+	if !term.Viewport().AtBottom || !w.HasExactText("2 / 120") {
+		t.Fatal("navigation changed after manual scrolling")
+	}
+}
+
 func TestFindDenseWrappedHistory(t *testing.T) {
 	_, tab, w := reflowSearchWindow(t)
 	term := tab.term
@@ -200,5 +367,15 @@ func TestFindDenseWrappedHistory(t *testing.T) {
 		if v.Top+v.Rows/2 != 2+1250+tc.offset || int(n.hits[len(n.hits)-n.selected].col) != tc.col {
 			t.Fatal("wrong location after wide characters or multiple hits on one row")
 		}
+	}
+	// All 2,500 matching lines are identical. A new identical line moves
+	// the ordinal by 40 without moving the selected row or column.
+	top := term.Viewport().Top
+	term.Feed([]byte(strings.Repeat("Xx", 20) + "\r\n"))
+	if n.seek(0) != "50039 / 100040" || term.Viewport().Top != top || n.hits[len(n.hits)-n.selected].col != 1 {
+		t.Fatal("repeated line changed the selected occurrence")
+	}
+	if n.seek(1) != "50040 / 100040" || n.seek(1) != "50041 / 100040" || term.Viewport().Top != top-1 {
+		t.Fatal("navigation across repeated lines skipped the adjacent row")
 	}
 }

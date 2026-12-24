@@ -2,22 +2,28 @@ package main
 
 import (
 	"fmt"
+	"hash/maphash"
 	"math"
+	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
-// A match retains only coordinates. A negative column means the grid
-// contains variable-width text, so mark the row instead of guessing cells.
+// Identify an occurrence by its unwrapped line and offset. The process-local
+// hash lets us relocate it without keeping a copy of terminal content.
+var findLineSeed = maphash.MakeSeed()
+
 type findHit struct {
 	row, col int32
+	key      uint64
 }
 
 func exactRows(term *terminal.Terminal, q string) []findHit {
-	return findRows(term, q, false)
+	return findRows(term, term.Text(), q, false, nil)
 }
 
 // Match Ghostty's ASCII-only folding without changing byte offsets.
@@ -32,19 +38,22 @@ func foldFindASCII(s string) string {
 
 // Text joins soft wraps so matches can span them. RowText reads every
 // cell separately, so consult the grid only for variable-width wraps.
-func findRows(term *terminal.Terminal, q string, fold bool) []findHit {
+func findRows(term *terminal.Terminal, text, q string, fold bool, matches []findHit) []findHit {
 	v := term.Viewport()
 	if q == "" || v.Cols == 0 || v.Rows == 0 {
 		return nil
 	}
-	text := term.Text()
 	if fold {
 		text, q = foldFindASCII(text), foldFindASCII(q)
 	}
-	var matches []findHit
+	matches = matches[:0]
 	row, top := 0, v.Top
 	for line := range strings.SplitSeq(text, "\n") {
 		off, next := 0, strings.Index(line, q)
+		var key uint64
+		if next >= 0 {
+			key = maphash.String(findLineSeed, line)
+		}
 		ascii := len(line) == utf8.RuneCountInString(line)
 		for {
 			end := off + v.Cols
@@ -66,7 +75,7 @@ func findRows(term *terminal.Terminal, q string, fold bool) []findHit {
 				if ascii {
 					col = next - off
 				}
-				matches = append(matches, findHit{int32(row), int32(col)})
+				matches = append(matches, findHit{int32(row), int32(col), key + uint64(next)})
 				base := next + len(q)
 				next = strings.Index(line[base:], q)
 				if next >= 0 {
@@ -86,16 +95,37 @@ func findRows(term *terminal.Terminal, q string, fold bool) []findHit {
 	return matches
 }
 
-// Keep the ordinal, newest first, independent of the grid. Ghostty can
-// drop its selection on reflow. Its public API only steps, scrolling at
-// every step. Keep native highlights but seek directly for deep results.
+// Ghostty can drop its selection on reflow. Its public API only steps,
+// scrolling at every step. Keep native highlights but seek directly for
+// deep results. The toolbar counts from newest, hits from oldest.
 type findNavigation struct {
 	term         *terminal.Terminal
+	output       *loggedStream
 	query        string
 	exact        bool
 	cols, height int
 	selected     int
 	hits         []findHit
+	nativeTotal  int
+	seen         findOutput
+	digest       uint64
+	dirty        bool
+}
+
+type findOutput struct {
+	terminal.Viewport
+	cursor int
+	cycle  uint64
+}
+
+func (n *findNavigation) observe() findOutput {
+	var state findOutput
+	if n.output != nil {
+		state.cycle = n.output.readCycle.Load()
+	}
+	state.Viewport = n.term.Viewport()
+	state.cursor, _ = n.term.CursorRow()
+	return state
 }
 
 func (n *findNavigation) resized() bool {
@@ -103,20 +133,83 @@ func (n *findNavigation) resized() bool {
 	return x != n.cols || y != n.height
 }
 
-func (n *findNavigation) seek(step int) string {
-	if n.hits == nil || n.resized() {
-		n.cols, n.height = n.term.Size()
-		if n.exact {
-			n.hits = exactRows(n.term, n.query)
-		} else {
-			n.hits = findRows(n.term, n.query, true)
+// Appending changes the newest-first number. Eviction changes the row
+// even if the same number of matches remains. A scrolled-back viewport
+// follows surviving output, so its shift also disambiguates repeated lines.
+func (n *findNavigation) anchor(v terminal.Viewport) (int, uint64) {
+	old := len(n.hits) - n.selected
+	pos := old
+	if v.Cols == n.seen.Cols && v.Rows == n.seen.Rows && v.Top < n.seen.Top {
+		dropped := n.seen.Top - v.Top
+		pos -= sort.Search(len(n.hits), func(i int) bool { return int(n.hits[i].row) >= dropped })
+	}
+	return pos, n.hits[old].key
+}
+
+// A resize can discard part of history too, without a comparable physical
+// row shift. Look for the closest surviving occurrence, falling back to the
+// nearest remaining position if the selected line itself is gone.
+func findRetainedIndex(hits []findHit, pos int, want uint64) int {
+	pos = max(0, min(pos, len(hits)-1))
+	for d := 0; d < len(hits); d++ {
+		if i := pos - d; i >= 0 && hits[i].key == want {
+			return i
+		}
+		if i := pos + d; d != 0 && i < len(hits) && hits[i].key == want {
+			return i
 		}
 	}
+	return pos
+}
+
+func (n *findNavigation) refresh() bool {
+	state := n.observe()
+	if !n.dirty && state == n.seen {
+		return false
+	}
+	n.dirty = false
+	text := n.term.Text()
+	digest := maphash.String(findLineSeed, text)
+	// A change in Top alone can be either eviction or a user scrolling.
+	// Leave a manually moved viewport alone when its history is unchanged.
+	if state.Cols == n.cols && state.Rows == n.height && digest == n.digest &&
+		(state.Top == n.seen.Top || state.cycle == n.seen.cycle) {
+		n.seen = state
+		return false
+	}
+	// Capture the old position before reusing the allocation for a busy
+	// terminal. No need to copy the whole result set on every update.
+	var pos int
+	var key uint64
+	retain := len(n.hits) > 0
+	if retain {
+		pos, key = n.anchor(state.Viewport)
+	}
+	n.hits = findRows(n.term, text, n.query, !n.exact, n.hits)
+	if retain {
+		n.selected = len(n.hits) - findRetainedIndex(n.hits, pos, key)
+	} else if n.nativeTotal > 0 {
+		// Output may arrive between native search and the first direct seek.
+		n.selected += max(0, len(n.hits)-n.nativeTotal)
+		n.nativeTotal = 0
+	}
+	n.seen, n.digest = state, digest
+	n.cols, n.height = state.Cols, state.Rows
+	return true
+}
+
+func (n *findNavigation) seek(step int) string {
+	updated := n.refresh()
 	total := len(n.hits)
 	n.selected = min(max(1, n.selected), total)
-	if total > 0 {
+	if total > 0 && (updated || step != 0) {
 		n.selected = 1 + (n.selected-1+step+total)%total
-		n.term.ScrollToRow(int(n.hits[total-n.selected].row) - n.height/2)
+		top := max(0, min(int(n.hits[total-n.selected].row)-n.height/2, n.seen.Total-n.height))
+		if top != n.seen.Top {
+			n.term.ScrollToRow(top)
+			v := n.term.Viewport()
+			n.seen.Top, n.seen.AtBottom = v.Top, v.AtBottom
+		}
 	}
 	return fmt.Sprintf("%d / %d", n.selected, total)
 }
@@ -175,7 +268,11 @@ func (n *findNavigation) moveNative(step int) bool {
 	} else if step < 0 {
 		n.term.SearchPrevious()
 	}
-	n.selected = n.term.SearchStatus().Selected
+	status := n.term.SearchStatus()
+	n.selected = status.Selected
+	if !status.Searching {
+		n.nativeTotal = status.Total
+	}
 	n.cols, n.height = n.term.Size()
 	return true
 }
@@ -207,7 +304,7 @@ func bindFindNavigation(t *tab, text *ui.Signal[string], exact *ui.Signal[bool])
 				view.DrawOver(nil)
 			}
 		})
-		n = findNavigation{term: t.term, query: q.text, exact: q.exact}
+		n = findNavigation{term: t.term, output: t.output, query: q.text, exact: q.exact}
 		t.exactFind = q.exact
 		direct.Set("")
 		if q.exact {
@@ -237,9 +334,26 @@ func bindFindNavigation(t *tab, text *ui.Signal[string], exact *ui.Signal[bool])
 		if direct.Peek() == "" {
 			move(0)
 		} else if now := n.term.SearchStatus(); !now.Searching && now.Total != len(n.hits) {
-			n.hits = nil
-			seek(0)
+			n.dirty = true
 		}
+	})
+	// OnSearch does not fire for exact mode or equal-count evictions.
+	// Coalesce live output and use the same check synchronously on a key.
+	c := ui.Current()
+	ui.Watch(func() bool { return text.Get() != "" && (exact.Get() || direct.Get() != "") }, func(active, _ bool) {
+		if !active {
+			return
+		}
+		var cancel func()
+		var refresh func()
+		refresh = func() {
+			if n.dirty || n.observe() != n.seen {
+				move(0)
+			}
+			cancel = c.After(100*time.Millisecond, refresh)
+		}
+		cancel = c.After(100*time.Millisecond, refresh)
+		ui.OnCleanup(func() { cancel() })
 	})
 	return move, func() string {
 		if count := direct.Get(); count != "" {
