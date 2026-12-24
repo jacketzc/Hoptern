@@ -336,3 +336,71 @@ func TestWorkspaceLayoutTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceLayoutWelcome(t *testing.T) {
+	for _, layout := range []string{layoutIslands, layoutClassic} {
+		t.Run(layout, func(t *testing.T) {
+			a, w := fixtureWindow(t)
+			a.data.Settings.WorkspaceLayout = layout
+			a.preferences()
+			find := func(label string) ui.Rect {
+				t.Helper()
+				r, ok := w.Find(label)
+				if !ok {
+					t.Fatal("missing", label)
+				}
+				return r
+			}
+			resize := func(width, height float32) {
+				w.Resize(width, height)
+				w.Frame()
+				w.Frame()
+			}
+
+			// The welcome group should share any additional height equally
+			// above and below, independent of the font and platform.
+			resize(800, 520)
+			small := find("Quick connect").Center()
+			resize(800, 820)
+			large := find("Quick connect").Center()
+			if dy := large.Y - small.Y; dy < 149 || dy > 151 {
+				t.Errorf("adding 300 DIP moved quick connect by %v", dy)
+			}
+			w.Scroll(large, 0, 500)
+			w.Frame()
+			if find("Quick connect").Center() != large {
+				t.Fatal("welcome scrolled despite fitting in the workspace")
+			}
+
+			a.data.Settings.Zoom = 200
+			a.preferences()
+			resize(800, 520)
+			area := find("Divider")
+			at := ui.Point{X: find("Quick connect").Center().X, Y: area.Center().Y}
+			w.Scroll(at, 0, -500)
+			w.Frame()
+			start := find("Quick connect")
+			w.Scroll(at, 0, 500)
+			w.Frame()
+			if find("Quick connect").Y >= start.Y {
+				t.Fatal("short workspace did not scroll")
+			}
+			// The sidebar also has a New connection action.
+			var last ui.Rect
+			for _, item := range w.AccessAll() {
+				if item.Name == "New connection" && item.Role == ui.RoleButton && item.Bounds.X > area.X {
+					last = item.Bounds
+				}
+			}
+			if last.Empty() {
+				t.Fatal("last welcome action is unreachable")
+			}
+			a.data.Settings.Zoom = 100
+			a.preferences()
+			resize(800, 820)
+			if find("Quick connect").Center() != large {
+				t.Fatal("welcome did not recenter after scrolling")
+			}
+		})
+	}
+}

@@ -485,7 +485,11 @@ func (a *app) workspace() {
 			return viewKey{t, t.term, a.data.Settings.RightPaste, a.keyText("find")}
 		}, func(key viewKey) {
 			t := key.tab
-			if t == nil || t.files != nil || t.mappingFilter != nil || t.globalQueue() {
+			if t == nil {
+				a.welcome()
+				return
+			}
+			if t.files != nil || t.mappingFilter != nil || t.globalQueue() {
 				a.workspacePage(t)
 				return
 			}
@@ -511,8 +515,6 @@ func (a *app) workspace() {
 func (a *app) workspacePage(t *tab) {
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll)).Children(func() {
 		switch {
-		case t == nil:
-			a.welcome()
 		case t.files != nil:
 			t.view = a.fileView(t).Style(s.MinHeight(400))
 		case t.mappingFilter != nil:
@@ -524,7 +526,10 @@ func (a *app) workspacePage(t *tab) {
 }
 
 func (a *app) welcome() {
-	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(250), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
+	// Center within the scroll viewport itself. A nested growing column
+	// would get unbounded height and size only to its contents.
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Overflow(s.Scroll),
+		s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
 		icon("hoptern", 64)
 		ui.Text("Hoptern").Style(s.FontWeight(s.Bold), s.FontSize(26))
 		ui.Text("Lightweight SSH Workspace").Style(s.TextColor(muted))
