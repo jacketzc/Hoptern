@@ -60,6 +60,13 @@ type BackupSettings struct {
 	WorkspaceLayout *string `json:",omitempty"`
 }
 
+func clonePreference[T any](v *T) *T {
+	if v == nil {
+		return nil
+	}
+	return new(*v)
+}
+
 func (p BackupSettings) apply(local Settings) Settings {
 	s := portableSettings(p.Settings)
 	s.EnterCopy, s.HistoryMiB, s.WorkspaceLayout = local.EnterCopy, local.HistoryMiB, local.WorkspaceLayout
@@ -254,6 +261,9 @@ func (b Backup) Subset(ids map[string]bool, prefix string, flatten bool) (Backup
 	if b.Preferences != nil {
 		s := *b.Preferences
 		s.Settings = portableSettings(s.Settings)
+		s.EnterCopy = clonePreference(s.EnterCopy)
+		s.HistoryMiB = clonePreference(s.HistoryMiB)
+		s.WorkspaceLayout = clonePreference(s.WorkspaceLayout)
 		out.Preferences = &s
 	}
 	if len(b.References) != 0 {
@@ -320,6 +330,9 @@ func DecodeBackup(raw []byte) (Backup, error) {
 	r := json.NewDecoder(bytes.NewReader(raw))
 	r.DisallowUnknownFields()
 	if !utf8.Valid(raw) || r.Decode(&b) != nil || r.Decode(new(any)) != io.EOF {
+		return Backup{}, Invalid
+	}
+	if b.Preferences != nil && json.Unmarshal(raw, &struct{ Preferences preferenceCheck }{}) != nil {
 		return Backup{}, Invalid
 	}
 	if _, err := b.validate(); err != nil {

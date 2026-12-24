@@ -51,6 +51,21 @@ type Settings struct {
 	Zoom, Points                             int
 }
 
+// encoding/json otherwise treats null as absent for both seeded scalars
+// and optional pointers. Check only the three fields that default on absence.
+type nonNullPreference struct{}
+
+func (*nonNullPreference) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		return Invalid
+	}
+	return nil
+}
+
+type preferenceCheck struct {
+	EnterCopy, HistoryMiB, WorkspaceLayout nonNullPreference
+}
+
 func validHistory(n int) bool      { return n >= 1 && n <= 500 }
 func validLayout(name string) bool { return name == "Islands" || name == "Classic" }
 
@@ -217,6 +232,9 @@ func Load(dir string) (Data, *os.File, error) {
 		}
 		input.Data, input.Settings.Settings = &saved, &saved.Settings
 		e = json.Unmarshal(b, &input)
+		if e == nil {
+			e = json.Unmarshal(b, &struct{ Settings preferenceCheck }{})
+		}
 		if e == nil {
 			saved.Settings.HideOnClose = trayDefault && saved.Settings.Tray
 			if input.Settings.HideOnClose != nil {

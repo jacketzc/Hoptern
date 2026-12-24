@@ -254,6 +254,9 @@ func TestBackupSubsetPlacement(t *testing.T) {
 		t.Fatal("prefix, filtering or empty group", err)
 	}
 	sub.Preferences.Keys["new"] = "changed"
+	*sub.Preferences.EnterCopy = false
+	*sub.Preferences.HistoryMiB = 500
+	*sub.Preferences.WorkspaceLayout = "Classic"
 	sub.Profiles[0].Name = "changed"
 	sub.Mappings[0].Name = "changed"
 	for _, prefix := range []string{"", "Imported"} {
@@ -442,5 +445,48 @@ func TestBackupWorkspacePreferences(t *testing.T) {
 				t.Fatal("connections changed preferences", err)
 			}
 		})
+	}
+}
+
+func TestNullWorkspacePreferences(t *testing.T) {
+	d := portableFixture(t)
+	for _, name := range []string{"EnterCopy", "HistoryMiB", "WorkspaceLayout"} {
+		for _, backup := range []bool{false, true} {
+			var value any = d
+			section := "Settings"
+			if backup {
+				value = d.Backup(BackupParts{Preferences: true})
+				section = "Preferences"
+			}
+			raw, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc map[string]any
+			if err = json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc[section].(map[string]any)[name] = nil
+			raw, err = json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if backup {
+				_, err = DecodeBackup(raw)
+			} else {
+				dir := t.TempDir()
+				if err = os.WriteFile(filepath.Join(dir, "profiles.json"), raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+				var lock *os.File
+				_, lock, err = Load(dir)
+				if lock != nil {
+					lock.Close()
+				}
+			}
+			if err == nil {
+				t.Error("accepted null", section, name)
+			}
+		}
 	}
 }
