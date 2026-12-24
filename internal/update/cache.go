@@ -116,13 +116,27 @@ func removeOwned(path, id string, directory bool) bool {
 	return actual != id || unlinkCacheObject(f, directory) == nil
 }
 
-func matchesCacheObject(path, id string, directory bool) bool {
+// A transient sharing or I/O error must not retire a receipt. Only a
+// confirmed absence or a different identity allows a new reservation.
+func probeCacheObject(path, id string, directory bool) (bool, error) {
 	f, err := openCacheObject(path, directory, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, ErrCache
 	}
 	defer f.Close()
-	return id != "" && cacheIdentity(f) == id
+	actual := cacheIdentity(f)
+	if actual == "" {
+		return false, ErrCache
+	}
+	return actual == id, nil
+}
+
+func matchesCacheObject(path, id string, directory bool) bool {
+	match, _ := probeCacheObject(path, id, directory)
+	return match
 }
 
 // Cleanup only visits recorded objects. An anonymous Linux download never
@@ -146,16 +160,26 @@ func (c *Client) Cleanup() {
 		}
 		dir := filepath.Join(c.cache, e.Folder)
 		path := filepath.Join(dir, name)
-		if matchesCacheObject(dir, e.DirectoryID, true) {
+		owned, err := probeCacheObject(dir, e.DirectoryID, true)
+		if err != nil {
+			continue
+		}
+		if owned {
 			if runtime.GOOS == "windows" && e.Pending && !removeOwned(path+".part", e.FileID, false) {
 				continue
 			}
-			if version > local && matchesCacheObject(path, e.FileID, false) {
-				// Publication completed just before an interruption.
-				e.Pending = false
-				index[name] = e
-				changed = true
-				continue
+			if version > local {
+				published, err := probeCacheObject(path, e.FileID, false)
+				if err != nil {
+					continue
+				}
+				if published {
+					// Publication completed just before an interruption.
+					e.Pending = false
+					index[name] = e
+					changed = true
+					continue
+				}
 			}
 			if version <= local && !removeOwned(path, e.FileID, false) {
 				continue

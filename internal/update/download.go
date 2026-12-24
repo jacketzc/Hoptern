@@ -186,7 +186,14 @@ func (c *Client) Download(ctx context.Context, r *Release, k Kind, progress func
 	if e, ok := index[a.Name]; ok {
 		dir := filepath.Join(c.cache, e.Folder)
 		file.path, file.receipt = filepath.Join(dir, a.Name), e
-		if matchesCacheObject(dir, e.DirectoryID, true) && matchesCacheObject(file.path, e.FileID, false) {
+		owned, err := probeCacheObject(dir, e.DirectoryID, true)
+		if owned {
+			owned, err = probeCacheObject(file.path, e.FileID, false)
+		}
+		if err != nil {
+			return "", err
+		}
+		if owned {
 			err = file.verifyDisk(ctx)
 			if err == nil {
 				c.lastFile = file
