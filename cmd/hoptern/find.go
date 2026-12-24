@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -70,108 +69,10 @@ func (a *app) closeMany(t *tab, right bool) {
 	}, nil)
 }
 
-// MyGo's native find folds ASCII. For exact case, inspect rendered rows in
-// viewport-sized pages. Keep the selected location, never terminal contents.
-func exactRows(term *terminal.Terminal, q string) []int {
-	var matches []int
-	v := term.Viewport()
-	if q == "" || v.Rows == 0 {
-		return nil
-	}
-	for base := 0; base < v.Total; base += v.Rows {
-		term.ScrollToRow(base)
-		top := term.Viewport().Top
-		for i := max(0, base-top); i < v.Rows && top+i < v.Total; i++ {
-			for range strings.Count(term.RowText(i), q) {
-				matches = append(matches, top+i)
-			}
-		}
-	}
-	term.ScrollToRow(v.Top)
-	return matches
-}
-
-// Ghostty can finish reflow with the same matches but no current one.
-// Remember the ordinal only for this query and only across a grid resize.
-// The public API steps one match at a time, so yield between small batches.
-func keepFindMatch(t *tab) *ui.FrameLoop {
-	term := t.term
-	var previous terminal.SearchStatus
-	var cols, rows int
-	restore := ui.OnFrame(func(ui.Frame) bool {
-		for range 32 {
-			now := term.SearchStatus()
-			if now.Searching {
-				return true
-			}
-			if now.Text != previous.Text || now.Total != previous.Total || now.Selected == previous.Selected {
-				return false
-			}
-			if previous.Selected <= previous.Total/2 {
-				term.SearchNext()
-			} else {
-				term.SearchPrevious()
-			}
-			if term.SearchStatus().Selected == now.Selected {
-				return false
-			}
-		}
-		return true
-	})
-	restore.Stop()
-	ui.Effect(func() {
-		t.matches.Get()
-		if restore.Running() {
-			return
-		}
-		now := term.SearchStatus()
-		x, y := term.Size()
-		if now.Selected == 0 && previous.Selected > 0 && now.Text == previous.Text && (x != cols || y != rows) {
-			cols, rows = x, y
-			restore.Start()
-			return
-		}
-		previous, cols, rows = now, x, y
-	})
-	return restore
-}
-
 func (a *app) findBar(t *tab) {
 	ui.Show(t.find, func() {
 		text, exact := ui.NewSignal(""), ui.NewSignal(false)
-		restore := keepFindMatch(t)
-		index := 0
-		var rows []int
-		move := func(step int) {
-			restore.Stop()
-			if !exact.Peek() {
-				if step > 0 {
-					t.term.SearchNext()
-				} else {
-					t.term.SearchPrevious()
-				}
-				return
-			}
-			if len(rows) > 0 {
-				index = (index + step + len(rows)) % len(rows)
-				t.term.ScrollToRow(max(0, rows[len(rows)-1-index]-t.term.Viewport().Rows/2))
-			}
-			t.matches.Set(fmt.Sprintf("%d / %d", min(index+1, len(rows)), len(rows)))
-		}
-		ui.Effect(func() {
-			restore.Stop()
-			q := text.Get()
-			t.exactFind = exact.Get()
-			if t.exactFind {
-				t.term.EndSearch()
-				rows = exactRows(t.term, q)
-				index = 0
-				move(0)
-			} else {
-				t.matches.Set("")
-				t.term.Search(q)
-			}
-		})
+		move, count := bindFindNavigation(t, text, exact)
 		closeFind := func() { t.find.Set(false); t.view.Focus() }
 		ui.OnCleanup(func() { t.exactFind = false; t.term.EndSearch(); t.find.Set(false) })
 		// Keep the existing 34 DIP slot above the terminal so the toolbar
@@ -206,7 +107,7 @@ func (a *app) findBar(t *tab) {
 					}
 					return true
 				}).Focus()
-				ui.Text(t.matches).Style(
+				ui.Text(count).Style(
 					s.Width(80), s.MaxWidth(s.Percent(21)), s.NoShrink(true), s.SingleLine(true),
 					s.TextAlign(s.Center), s.FontSize(12), s.TextColor(muted),
 				).TooltipTruncated()

@@ -250,8 +250,14 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 					}
 				}
 				data = data.Reconcile()
-				if store {
-					a.remember(data, q, input, problem, func(saved profile.Profile) { input = ""; finish(saved) })
+				if store || options.revealOnSave {
+					// A group draft must be durable before reveal or any follow-up.
+					// Session-only input stays with the editor.
+					var credential string
+					if store {
+						credential, input = input, ""
+					}
+					a.persistEditorProfile(data, q.ID, credential, problem, finish)
 					return
 				}
 				a.data = data
