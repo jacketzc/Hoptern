@@ -24,6 +24,8 @@ type app struct {
 	terminalEnter                    enterKeys
 	desktop                          desktopState
 	sidebarWidth, fileSplit          *ui.Signal[float32]
+	islands                          *ui.Signal[bool]
+	revealProfileID                  string
 	saveErr                          error
 	edits                            *editManager
 	runs                             map[string]*mappingRun

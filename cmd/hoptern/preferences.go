@@ -190,6 +190,10 @@ func (a *app) settings() {
 	lang := ui.NewSignal(map[bool]string{true: "中文", false: "English"}[pref.Language == "zh"])
 	themes := a.themeLabels()
 	theme := ui.NewSignal(themes[a.themeIndex()])
+	layout := ui.NewSignal(layoutIslands)
+	if pref.WorkspaceLayout == layoutClassic {
+		layout.Set(layoutClassic)
+	}
 	zoom, points := number(pref.Zoom), number(pref.Points)
 	args := ui.NewSignal("")
 	if len(pref.LocalArgs) > 0 {
@@ -218,6 +222,7 @@ func (a *app) settings() {
 					options []string
 				}{
 					{a.tr("语言", "Language"), lang, []string{"中文", "English"}}, {a.tr("界面主题", "Theme"), theme, themes},
+					{a.tr("工作区布局", "Workspace layout"), layout, []string{layoutIslands, layoutClassic}},
 					{a.tr("界面缩放 %", "UI zoom %"), zoom, []string{"75", "90", "100", "110", "125", "150", "175", "200"}},
 				} {
 					formRow(item.label, func() { ui.Select(item.v, item.options).Style(formControl(), s.Width(s.Fill)) })
@@ -353,6 +358,7 @@ func (a *app) settings() {
 				pref.CopySelection, pref.RightPaste, pref.TerminalCtrlK = copySel.Peek(), right.Peek(), ctrlK.Peek()
 				pref.Language = map[bool]string{true: "zh", false: "en"}[lang.Peek() == "中文"]
 				pref.Theme = themeModes[max(0, slices.Index(themes, theme.Peek()))]
+				pref.WorkspaceLayout = layout.Peek()
 				pref.Zoom, _ = strconv.Atoi(zoom.Peek())
 				pref.Points, _ = strconv.Atoi(points.Peek())
 				if autoUpdates.Peek() != a.updates.client.Automatic() {

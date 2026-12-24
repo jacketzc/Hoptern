@@ -44,10 +44,15 @@ func (check *setupCheck) hint(text string) {
 }
 
 func (a *app) editor(p profile.Profile) {
-	a.editProfile(p, false)
+	a.editProfile(p, profileEditorOptions{})
 }
 
-func (a *app) editProfile(p profile.Profile, removedJump bool) {
+type profileEditorOptions struct {
+	removedJump  bool
+	revealOnSave bool
+}
+
+func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 	if p.Port == 0 {
 		p.Port = 22
 	}
@@ -206,6 +211,9 @@ func (a *app) editProfile(p profile.Profile, removedJump bool) {
 				secret.Set("")
 				a.finish()
 				if save {
+					if options.revealOnSave {
+						a.revealProfileID = saved.ID
+					}
 					a.selected.Set(saved.ID)
 				}
 				if manage {
@@ -221,6 +229,15 @@ func (a *app) editProfile(p profile.Profile, removedJump bool) {
 					return
 				}
 				data = data.With(q, false)
+				if options.revealOnSave {
+					// Change only the draft snapshot until the save succeeds.
+					data.Groups = slices.Clone(data.Groups)
+					for i, g := range data.Groups {
+						if inGroup(q.Group, g.Path) {
+							data.Groups[i].Folded = false
+						}
+					}
+				}
 				if p.ID != "" {
 					targets := affectedJumpTargets(a.data, data, p.ID)
 					if approved != nil && (approved.jump != q || !slices.Equal(approved.targets, targets)) {
@@ -293,7 +310,7 @@ func (a *app) editProfile(p profile.Profile, removedJump bool) {
 				missingUser.mark(u.Element)
 				missingUser.hint(a.tr("请填写用户名", "Enter a username"))
 				a.routeField(p.ID, route, jump, host, missingRoute, missingJump)
-				if removedJump {
+				if options.removedJump {
 					ui.Show(func() bool { return route.Get() == "direct" }, func() {
 						ui.Text(a.tr("已移除 ProxyJump，当前为直连。如需跳板，请选择“通过跳板机”并指定已保存的档案。", "ProxyJump removed. Direct is selected. Choose Jump host to pick a saved profile.")).Style(s.TextColor(danger))
 					})

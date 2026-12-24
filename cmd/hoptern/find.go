@@ -91,12 +91,59 @@ func exactRows(term *terminal.Terminal, q string) []int {
 	return matches
 }
 
+// Ghostty can finish reflow with the same matches but no current one.
+// Remember the ordinal only for this query and only across a grid resize.
+// The public API steps one match at a time, so yield between small batches.
+func keepFindMatch(t *tab) *ui.FrameLoop {
+	term := t.term
+	var previous terminal.SearchStatus
+	var cols, rows int
+	restore := ui.OnFrame(func(ui.Frame) bool {
+		for range 32 {
+			now := term.SearchStatus()
+			if now.Searching {
+				return true
+			}
+			if now.Text != previous.Text || now.Total != previous.Total || now.Selected == previous.Selected {
+				return false
+			}
+			if previous.Selected <= previous.Total/2 {
+				term.SearchNext()
+			} else {
+				term.SearchPrevious()
+			}
+			if term.SearchStatus().Selected == now.Selected {
+				return false
+			}
+		}
+		return true
+	})
+	restore.Stop()
+	ui.Effect(func() {
+		t.matches.Get()
+		if restore.Running() {
+			return
+		}
+		now := term.SearchStatus()
+		x, y := term.Size()
+		if now.Selected == 0 && previous.Selected > 0 && now.Text == previous.Text && (x != cols || y != rows) {
+			cols, rows = x, y
+			restore.Start()
+			return
+		}
+		previous, cols, rows = now, x, y
+	})
+	return restore
+}
+
 func (a *app) findBar(t *tab) {
 	ui.Show(t.find, func() {
 		text, exact := ui.NewSignal(""), ui.NewSignal(false)
+		restore := keepFindMatch(t)
 		index := 0
 		var rows []int
 		move := func(step int) {
+			restore.Stop()
 			if !exact.Peek() {
 				if step > 0 {
 					t.term.SearchNext()
@@ -112,6 +159,7 @@ func (a *app) findBar(t *tab) {
 			t.matches.Set(fmt.Sprintf("%d / %d", min(index+1, len(rows)), len(rows)))
 		}
 		ui.Effect(func() {
+			restore.Stop()
 			q := text.Get()
 			t.exactFind = exact.Get()
 			if t.exactFind {

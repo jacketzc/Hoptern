@@ -126,6 +126,7 @@ func fontSizes() []string {
 
 func (a *app) preferences() {
 	p := a.data.Settings
+	a.islands.Set(p.WorkspaceLayout != layoutClassic)
 	a.language.Set(p.Language)
 	a.applyTransferSettings()
 	if a.w != nil {
