@@ -2,6 +2,9 @@ package main
 
 import "golang.org/x/sys/windows"
 
+// MyGo already reports the previous key state from WM_KEYDOWN bit 30.
+func (a *app) watchNativeEnter() {}
+
 func startupError(err error) {
 	msg, _ := windows.UTF16PtrFromString(err.Error())
 	title, _ := windows.UTF16PtrFromString("Hoptern")

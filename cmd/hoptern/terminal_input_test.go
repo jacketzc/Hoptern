@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -282,6 +283,205 @@ func TestTerminalEnterClipboard(t *testing.T) {
 	}
 	if w.Command("copy") {
 		t.Fatal("successful copy left selection")
+	}
+}
+
+func TestTerminalEnterControlFocus(t *testing.T) {
+	t.Run("close tab", func(t *testing.T) {
+		a, w := terminalFixture(t)
+		p := attachProbe(t, a, w, false, nil)
+		p.drag(t, w, 0)
+		w.KeyPress(0, ui.KeyEnter)
+		if err := w.Focus("Close tab"); err != nil {
+			t.Fatal(err)
+		}
+		w.KeyRepeat(0, ui.KeyEnter)
+		w.SetFocused(false)
+		w.SetFocused(true)
+		a.terminalEnter.nativePress(28, true)
+		w.KeyPress(0, ui.KeyEnter)
+		w.Type("\r")
+		w.KeyRelease(0, ui.KeyEnter)
+		if len(a.tabs) != 1 || a.current.Peek() != p.tab {
+			t.Fatal("copy repeat closed tab")
+		}
+		if a.terminalEnter.held != 0 || a.c.KeyDown(ui.KeyEnter) {
+			t.Fatal("release in control left Enter down")
+		}
+		if p.delta(t) != "" {
+			t.Fatal("copy reached shell")
+		}
+		w.Key(0, ui.KeyEnter)
+		if len(a.tabs) != 0 {
+			t.Fatal("independent Enter did not close tab")
+		}
+	})
+	t.Run("find", func(t *testing.T) {
+		a, w := terminalFixture(t)
+		p := attachProbe(t, a, w, true, nil)
+		p.drag(t, w, 0)
+		w.KeyPress(0, ui.KeyEnter)
+		p.find.Set(true)
+		w.Frame()
+		w.Frame()
+		if !w.Focused("Find in terminal") {
+			t.Fatal("find did not take focus")
+		}
+		w.Type("copy")
+		p.term.Feed([]byte("\r\n" + selectionSample))
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) && p.term.SearchStatus().Total != 2; {
+			w.Frame()
+			time.Sleep(time.Millisecond)
+		}
+		before := p.term.SearchStatus()
+		if before.Total != 2 {
+			t.Fatal("missing find results")
+		}
+		w.KeyRepeat(0, ui.KeyEnter)
+		w.KeyRelease(0, ui.KeyEnter)
+		if p.term.SearchStatus().Selected != before.Selected {
+			t.Fatal("copy repeat advanced search")
+		}
+		w.Key(0, ui.KeyEnter)
+		if p.term.SearchStatus().Selected == before.Selected || p.delta(t) != "" {
+			t.Fatal("independent find Enter changed")
+		}
+	})
+	t.Run("dialog", func(t *testing.T) {
+		a, w := terminalFixture(t)
+		p := attachProbe(t, a, w, false, nil)
+		p.drag(t, w, 0)
+		w.KeyPress(0, ui.KeyEnter)
+		a.quickDialog()
+		w.Frame()
+		w.Type("ssh://tester@127.0.0.1:2222")
+		w.KeyRepeat(0, ui.KeyEnter)
+		w.KeyRelease(0, ui.KeyEnter)
+		w.Frame()
+		if w.HasText("Connect once") {
+			t.Fatal("copy repeat submitted dialog")
+		}
+		w.Key(0, ui.KeyEnter)
+		w.Frame()
+		if !w.HasText("Connect once") || p.delta(t) != "" {
+			t.Fatal("independent dialog Enter changed")
+		}
+	})
+}
+
+func TestTerminalEnterGTKFocus(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		held, wayland bool
+	}{
+		{"X11 held", true, false}, {"X11 released outside", false, false},
+		{"Wayland held", true, true}, {"Wayland released outside", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, w := terminalFixture(t)
+			p := attachProbe(t, a, w, false, nil)
+			p.term.Feed([]byte("\x1b[>11u"))
+			w.Key(0, ui.KeyEnter)
+			control := p.delta(t)
+			p.drag(t, w, 0)
+			w.KeyPress(0, ui.KeyEnter)
+			w.SetFocused(false)
+			if tc.wayland {
+				keys := []uint32{42}
+				if tc.held {
+					keys = append(keys, 28)
+				}
+				array := enterWLArray{size: uintptr(len(keys)) * 4, data: &keys[0]}
+				a.terminalEnter.waylandEnter(&enterWLFocus{window: 17, keys: &array}, 17)
+			}
+			w.SetFocused(true)
+			if !tc.wayland {
+				event := enterXIDeviceEvent{window: 17, detail: 36}
+				if tc.held {
+					event.flags = 1 << 16
+				}
+				cookie := enterXCookie{enterXHeader: enterXHeader{kind: 35, extension: 42, eventType: 2}, data: &event}
+				a.terminalEnter.x11Press(&cookie, 42, 17)
+			}
+			if tc.held {
+				// GTK focus-out cleared MyGo's key tracker. Its first
+				// resumed down therefore arrives with Repeat == false.
+				w.KeyPress(0, ui.KeyEnter)
+				w.Type("\r")
+				w.KeyRepeat(0, ui.KeyEnter)
+				w.KeyRelease(0, ui.KeyEnter)
+			}
+			held := p.delta(t)
+			w.Key(0, ui.KeyEnter)
+			next := p.delta(t)
+			t.Logf("receiver bytes copy+focus transition=%d next=%d control=%d", len(held), len(next), len(control))
+			if held != "" || next != control || control == "" {
+				t.Fatal("focus transition leaked input or changed independent Enter")
+			}
+		})
+	}
+}
+
+func TestTerminalEnterNativeEvidence(t *testing.T) {
+	var cookie enterXCookie
+	var event enterXIDeviceEvent
+	if unsafe.Offsetof(cookie.data) != 48 || unsafe.Offsetof(event.detail) != 56 ||
+		unsafe.Offsetof(event.window) != 72 || unsafe.Offsetof(event.flags) != 120 {
+		t.Fatal("unexpected Xlib or XI2 amd64 layout")
+	}
+	k := enterKeys{held: mainEnter | keypadEnter}
+	event = enterXIDeviceEvent{window: 17, detail: 104, flags: 1 << 16}
+	cookie = enterXCookie{enterXHeader: enterXHeader{kind: 35, extension: 42, eventType: 2}, data: &event}
+	k.x11Press(&cookie, 42, 18)
+	k.x11Press(&cookie, 43, 17)
+	if k.resumed != 0 {
+		t.Fatal("accepted a different window or extension")
+	}
+	k.x11Press(&cookie, 42, 17)
+	if k.resumed != keypadEnter || !k.takeKey(keypadEnter, true, false) {
+		t.Fatal("missing XI2 keypad repeat")
+	}
+	event.flags = 0
+	k.x11Press(&cookie, 42, 17)
+	if k.takeKey(keypadEnter, true, false) {
+		t.Fatal("fresh keypad press swallowed")
+	}
+	codes := [...]uint32{96, 28}
+	keys := enterWLArray{size: unsafe.Sizeof(codes), data: &codes[0]}
+	focus := enterWLFocus{window: 17, keys: &keys}
+	k.waylandEnter(&focus, 18)
+	if k.resumed != 0 {
+		t.Fatal("accepted a different Wayland surface")
+	}
+	k.waylandEnter(&focus, 17)
+	if k.resumed != mainEnter || !k.takeKey(mainEnter, true, false) {
+		t.Fatal("Wayland entry must only resume a consumed press")
+	}
+	if k.resumed != 0 {
+		t.Fatal("reused evidence after the first resumed press")
+	}
+	k.waylandEnter(&focus, 17)
+	keys.size = 0
+	k.waylandEnter(&focus, 17)
+	if k.takeKey(mainEnter, true, false) {
+		t.Fatal("fresh main press swallowed")
+	}
+}
+
+func TestTerminalEnterWaylandDispatch(t *testing.T) {
+	k := enterKeys{held: keypadEnter}
+	// wl_argument is a union. A uint32 value leaves the other half
+	// unspecified on amd64.
+	args := [4]uintptr{0, 0, 1<<32 | 96, 1<<32 | 2}
+	k.waylandKey(&args)
+	if !k.takeKey(keypadEnter, true, false) {
+		t.Fatal("compositor repeat leaked")
+	}
+	k.waylandKey(&args)
+	args[3] = 1<<32 | 1
+	k.waylandKey(&args)
+	if k.takeKey(keypadEnter, true, false) {
+		t.Fatal("independent compositor press swallowed")
 	}
 }
 

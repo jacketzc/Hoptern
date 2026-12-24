@@ -57,6 +57,7 @@ func activeTool(name, label string, n int, active *ui.Signal[bool], click func()
 
 func (a *app) mount() {
 	a.c = ui.Current()
+	a.terminalEnter.watchWindow(a.c)
 	a.watchQueue()
 	layout := a.data.Layout
 	if !a.data.Settings.RestoreWindow {

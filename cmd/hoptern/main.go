@@ -158,6 +158,7 @@ func run() error {
 	mygo.App.SetWindowStateStore(a)
 	mygo.App.WhenReady(func() {
 		a.w = mygo.NewWindow(mygo.WindowOptions{StateKey: "main", Title: "Hoptern", Width: 1280, Height: 800, MinWidth: 800, MinHeight: 520, Content: ui.View(a.mount)})
+		a.watchNativeEnter()
 		a.w.OnClose(func(e *mygo.CloseEvent) {
 			e.PreventDefault()
 			a.closeWindow()

@@ -5,102 +5,85 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Both backends deliver KeyEnter with a distinct code for the keypad.
-// The window owns a consumed press since its release can go to another tab.
-// A fresh press always replaces stale state (release outside the window).
+// A copy starts only in a focused terminal. The window owns the rest of
+// the press, even when its tab is closed or another control takes focus.
+type enterKey uint8
+
+const (
+	mainEnter enterKey = 1 << iota
+	keypadEnter
+)
+
+func enterFor(key ui.Key, code ui.KeyCode) enterKey {
+	if code == ui.CodeNumpadEnter {
+		return keypadEnter
+	}
+	if key == ui.KeyEnter || code == ui.CodeEnter {
+		return mainEnter
+	}
+	return 0
+}
+
 type enterKeys struct {
-	main, keypad bool
-	text         *bool // which press can still produce Enter text
+	held enterKey
+	text enterKey
+	// GTK clears MyGo's repeat tracking on blur. Only backend evidence
+	// can distinguish a resumed hold from a fresh press after a lost up.
+	resumed enterKey
 }
 
-func (k *enterKeys) held(e ui.KeyEvent) *bool {
-	if e.Code == ui.CodeNumpadEnter {
-		return &k.keypad
+func (k *enterKeys) takeKey(key enterKey, down, repeat bool) bool {
+	if key == 0 {
+		return false
 	}
-	if e.Key == ui.KeyEnter || e.Code == ui.CodeEnter {
-		return &k.main
+	owned := k.held&key != 0
+	if down {
+		k.text = 0
+		if owned && (repeat || k.resumed&key != 0) {
+			k.resumed &^= key // the backend tracks repeats again after this down
+			k.text = key
+			return true
+		}
 	}
-	return nil
-}
-
-type terminalInput struct {
-	terminalClient
-	a         *app
-	tab       *tab
-	composing bool
+	k.held &^= key
+	k.text &^= key
+	k.resumed &^= key
+	return owned && !down
 }
 
 func (a *app) terminalView(t *tab) ui.Element {
 	view := terminal.View(t.term)
-	input := &terminalInput{terminalClient: mountedTerminalClient(t.term), a: a, tab: t}
-	return view.TextClient(input).OnKey(input.keyDown)
-}
-
-func (in *terminalInput) keyDown(e ui.KeyEvent) bool {
-	a, t := in.a, in.tab
-	keys := &a.terminalEnter
-	held := keys.held(e)
-	if held == nil {
-		return a.shortcut(e.Mods, e.Key)
-	}
-	keys.text = nil
-	if e.Repeat {
-		if *held {
-			keys.text = held
-			return true
+	client := mountedTerminalClient(t.term)
+	composing := false
+	view.ObserveInput(func(e ui.InputEvent) {
+		switch e.Kind {
+		case ui.InputCompose:
+			composing = e.Text != ""
+		case ui.InputText:
+			composing = false
 		}
-		return a.shortcut(e.Mods, e.Key)
-	}
-	*held = false
-	if e.Mods != 0 || !a.data.Settings.EnterCopy || in.composing || a.current.Peek() != t || a.modal.Peek() || a.openMenus > 0 || a.closing {
-		return a.shortcut(e.Mods, e.Key)
-	}
-	text := in.PrimarySelectionText()
-	if text == "" {
-		return false
-	}
-	*held = true
-	keys.text = held
-	a.c.WriteClipboardThen(text, func(err error) {
-		if err != nil {
-			a.notice.Set(failure(a.tr("无法写入剪贴板", "Could not write to the clipboard")))
-			return
+	}).OnFocusLeave(func() { composing = false })
+	return view.OnKey(func(e ui.KeyEvent) bool {
+		key := enterFor(e.Key, e.Code)
+		if key == 0 || e.Repeat || e.Mods != 0 || !a.data.Settings.EnterCopy || composing ||
+			a.current.Peek() != t || a.modal.Peek() || a.openMenus > 0 || a.closing {
+			return a.shortcut(e.Mods, e.Key)
 		}
-		if clearCopiedSelection(t.term, text) {
-			t.term.Feed(nil) // request a redraw without adding any output
+		text := client.PrimarySelectionText()
+		if text == "" {
+			return false
 		}
-	})
-	return true
-}
-
-func (in *terminalInput) KeyReleased(e ui.KeyEvent) bool {
-	keys := &in.a.terminalEnter
-	if held := keys.held(e); held != nil && *held {
-		*held = false
-		if keys.text == held {
-			keys.text = nil
-		}
+		a.terminalEnter.held |= key
+		a.terminalEnter.text = key
+		a.c.WriteClipboardThen(text, func(err error) {
+			if err != nil {
+				a.notice.Set(failure(a.tr("无法写入剪贴板", "Could not write to the clipboard")))
+				return
+			}
+			if clearCopiedSelection(t.term, text) {
+				t.term.Feed(nil) // request a redraw without adding any output
+			}
+		})
 		return true
-	}
-	return in.terminalClient.KeyReleased(e)
-}
-
-func (in *terminalInput) InsertText(text string, replace bool, from, to int) {
-	keys := &in.a.terminalEnter
-	if !in.composing && keys.text != nil && (text == "\r" || text == "\n" || text == "\r\n") {
-		return
-	}
-	keys.text = nil
-	in.composing = false
-	in.terminalClient.InsertText(text, replace, from, to)
-}
-
-func (in *terminalInput) Compose(text string, caret int, replace bool, from, to int) {
-	in.composing = text != ""
-	in.terminalClient.Compose(text, caret, replace, from, to)
-}
-
-func (in *terminalInput) EndComposition() {
-	in.composing = false
-	in.terminalClient.EndComposition()
+	})
 }
