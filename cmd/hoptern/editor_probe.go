@@ -39,6 +39,7 @@ func (r *probeRequest) active() bool {
 
 func (p *editorProbe) mount() {
 	ui.DialogFor(p.child, func(d *dialog, panel ui.Element) {
+		p.a.trackDialogPanel(panel)
 		panel.Style(s.Width(576), s.MaxWidth(s.Percent(96)), s.MaxHeight(s.Percent(95)), s.Padding(16), s.Gap(10), s.Radius(8))
 		d.build()
 	})

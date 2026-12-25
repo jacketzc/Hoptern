@@ -218,10 +218,13 @@ func (q authQuestion) render(a *app, dismiss func(), send func(authAnswer)) {
 	})
 	confirm := func() { ui.PrimaryButton(verb).OnClick(submit) }
 	if dismiss == nil {
-		a.actions(confirm)
+		cancel := a.actions(confirm)
+		if len(values) == 0 {
+			cancel.Focus()
+		}
 		return
 	}
-	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+	dialogButtons(ui.Row()).Style(s.Gap(6), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
 		cancel := ui.Button(a.tr("取消", "Cancel")).OnClick(dismiss)
 		if len(values) == 0 {
 			cancel.Focus()

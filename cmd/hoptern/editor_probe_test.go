@@ -42,7 +42,14 @@ func TestEditorProbeOwnsDraft(t *testing.T) {
 	if len(a.dialogs) != 2 || a.dialogs[0] != owner || !w.HasText("Target · ") || w.HasText("queued") {
 		t.Fatal("host confirmation displaced the editor or the queue")
 	}
-	jumpClick(t, w, "Trust and connect")
+	if !w.Focused("Cancel") {
+		t.Fatal("trust must default to cancel")
+	}
+	w.Key(0, ui.KeyRight)
+	if !w.Focused("Trust and connect") {
+		t.Fatal("nested authentication actions unreachable")
+	}
+	w.Key(0, ui.KeyEnter)
 	mappingWait(t, w, func() bool { return w.HasText("Connection test succeeded") })
 	if a.dialogs[0] != owner || !w.HasText("Effective 15 s") || len(a.saves) != 0 || len(a.data.Profiles) != 0 {
 		t.Fatal("test changed page, dialog, or saved data")
