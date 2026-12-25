@@ -255,7 +255,7 @@ func (a *app) settings() {
 				a.terminalEditor(term, points)
 				a.historyField(history)
 				formRow("", func() {
-					ui.Checkbox(enterCopy, a.tr("按 Enter 复制选中文本", "Press Enter to copy selected text"))
+					ui.Checkbox(enterCopy, a.tr("按 Enter 或 Shift+Enter 复制选中文本", "Copy selection with Enter or Shift+Enter"))
 				})
 				formRow("", func() { ui.Checkbox(copySel, a.tr("选中即复制", "Copy on selection")) })
 				formRow("", func() { ui.Checkbox(right, a.tr("右键粘贴", "Right click to paste")) })

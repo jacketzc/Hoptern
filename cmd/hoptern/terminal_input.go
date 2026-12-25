@@ -67,58 +67,17 @@ func (k *enterKeys) takeKey(key enterKey, down, repeat bool) bool {
 func (a *app) terminalView(t *tab) ui.Element {
 	view := terminal.View(t.term)
 	composing := false
-	// Shift can force a local selection when a remote program owns the
-	// mouse. Only the same continuous hold may carry through to Enter.
-	var start ui.Point
-	var shiftPress, shiftDrag bool
-	resetDrag := func() { shiftPress, shiftDrag = false, false }
-	ui.Effect(func() {
-		if a.c.Modifiers()&ui.Shift == 0 {
-			resetDrag()
-		}
-	})
-	view.OnPointer(func(e ui.PointerEvent) {
-		switch e.Kind {
-		case ui.PointerPress:
-			resetDrag()
-			shiftPress = e.Button == 0 && e.Mods == ui.Shift
-			start = e.Window
-		case ui.PointerMove:
-			if shiftPress && e.Button == 0 && e.Window != start {
-				shiftPress = false
-				shiftDrag = terminalSelecting(t.term)
-			}
-		case ui.PointerRelease:
-			shiftPress = false
-			if e.Mods&ui.Shift == 0 {
-				shiftDrag = false
-			}
-		case ui.PointerCancel:
-			resetDrag()
-		}
-	})
 	view.ObserveInput(func(e ui.InputEvent) {
 		switch e.Kind {
-		case ui.InputKeyDown:
-			if enterFor(e.Key, e.Code) == 0 && !e.Repeat {
-				resetDrag()
-			}
-		case ui.InputKeyUp:
-			if e.Code == ui.CodeShiftLeft || e.Code == ui.CodeShiftRight {
-				resetDrag()
-			}
 		case ui.InputCompose:
 			composing = e.Text != ""
 		case ui.InputText:
 			composing = false
 		}
-	}).OnFocusLeave(func() {
-		composing = false
-		resetDrag()
-	})
+	}).OnFocusLeave(func() { composing = false })
 	return view.OnKey(func(e ui.KeyEvent) bool {
 		key := enterFor(e.Key, e.Code)
-		copyMods := e.Mods == 0 || e.Mods == ui.Shift && shiftDrag
+		copyMods := e.Mods == 0 || e.Mods == ui.Shift
 		if key == 0 || e.Repeat || !copyMods || !a.data.Settings.EnterCopy || composing ||
 			a.current.Peek() != t || a.modal.Peek() || a.openMenus > 0 || a.closing {
 			return a.shortcut(e.Mods, e.Key)

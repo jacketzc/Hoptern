@@ -45,7 +45,7 @@ func TestTerminalHistoryPreferences(t *testing.T) {
 	a.settings()
 	w.Frame()
 	click("Terminal")
-	const checkbox = "Press Enter to copy selected text"
+	const checkbox = "Copy selection with Enter or Shift+Enter"
 	toggle := func() {
 		t.Helper()
 		if err := w.Focus(checkbox); err != nil {

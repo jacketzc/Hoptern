@@ -79,13 +79,6 @@ func (k *enterKeys) watchWindow(c *ui.Context) {
 	watchers.Set(reflect.Append(watchers, watch))
 }
 
-// MyGo keeps v on the UI thread. At the first move after a press, its
-// selecting flag distinguishes text selection from a scrollbar drag.
-func terminalSelecting(term *terminal.Terminal) bool {
-	v := reflect.ValueOf(term).Elem().FieldByName("v")
-	return !v.IsNil() && v.Elem().FieldByName("selecting").Bool()
-}
-
 // Check again under MyGo's VT lock before clearing after clipboard completion.
 func terminalSelection(term *terminal.Terminal, clearIf *string) (string, bool) {
 	t := reflect.ValueOf(term).Elem()
