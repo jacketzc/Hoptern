@@ -11,6 +11,18 @@ func (a *app) terminalMenu(t *tab) {
 	if a.w == nil || a.data.Settings.RightPaste {
 		return
 	}
+	t.view.ContextMenu(func(*ui.Menu) {
+		a.post(func() {
+			if a.current.Peek() != t || a.modal.Peek() {
+				return
+			}
+			t.view.Focus()
+			a.terminalPopup(t).Popup(a.w)
+		})
+	})
+}
+
+func (a *app) terminalPopup(t *tab) *mygo.Menu {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: a.tr("复制", "Copy"), Role: mygo.RoleCopy},
 		{Label: a.tr("粘贴", "Paste"), Role: mygo.RolePaste},
@@ -19,7 +31,7 @@ func (a *app) terminalMenu(t *tab) {
 		{Label: a.tr("查找", "Find") + "    " + a.keyText("find"), Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.post(func() {
 				if a.current.Peek() == t && !a.modal.Peek() {
-					t.find.Set(true)
+					t.openFind()
 				}
 			})
 		}},
@@ -35,13 +47,6 @@ func (a *app) terminalMenu(t *tab) {
 			}})
 		}
 	}
-	t.view.ContextMenu(func(*ui.Menu) {
-		a.post(func() {
-			if a.current.Peek() != t || a.modal.Peek() {
-				return
-			}
-			t.view.Focus()
-			menu.Popup(a.w)
-		})
-	})
+	a.nativePaneMenu(menu, t)
+	return menu
 }

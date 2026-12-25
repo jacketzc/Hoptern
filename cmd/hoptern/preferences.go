@@ -18,7 +18,7 @@ import (
 
 type command struct{ id, zh, en, key string }
 
-var commands = []command{
+var commands = slices.Concat([]command{
 	{"new", "新建连接", "New connection", "Ctrl+Shift+N"},
 	{"quick", "快速连接", "Quick connect", "Ctrl+Shift+Q"},
 	{"local", "本地终端", "Local terminal", "Ctrl+Shift+L"},
@@ -30,7 +30,7 @@ var commands = []command{
 	{"in", "放大界面", "Zoom in", "Ctrl+="},
 	{"out", "缩小界面", "Zoom out", "Ctrl+-"},
 	{"reset", "恢复界面", "Reset zoom", "Ctrl+0"},
-}
+}, paneCommands)
 
 // These bindings only apply while a file list has focus.
 var fileCommands = []command{
@@ -51,6 +51,9 @@ var fileCommands = []command{
 var allCommands = slices.Concat(commands, fileCommands)
 
 func binding(keys map[string]string, cmd command) ui.KeyShortcut {
+	if paneCommand(cmd.id) {
+		return paneBinding(keys, cmd)
+	}
 	raw := keys[cmd.id]
 	if raw == "" {
 		raw = cmd.key
@@ -75,6 +78,9 @@ func validateKeys(keys map[string]string) error {
 	seen := map[ui.KeyShortcut]bool{}
 	for _, cmd := range commands {
 		k := binding(keys, cmd)
+		if paneCommand(cmd.id) && k.IsZero() && keys[cmd.id] == "" {
+			continue
+		}
 		reserved := k.Mods == ui.Ctrl && (k.Key == ui.KeyC || k.Key == ui.KeyD || k.Key == ui.KeyZ) || k.Mods == ui.Ctrl|ui.Shift && (k.Key == ui.KeyC || k.Key == ui.KeyV || k.Key == ui.KeyEqual)
 		if k.IsZero() || k.Mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 || seen[k] || reserved {
 			return errors.New("shortcut conflict")
@@ -106,6 +112,9 @@ func (a *app) windowShortcuts() {
 		a.treeRev.Get()
 		for _, cmd := range commands {
 			k := binding(a.data.Settings.Keys, cmd)
+			if k.IsZero() {
+				continue
+			}
 			ui.Shortcut(k.Mods, k.Key, func() { a.shortcut(k.Mods, k.Key) })
 		}
 		if a.data.Settings.CloseWithCtrlW {
@@ -151,7 +160,7 @@ func (a *app) dispatchShortcut(e ui.KeyEvent, composing bool) bool {
 	}
 	for _, cmd := range commands {
 		k := binding(a.data.Settings.Keys, cmd)
-		if k.Key != key || k.Mods != mods {
+		if k.IsZero() || k.Key != key || k.Mods != mods {
 			continue
 		}
 		switch cmd.id {
@@ -169,13 +178,13 @@ func (a *app) dispatchShortcut(e ui.KeyEvent, composing bool) bool {
 			return a.closeShortcut(t, e, composing)
 		case "find":
 			if t != nil && t.term != nil {
-				t.find.Set(true)
+				t.openFind()
 			}
 		case "tree":
 			a.find()
 		case "next":
 			if len(a.tabs) > 0 {
-				a.current.Set(a.tabs[(slices.Index(a.tabs, t)+1)%len(a.tabs)])
+				a.selectTab(a.tabs[(slices.Index(a.tabs, t)+1)%len(a.tabs)])
 			}
 		case "in":
 			a.zoom(1)
@@ -183,6 +192,8 @@ func (a *app) dispatchShortcut(e ui.KeyEvent, composing bool) bool {
 			a.zoom(-1)
 		case "reset":
 			a.zoom(0)
+		default:
+			return a.runPaneCommand(cmd.id, t)
 		}
 		return true
 	}
@@ -335,7 +346,7 @@ func (a *app) settings() {
 				pref.Keys = map[string]string{}
 				for _, cmd := range allCommands {
 					key := keys[cmd.id].Peek()
-					if key.IsZero() {
+					if key.IsZero() && !paneCommand(cmd.id) {
 						problem.Set(a.tr("快捷键不能为空", "Shortcut required"))
 						return
 					}

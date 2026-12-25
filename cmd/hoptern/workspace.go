@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/assets"
@@ -303,55 +302,19 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 	})
 }
 
-// Preserve a usable close target on the selected tab even in a narrow strip.
-func tabWidths(space float32, count int) (active, other float32) {
-	if count < 1 || space <= 0 {
-		return 0, 0
-	}
-	equal := min(float32(200), space/float32(count))
-	if count == 1 || equal >= 76 {
-		return equal, equal
-	}
-	active = min(float32(76), space*.6)
-	return active, (space - active) / float32(count-1)
-}
-
-func (a *app) tabStrip() {
-	strip := ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Height(s.Fill))
-	size := strip.Size()
-	strip.Children(func() {
-		ui.Dynamic(func() {
-			a.revision.Get()
-			active, other := tabWidths(size.Get().Width, len(a.tabs))
-			current := a.current.Get()
-			for i, t := range a.tabs {
-				width := other
-				if t == current {
-					width = active
-				}
-				a.tabButton(t, i+1, width, t == current, i+1 < len(a.tabs))
-			}
-		})
-	})
-	ui.Show(func() bool {
-		a.revision.Get()
-		return len(a.tabs) > 1 && size.Get().Width < float32(len(a.tabs))*76
-	}, func() {
-		a.menuTool("chevron-down", a.tr("所有标签", "All tabs")).PopoverMenuButton(func(m *ui.Menu) {
-			for i, t := range a.tabs {
-				m.Item(fmt.Sprintf("%d  %s", i+1, t.description())).Radio(t == a.current.Peek()).OnClick(func() { a.current.Set(t) })
-			}
-		}, a.menuOptions())
-	})
-}
-
 func (a *app) menuTool(name, label string) ui.Element {
 	return ui.Themed(a.menuTheme).Style(s.Background(s.Transparent), s.TextColor(fg), s.Width(28), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected))).Tooltip(label).Children(func() { icon(name, 16) })
 }
 
 func (a *app) tabButton(t *tab, position int, width float32, active, divider bool) {
-	row := ui.Row().Style(s.Width(s.Px(width)), s.Height(tabHeight), s.Align(s.Center), s.Overflow(s.Clip))
-	if active {
+	islands := a.islands != nil && a.islands.Peek()
+	row := ui.Row().Style(s.Width(s.Px(width)), s.Height(tabHeight), s.Align(s.Center), s.Overflow(s.Clip), s.NoShrink(true))
+	if islands {
+		row.Style(s.Height(28), s.Radius(6), s.Background(bar), s.Hover(s.Background(border)))
+		if active {
+			row.Style(s.Background(selected), s.Hover(s.Background(selected)))
+		}
+	} else if active {
 		row.Style(s.Background(s.Palette.Background), s.BorderWidth(2, 0, 0, 0), s.BorderColor(accent))
 	} else {
 		row.Style(s.Hover(s.Background(selected)))
@@ -374,22 +337,34 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 			}
 		}
 	}
-	row.OnPointer(middleClose).OnDrop(func(from *tab, _ ui.Point) {
-		if moveTab(a.tabs, from, t) {
-			bump(a.revision)
-		}
-	}).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).OnHover(hover.Set).Children(func() {
-		title := t.description()
+	a.stripDrop(row, t)
+	a.groupLine(row, t.group)
+	row.OnPointer(middleClose).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).OnHover(hover.Set).Children(func() {
+		title := a.stripTitle(t)
+		double := false
 		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).Drag(t).OnPointer(middleClose).OnPointer(func(e ui.PointerEvent) {
 			// A direct press can precede the first hover frame. Keep the
 			// switch target stable until release or drag cancellation.
 			if e.Kind == ui.PointerPress {
+				double = e.Button == 0 && e.Clicks == 2
 				held.Set(true)
 			}
 			if e.Kind == ui.PointerRelease || e.Kind == ui.PointerCancel {
 				held.Set(false)
 			}
-		}).OnClick(func() { a.current.Set(t) }).Children(func() {
+		}).Focusable().Label(t.title()).OnKey(func(e ui.KeyEvent) bool {
+			if e.Mods == 0 && (e.Key == ui.KeyEnter || e.Key == ui.KeySpace) {
+				a.selectTab(t)
+				return true
+			}
+			return false
+		}).OnClick(func() {
+			if double && t.group != nil {
+				a.maximizePane(t)
+			} else {
+				a.selectTab(t)
+			}
+		}).Children(func() {
 			if width >= 110 {
 				symbol := "terminal"
 				if t.files != nil {
@@ -445,7 +420,7 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 				}).Children(func() { icon("x", 16) })
 			})
 		}
-		if divider && !active {
+		if !islands && divider && !active {
 			ui.Box().Style(s.Width(1), s.Height(18), s.Background(border))
 		}
 	})
@@ -462,50 +437,12 @@ func (a *app) workspace() {
 					if t.failed.Get() {
 						tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.reopen(t, true) })
 					}
-					a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.tabMenu(m, t) }, a.menuOptions())
+					a.menuTool("ellipsis", a.tr("更多", "More")).Label(a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.tabMenu(m, t) }, a.menuOptions())
 				}
 			})
 			a.menuTool("plus", a.tr("新建", "New")).KeepFocus().Label(a.tr("新建", "New")).PopoverMenuButton(a.newMenu, a.menuOptions())
 		})
-		// Background attaches and tab reordering update the strip. Keep the
-		// active view, input focus and search state until its own stream changes.
-		type viewKey struct {
-			tab        *tab
-			stream     *terminal.Terminal
-			rightPaste bool
-			findKey    string
-		}
-		ui.DynamicOn(func() viewKey {
-			a.revision.Get()
-			t := a.current.Get()
-			if t == nil {
-				return viewKey{}
-			}
-			return viewKey{t, t.term, a.data.Settings.RightPaste, a.keyText("find")}
-		}, func(key viewKey) {
-			t := key.tab
-			if t == nil {
-				a.welcome()
-				return
-			}
-			if t.files != nil || t.mappingFilter != nil || t.globalQueue() {
-				a.workspacePage(t)
-				return
-			}
-			if t.term != nil {
-				// Handle workspace keys before the terminal records a pending key.
-				// A tab switch may deliver the release to a different view.
-				a.findBar(t)
-				t.view = a.terminalView(t).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
-				a.terminalMenu(t)
-				t.view.Focus()
-			} else {
-				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(20)).Children(func() {
-					ui.Text(t.state)
-					ui.Show(t.failed, func() { ui.Button(a.tr("重连", "Reconnect")).OnClick(func() { a.reopen(t, true) }) })
-				})
-			}
-		})
+		a.workspaceContent()
 	})
 }
 
@@ -590,6 +527,7 @@ func (a *app) tabMenu(m *ui.Menu, t *tab) {
 			m.Item(a.tr("文件管理 · 请先保存档案", "Files · save profile first")).OnClick(func() { a.saveTemporary(t) })
 		}
 	}
+	a.paneMenu(m, t)
 	a.recordingMenu(m, t)
 	m.Item(a.tr("复制当前会话", "Duplicate session")).OnClick(func() { a.reopen(t, false) })
 	if t.local == nil {

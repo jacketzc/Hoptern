@@ -63,6 +63,7 @@ type app struct {
 	w                                *mygo.Window
 	closing                          bool
 	tabs                             []*tab
+	canvas                           ui.Element
 	current                          *ui.Signal[*tab]
 	revision, treeRev                *ui.Signal[int]
 	selectedRow                      *ui.Signal[treeRow]

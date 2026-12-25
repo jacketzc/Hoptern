@@ -26,6 +26,7 @@ type localConfig struct {
 	args      []string
 }
 type tab struct {
+	group         *paneGroup
 	output        *loggedStream
 	recording     *ui.Signal[bool]
 	mappingFilter *ui.Signal[string]
@@ -33,6 +34,7 @@ type tab struct {
 	files         *filePage
 	queueView     *queueView
 	exactFind     bool
+	findState     *paneFind
 	find          *ui.Signal[bool]
 	matches       *ui.Signal[string]
 	custom        string
@@ -139,6 +141,13 @@ func (t *tab) description() string {
 }
 
 func (a *app) reopen(t *tab, replace bool) {
+	a.reopenAt(t, replace, noEdge)
+}
+
+func (a *app) reopenAt(t *tab, replace bool, edge paneEdge) {
+	if !a.liveTab(t) {
+		return
+	}
 	if t.mappingFilter != nil || t.queueView != nil {
 		if replace && t.files != nil {
 			a.reconnectFiles(t)
@@ -149,8 +158,27 @@ func (a *app) reopen(t *tab, replace bool) {
 	if replace {
 		old = t
 	}
+	launch := func(p profile.Profile) {
+		if !a.liveTab(t) {
+			return
+		}
+		// Recheck after any confirmation and before allocating a shell.
+		if edge != noEdge && a.splitCandidate(t, nil, edge) == nil {
+			a.splitTooSmall()
+			return
+		}
+		var next *tab
+		if t.local != nil {
+			next = a.startLocal(*t.local, old)
+		} else {
+			next = a.connect(p, "", old, false)
+		}
+		if edge != noEdge && next != nil {
+			a.joinPane(t, next, edge)
+		}
+	}
 	if t.local != nil {
-		a.startLocal(*t.local, old)
+		launch(t.p)
 		return
 	}
 	p, ok := a.saved(t.p.ID)
@@ -160,10 +188,10 @@ func (a *app) reopen(t *tab, replace bool) {
 	}
 	next := a.destination(p)
 	if next != a.liveRoute(t.actual) {
-		a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+route(t.actual)+"\n→ "+route(next), a.tr("使用新配置", "Use new settings"), func() { a.open(p, old) }, nil)
+		a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+route(t.actual)+"\n→ "+route(next), a.tr("使用新配置", "Use new settings"), func() { launch(p) }, nil)
 		return
 	}
-	a.open(p, old)
+	launch(p)
 }
 
 func (a *app) newTab(p profile.Profile, old *tab) (*tab, context.Context) {
@@ -191,6 +219,7 @@ func (a *app) newWorkspaceTab(p profile.Profile, old *tab, filter *ui.Signal[str
 			return nil, nil
 		}
 		a.tabs[i] = t
+		a.replacePane(old, t)
 		t.points, t.ordinal = old.points, old.ordinal
 		if old.p.Terminal.Points != p.Terminal.Points {
 			t.points = p.Terminal.Points
@@ -208,7 +237,7 @@ func (a *app) newWorkspaceTab(p profile.Profile, old *tab, filter *ui.Signal[str
 		t.state.Set(t.label)
 		t.ordinal = 1
 	}
-	a.current.Set(t)
+	a.selectTab(t)
 	bump(a.revision)
 	if a.c.Size().Peek().Width < 700 {
 		a.sidebar.Set(false)
@@ -222,10 +251,10 @@ func (a *app) localTerminal() {
 	a.startLocal(localConfig{s.LocalShell, s.LocalDir, s.LocalArgs}, nil)
 }
 
-func (a *app) startLocal(cfg localConfig, old *tab) {
+func (a *app) startLocal(cfg localConfig, old *tab) *tab {
 	t, ctx := a.newTab(profile.Profile{}, old)
 	if t == nil {
-		return
+		return nil
 	}
 	t.local = &cfg
 	t.label = a.tr("本地", "Local")
@@ -262,15 +291,16 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 			a.attach(ctx, t, sh)
 		})
 	})
+	return t
 }
 
-func (a *app) connect(p profile.Profile, secret string, old *tab, allowRemember bool) {
+func (a *app) connect(p profile.Profile, secret string, old *tab, allowRemember bool) *tab {
 	if a.closing || a.needsSetup(p) {
-		return
+		return nil
 	}
 	t, ctx := a.newTab(p, old)
 	if t == nil {
-		return
+		return nil
 	}
 	_, saved := a.saved(p.ID)
 	t.temporary = !saved
@@ -284,7 +314,7 @@ func (a *app) connect(p profile.Profile, secret string, old *tab, allowRemember 
 	if err != nil {
 		t.failed.Set(true)
 		t.state.Set(err.Error())
-		return
+		return t
 	}
 	t.generation = r.Generation
 	a.jobs.Go(func() {
@@ -323,6 +353,7 @@ func (a *app) connect(p profile.Profile, secret string, old *tab, allowRemember 
 			}
 		})
 	})
+	return t
 }
 
 func (a *app) trust(ctx context.Context, addr, fp string) bool {
@@ -432,14 +463,21 @@ func (a *app) closeTab(t *tab) {
 	if i < 0 {
 		return
 	}
+	next := detachPane(t)
 	a.tabs = slices.Delete(a.tabs, i, i+1)
 	a.dispose(t)
 	if a.current.Peek() == t {
-		var next *tab
-		if len(a.tabs) > 0 {
+		if next == nil && len(a.tabs) > 0 {
 			next = a.tabs[min(i, len(a.tabs)-1)]
+			if next.group != nil {
+				next = next.group.focus
+			}
 		}
-		a.current.Set(next)
+		if next == nil {
+			a.current.Set(nil)
+		} else {
+			a.selectTab(next)
+		}
 	}
 	bump(a.revision)
 }
