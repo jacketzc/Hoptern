@@ -132,7 +132,7 @@ func (a *app) dispatchShortcut(e ui.KeyEvent, composing bool) bool {
 			}
 		}
 	}
-	if t != nil && t.find != nil && t.find.Peek() {
+	if t != nil && t.find != nil && t.find.Peek() && !t.view.FocusWithin() {
 		return false
 	}
 	if key == ui.KeyK && mods == ui.Ctrl && a.data.Settings.TerminalCtrlK && t != nil && t.term != nil && t.view.FocusWithin() {

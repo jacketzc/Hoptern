@@ -26,7 +26,8 @@ func enterFor(key ui.Key, code ui.KeyCode) enterKey {
 
 type enterKeys struct {
 	modal     *ui.Signal[bool]
-	owned     map[ui.Key]bool
+	panel     ui.Element
+	owned     map[ui.Key]*ownedPress
 	drawnMenu func() bool
 	held      enterKey
 	text      enterKey

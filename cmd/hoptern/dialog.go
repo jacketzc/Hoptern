@@ -37,6 +37,7 @@ func (a *app) finish() {
 func (a *app) dialogHost() {
 	a.terminalEnter.modal = a.modal
 	ui.Dialog(a.modal, func(panel ui.Element) {
+		a.terminalEnter.panel = panel
 		d := a.dialogs[0]
 		if d.buttonsOnly {
 			dialogButtons(panel)
@@ -68,9 +69,9 @@ func (a *app) dialogHost() {
 		if d.cancel != nil && len(a.dialogs) == 0 {
 			if t := d.restore; t != nil && t.term != nil {
 				a.post(func() {
-					// MyGo restores the previous input itself. Only fall back
-					// to the terminal when a menu left no editing focus.
-					if !a.modal.Peek() && a.current.Peek() == t && !a.c.FocusTakesText() {
+					// Preserve the control MyGo restored, including non-text
+					// controls. A dismissed menu may leave no focus at all.
+					if !a.modal.Peek() && a.current.Peek() == t && !a.c.Root().FocusWithin() {
 						t.view.Focus()
 					}
 				})

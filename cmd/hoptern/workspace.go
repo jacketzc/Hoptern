@@ -466,7 +466,7 @@ func (a *app) workspace() {
 					a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.tabMenu(m, t) }, a.menuOptions())
 				}
 			})
-			a.menuTool("plus", a.tr("新建", "New")).Label(a.tr("新建", "New")).PopoverMenuButton(a.newMenu, a.menuOptions())
+			a.menuTool("plus", a.tr("新建", "New")).KeepFocus().Label(a.tr("新建", "New")).PopoverMenuButton(a.newMenu, a.menuOptions())
 		})
 		// Background attaches and tab reordering update the strip. Keep the
 		// active view, input focus and search state until its own stream changes.

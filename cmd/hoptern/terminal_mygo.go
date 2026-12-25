@@ -72,7 +72,8 @@ func (k *enterKeys) watchWindow(c *ui.Context) {
 			}
 		case enterText:
 			s := ev.FieldByName("Text").String()
-			if k.owned[ui.KeySpace] && s == " " || k.owned[ui.KeyEscape] && s == "\x1b" || k.owned[ui.KeyW] && s == "\x17" {
+			if s == " " && k.owned[ui.KeySpace] != nil || s == "\x1b" && k.owned[ui.KeyEscape] != nil ||
+				s == "\x17" && k.owned[ui.KeyW] != nil || s == "\t" && k.owned[ui.KeyTab] != nil {
 				break
 			}
 			if k.text == 0 || s != "\r" && s != "\n" && s != "\r\n" {

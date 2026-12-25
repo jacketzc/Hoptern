@@ -1,6 +1,10 @@
 package main
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // GTK's evdev codes before the XKB offset. Match MyGo's Linux keyCode,
 // keeping the two physical keys independent across a focus transition.
@@ -60,10 +64,31 @@ func (k *enterKeys) x11Press(ev *enterXCookie, opcode int32, window uintptr) {
 }
 
 func (k *enterKeys) nativePress(code uint32, repeat bool) {
+	// Only mark a key that Hoptern already owns. A fresh native press
+	// supersedes a focus snapshot, even when the old up was lost.
+	if press := k.owned[guardedEvdev[code]]; press != nil {
+		press.resumed = repeat
+	}
 	key := enterEvdev(code)
 	k.resumed &^= key
 	if repeat {
 		k.resumed |= key & k.held
+	}
+}
+
+var guardedEvdev = map[uint32]ui.Key{
+	1: ui.KeyEscape, 15: ui.KeyTab, 17: ui.KeyW, 57: ui.KeySpace,
+	105: ui.KeyLeft, 106: ui.KeyRight,
+}
+
+func (k *enterKeys) trackingPress() bool {
+	return k.held != 0 || len(k.owned) != 0
+}
+
+func (k *enterKeys) clearResumed() {
+	k.resumed = 0
+	for _, press := range k.owned {
+		press.resumed = false
 	}
 }
 
@@ -84,12 +109,12 @@ func (k *enterKeys) waylandEnter(ev *enterWLFocus, window uintptr) bool {
 	if window == 0 || ev.window != window {
 		return false
 	}
-	k.resumed = 0
-	if k.held == 0 || ev.keys == nil || ev.keys.data == nil {
+	k.clearResumed()
+	if !k.trackingPress() || ev.keys == nil || ev.keys.data == nil {
 		return true
 	}
 	for _, code := range unsafe.Slice(ev.keys.data, ev.keys.size/4) {
-		k.resumed |= enterEvdev(code) & k.held
+		k.nativePress(code, true)
 	}
 	return true
 }

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // Exercise the actual registration and callback code with a fake symbol
@@ -79,11 +81,19 @@ func TestTerminalEnterX11Registration(t *testing.T) {
 	if send(17, &event, 0) != 0 || !k.takeKey(mainEnter, true, false) {
 		t.Fatal("X11 event stolen or missed")
 	}
+	k.held = 0
+	w := k.own(ui.KeyW)
+	event.data.detail = 17 + 8
+	if send(17, &event, 0) != 0 || !w.resumed {
+		t.Fatal("X11 repeat missed when only W is held")
+	}
+	k.held = mainEnter
+	event.data.detail = 36
 	send(17, &event, 0) // pending repeat at teardown
 	stop()
 	stop()
 	send(17, &event, 0)
-	if disconnects != 1 || k.resumed != 0 {
+	if disconnects != 1 || k.resumed != 0 || w.resumed {
 		t.Fatal("X11 handler still active after stop")
 	}
 }
@@ -173,11 +183,30 @@ func TestTerminalEnterWaylandRegistration(t *testing.T) {
 	if k.resumed != 0 {
 		t.Fatal("unfocused callback took a key")
 	}
+	k.held = 0
+	w := k.own(ui.KeyW)
+	key = 17
+	send(0, 8, 1, 0, unsafe.Pointer(&focus))
+	if !w.resumed {
+		t.Fatal("Wayland snapshot missed when only W is held")
+	}
+	args = [4]uintptr{0, 0, 17, 1}
+	send(0, 8, 3, 0, unsafe.Pointer(&args))
+	if w.resumed {
+		t.Fatal("fresh Wayland press did not supersede the snapshot")
+	}
+	args[3] = 2
+	send(0, 8, 3, 0, unsafe.Pointer(&args))
+	if !w.resumed {
+		t.Fatal("compositor repeat missed when only W is held")
+	}
+	k.held = mainEnter
+	key = 28
 	send(0, 8, 1, 0, unsafe.Pointer(&focus))
 	stop()
 	stop()
 	send(0, 8, 1, 0, unsafe.Pointer(&focus))
-	if created != 2 || destroyed != 2 || k.resumed != 0 {
+	if created != 2 || destroyed != 2 || k.resumed != 0 || w.resumed {
 		t.Fatal("Wayland cleanup")
 	}
 }

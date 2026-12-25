@@ -16,6 +16,11 @@ func dialogButtons(row ui.Element) ui.Element {
 	}).OnFocusLeave(func() { row.FocusGroup(0) })
 }
 
+type ownedPress struct {
+	navigation ui.Element // repeats are allowed within this dialog only
+	resumed    bool       // GTK evidence after its repeat tracker reset
+}
+
 // A modal can disappear on key-down (even on a text field's submit).
 // Give MyGo the first event, but keep its repeats and release away from
 // the next modal or terminal. Space activates on release in MyGo.
@@ -32,25 +37,35 @@ func (k *enterKeys) captureKey(c *ui.Context, key ui.Key, code ui.KeyCode, down,
 		}
 		return false
 	}
-	if k.owned[key] {
-		if down && repeat {
-			return true
+	if press := k.owned[key]; press != nil {
+		if down && (repeat || press.resumed) {
+			press.resumed = false
+			return !modal || !press.navigation.Valid()
 		}
 		delete(k.owned, key)
 		if !down {
-			return key != ui.KeySpace || !modal
+			return !modal || key != ui.KeySpace && !press.navigation.Valid()
 		}
 	}
-	if modal && down && (key == ui.KeyEscape || key == ui.KeySpace && !c.FocusTakesText()) {
-		k.own(key)
-		return repeat
+	if modal && down {
+		switch key {
+		case ui.KeyLeft, ui.KeyRight, ui.KeyTab:
+			k.own(key).navigation = k.panel
+		case ui.KeyEscape, ui.KeySpace:
+			if key == ui.KeyEscape || !c.FocusTakesText() {
+				k.own(key)
+				return repeat
+			}
+		}
 	}
 	return false
 }
 
-func (k *enterKeys) own(key ui.Key) {
+func (k *enterKeys) own(key ui.Key) *ownedPress {
 	if k.owned == nil {
-		k.owned = make(map[ui.Key]bool)
+		k.owned = make(map[ui.Key]*ownedPress)
 	}
-	k.owned[key] = true
+	press := &ownedPress{}
+	k.owned[key] = press
+	return press
 }
