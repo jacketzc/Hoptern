@@ -66,8 +66,8 @@ func (a *app) mappingPage(t *tab) ui.Element {
 			}
 		}
 	}
-	return ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(14), s.Gap(12)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+	return ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(4), s.When(a.islands.Get, s.Gap(islandGap))).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.NoShrink(true), s.PaddingX(10), s.PaddingY(6), s.Gap(8), s.Align(s.Center), s.When(a.islands.Get, s.Background(side), s.Radius(islandRadius))).Children(func() {
 			ui.Dynamic(func() {
 				a.treeRev.Get()
 				ids := []string{""}
@@ -84,7 +84,7 @@ func (a *app) mappingPage(t *tab) ui.Element {
 						ids = append(ids, r.ProfileID)
 					}
 				}
-				ui.SelectNamed(filter, ids, a.mappingProfile).Style(s.Width(210))
+				ui.SelectNamed(filter, ids, a.mappingProfile).Style(s.Width(210), s.MaxWidth(s.Percent(100)))
 			})
 			formButton(a.tr("启动所选", "Start selected"), func() { batch(true) })
 			formButton(a.tr("停止所选", "Stop selected"), func() { batch(false) })
@@ -97,21 +97,38 @@ func (a *app) mappingPage(t *tab) ui.Element {
 				a.mappingEditor(profile.Mapping{ProfileID: filter.Peek()})
 			})
 		})
+		// Keep the header and body in one horizontal viewport, with a
+		// separate vertical viewport for the rules.
+		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(bg), s.Overflow(s.ScrollX),
+			s.When(a.islands.Get, s.Radius(islandRadius))).Children(func() {
+			a.mappingTable(t)
+		})
+	})
+}
+
+func (a *app) mappingTable(t *tab) {
+	filter, checked := t.mappingFilter, t.mappingMarks
+	const inset, selection, actions = 10, 32, 74
+	widths := [...]int{128, 110, 86, 148, 148, 160}
+	minWidth := 2*inset + selection + actions
+	for _, width := range widths {
+		minWidth += width
+	}
+	ui.Column().Style(s.Grow(1), s.MinWidth(minWidth), s.Height(s.Fill)).Children(func() {
+		cell := func(i int, str string) ui.Element {
+			return ui.Text(str).Tooltip(str).Style(s.Width(widths[i]), s.NoShrink(true), s.SingleLine(true))
+		}
+		row := func() ui.Element {
+			return ui.Row().Style(s.Width(s.Fill), s.Height(42), s.NoShrink(true), s.Align(s.Center), s.PaddingX(inset))
+		}
+		row().Style(s.Background(bar), s.When(a.islands.Get, s.Background(side)), s.TextColor(muted)).Children(func() {
+			ui.Box().Style(s.Width(selection))
+			for i, title := range []string{a.tr("名称", "Name"), a.tr("连接", "Profile"), a.tr("类型", "Type"), a.tr("监听地址", "Listen"), a.tr("目标", "Target"), a.tr("状态", "Status")} {
+				cell(i, title)
+			}
+			ui.Text(a.tr("操作", "Actions"))
+		})
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll)).Children(func() {
-			widths := []int{128, 110, 86, 148, 148, 160}
-			cell := func(i int, str string) ui.Element {
-				return ui.Text(str).Tooltip(str).Style(s.Width(widths[i]), s.NoShrink(true), s.SingleLine(true))
-			}
-			row := func() ui.Element {
-				return ui.Row().Style(s.MinWidth(900), s.Width(s.Fill), s.Height(42), s.NoShrink(true), s.Align(s.Center), s.PaddingX(6))
-			}
-			row().Style(s.Background(bar), s.TextColor(muted)).Children(func() {
-				ui.Box().Style(s.Width(32))
-				for i, title := range []string{a.tr("名称", "Name"), a.tr("连接", "Profile"), a.tr("类型", "Type"), a.tr("监听地址", "Listen"), a.tr("目标", "Target"), a.tr("状态", "Status")} {
-					cell(i, title)
-				}
-				ui.Text(a.tr("操作", "Actions"))
-			})
 			ui.Dynamic(func() {
 				a.treeRev.Get()
 				a.mappingRev.Get()
@@ -127,7 +144,7 @@ func (a *app) mappingPage(t *tab) ui.Element {
 					}
 					run := a.runs[r.ID]
 					row().Style(s.Hover(s.Background(side))).Children(func() {
-						ui.Box().Style(s.Width(32)).Children(func() { ui.Checkbox(checked[r.ID], "") })
+						ui.Box().Style(s.Width(selection)).Children(func() { ui.Checkbox(checked[r.ID], "") })
 						name := r.Name
 						if slices.Contains(a.temporaryRules, r) {
 							name = a.tr("临时 · ", "Temp · ") + name
@@ -162,7 +179,7 @@ func (a *app) mappingPage(t *tab) ui.Element {
 					if len(a.data.Profiles) == 0 {
 						msg = a.tr("请先新建并保存 SSH 连接。", "Create and save an SSH profile first.")
 					}
-					ui.Text(msg).Style(s.Padding(16), s.TextColor(muted))
+					ui.Text(msg).Style(s.Padding(10), s.TextColor(muted))
 				}
 			})
 		})

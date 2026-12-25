@@ -1,0 +1,48 @@
+package main
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/profile"
+)
+
+func TestMappingPageScroll(t *testing.T) {
+	a, w := fixtureWindow(t)
+	w.Resize(840, 580)
+	for i := range 60 {
+		name := fmt.Sprintf("Rule %02d", i)
+		a.data.Mappings = append(a.data.Mappings, profile.Mapping{ID: name, Name: name, Kind: profile.Local, ListenIP: loopIP, Port: 3000 + i})
+	}
+	a.openMappings("")
+	w.Frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := w.Find(label)
+		if !ok {
+			t.Fatal("missing", label)
+		}
+		return r
+	}
+	bar, header, row := find("New mapping"), find("Name"), find("Rule 00")
+	w.Scroll(row.Center(), 0, 210)
+	w.Frame()
+	if find("New mapping") != bar || find("Name") != header || find("Rule 05").Y != row.Y {
+		t.Fatal("expected only mapping rows to move", header, find("Name"), row, find("Rule 05"))
+	}
+	w.Scroll(row.Center(), 80, 0)
+	w.Frame()
+	if dx := header.X - find("Name").X; dx <= 0 || row.X-find("Rule 05").X != dx || find("New mapping") != bar {
+		t.Fatal("header and rows must pan together", dx, find("Rule 05"))
+	}
+	tab := a.current.Peek()
+	tab.mappingMarks["Rule 05"].Set(true)
+	a.data.Settings.WorkspaceLayout = "Classic"
+	a.preferences()
+	w.Resize(1253, 725)
+	w.Frame()
+	if !tab.mappingMarks["Rule 05"].Peek() || find("Rule 05").X != find("Name").X {
+		t.Fatal("layout switch lost selection or column alignment")
+	}
+}

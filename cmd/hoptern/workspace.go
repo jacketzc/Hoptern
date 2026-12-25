@@ -449,10 +449,15 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 	})
 }
 
+func (a *app) islandPage() bool {
+	t := a.current.Get()
+	return a.islands.Get() && t != nil && (t.files != nil || t.mappingFilter != nil)
+}
+
 func (a *app) workspace() {
-	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(bg),
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(bg), s.When(a.islandPage, s.Background(bar)),
 		s.When(a.islands.Get, s.Radius(islandRadius), s.Overflow(s.Clip))).Children(func() {
-		ui.Row().Style(s.Height(tabHeight), s.NoShrink(true), s.Align(s.Center), s.Background(bar), s.When(a.islands.Get, s.Background(side)), s.Width(s.Fill), s.BorderColor(border)).Children(func() {
+		ui.Row().Style(s.Height(tabHeight), s.NoShrink(true), s.Align(s.Center), s.Background(bar), s.When(a.islands.Get, s.Background(side)), s.When(a.islandPage, s.Radius(islandRadius), s.MarginBottom(islandGap)), s.Width(s.Fill), s.BorderColor(border)).Children(func() {
 			a.tabStrip()
 			ui.Box().Style(s.Width(1), s.Height(18), s.MarginX(6), s.Background(border), s.NoShrink(true))
 			ui.Dynamic(func() {
@@ -475,19 +480,19 @@ func (a *app) workspace() {
 	})
 }
 
-// On short windows at high zoom, keep the page controls and at least one
-// row of both file lists reachable. Terminals always size to the live grid.
+// File and mapping pages own their scroll viewports. Only the standalone
+// transfer page can grow taller than the workspace.
 func (a *app) workspacePage(t *tab) {
-	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll)).Children(func() {
-		switch {
-		case t.files != nil:
-			t.view = a.fileView(t).Style(s.MinHeight(400))
-		case t.mappingFilter != nil:
-			t.view = a.mappingPage(t).Style(s.MinHeight(300))
-		default:
+	switch {
+	case t.files != nil:
+		t.view = a.fileView(t)
+	case t.mappingFilter != nil:
+		t.view = a.mappingPage(t)
+	default:
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll)).Children(func() {
 			t.view = a.transfersView(t).Style(s.MinHeight(240))
-		}
-	})
+		})
+	}
 }
 
 func (a *app) welcome() {
