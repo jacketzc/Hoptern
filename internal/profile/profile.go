@@ -36,6 +36,7 @@ type Settings struct {
 	WorkspaceLayout                          string
 	RestoreWindow, Tray, HideOnClose         bool
 	ShowHidden, DoubleClickEdit              bool
+	DoubleClickUpload                        bool
 	FileLocalDir, FileRemoteDir, Editor      string
 	GlobalTransfers, HostTransfers           int
 	RateLimit                                int64
@@ -66,7 +67,7 @@ func (*nonNullPreference) UnmarshalJSON(raw []byte) error {
 
 type preferenceCheck struct {
 	EnterCopy, HistoryMiB, WorkspaceLayout nonNullPreference
-	CloseWithCtrlW                         nonNullPreference
+	CloseWithCtrlW, DoubleClickUpload      nonNullPreference
 }
 
 func validHistory(n int) bool      { return n >= 1 && n <= 500 }
@@ -186,7 +187,9 @@ func Load(dir string) (Data, *os.File, error) {
 	const trayDefault = runtime.GOOS == "windows"
 	d := Data{Version: 2, Settings: Settings{
 		EnterCopy: true, HistoryMiB: 10, WorkspaceLayout: "Islands",
-		Zoom: 100, Points: 12, RestoreWindow: true, Tray: trayDefault, HideOnClose: trayDefault,
+		// Only a new store opts into sending local files on double-click.
+		DoubleClickUpload: true,
+		Zoom:              100, Points: 12, RestoreWindow: true, Tray: trayDefault, HideOnClose: trayDefault,
 		GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch",
 	}}
 	if e := os.MkdirAll(dir, 0700); e != nil {

@@ -283,13 +283,14 @@ func TestPreferencePages(t *testing.T) {
 	}
 	click("Files")
 	click("Show hidden files by default")
+	click("Open local text files on double-click (default is upload)")
 	click("Edit remote files on double-click (default is download)")
 	click("Transfers")
 	if !w.HasText("Batch only") {
 		t.Fatal("missing transfer settings")
 	}
 	click("Apply")
-	if a.modal.Peek() || !a.data.Settings.DoubleClickEdit || !a.newFilePage(&tab{}).remote.hidden {
+	if a.modal.Peek() || a.data.Settings.DoubleClickUpload || !a.data.Settings.DoubleClickEdit || !a.newFilePage(&tab{}).remote.hidden {
 		t.Fatal("preferences ignored")
 	}
 }

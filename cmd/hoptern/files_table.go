@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -217,6 +218,73 @@ func (a *app) fileCell(e fileEntry, id string) string {
 	return ""
 }
 
+func (p *filePane) parentDir() string {
+	paths := filePaths(p.remote)
+	if !paths.IsAbs(p.dir) || !p.remote && p.dir == filepath.VolumeName(p.dir) {
+		return ""
+	}
+	parent := paths.Dir(p.dir)
+	if parent == p.dir {
+		return ""
+	}
+	return parent
+}
+
+func (p *filePane) hasParent() bool {
+	p.rows.Get() // Each committed listing publishes its directory with the rows.
+	return p.parentDir() != ""
+}
+
+func (a *app) parentLabel() string { return a.tr("返回上级目录", "Go to parent folder") }
+
+func (a *app) fileParent(t *tab, p *filePane) {
+	if dir := p.parentDir(); dir != "" && a.current.Peek() == t && p.ready() {
+		a.readFiles(t, p, dir)
+	}
+}
+
+// Keep navigation outside the selectable rows and their drag indices.
+// Consume drops here so the enclosing pane cannot treat ".." as its background.
+func (a *app) parentRow(t *tab, p *filePane) {
+	ui.Show(p.hasParent, func() {
+		label := a.parentLabel()
+		row := ui.Row().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.PaddingX(6), s.Gap(5), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer)).Label(label).Tooltip(label)
+		row.OnDrop(func(fileDrag, ui.Point) {})
+		if p.remote {
+			row.OnFileDrop(func([]string) {})
+		}
+		row.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 1 {
+				p.table.Focus()
+				a.fileParent(t, p)
+			}
+		}).Children(func() {
+			icon("arrow-up", 16)
+			ui.Text("..")
+		})
+	})
+}
+
+// MyGo calls OnActivate from both Enter and the second pointer press.
+// Bind that press to the item and both listings seen on the first press.
+// A newly exposed first file after navigating up has no matching press.
+type fileClick struct {
+	path                    string
+	rev, viewRev, targetRev int
+	destination             string
+	foldersReady            bool
+	pending                 *sshUpload
+}
+
+func (p *filePane) clickTarget(f *filePage, e fileEntry) fileClick {
+	other := f.other(p)
+	return fileClick{
+		path: e.path, rev: p.rev, viewRev: p.viewRev, targetRev: other.rev, destination: other.dir,
+		foldersReady: f.online && other.ready() && p.address.Peek() == p.dir && other.address.Peek() == other.dir,
+		pending:      f.upload.Peek(),
+	}
+}
+
 func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 	width := pane.width
 	cols := a.fileColumns(p)
@@ -285,8 +353,23 @@ func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 			})
 		}
 	})
+	a.parentRow(t, p)
+	var first fileClick
+	var keyboard bool
 	list := ui.List(p.rows, func(e fileEntry) string { return e.path }, func(e fileEntry, r ui.ListRow) {
 		el := r.Element()
+		el.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind != ui.PointerPress {
+				return
+			}
+			keyboard = false
+			if ev.Clicks != 2 {
+				first = fileClick{}
+				if ev.Button == 0 && ev.Clicks == 1 && p.ready() && a.current.Peek() == t {
+					first = p.clickTarget(t.files, e)
+				}
+			}
+		})
 		el.ContextMenu(func(m *ui.Menu) { a.fileMenu(m, t, p, width()) })
 		if e.IsDir() {
 			a.fileDropTarget(el, t, p, e.path)
@@ -314,7 +397,18 @@ func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 				})
 			}
 		})
-	}).SelectMany(p.selected).RowHeight(28).RowWidth(total).ScrollWith(header).RowLabel(func(e fileEntry) string { return fileText(e.Name()) }).OnActivate(func(e fileEntry) { a.activateFile(t, p, e) }).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+	}).SelectMany(p.selected).RowHeight(28).RowWidth(total).ScrollWith(header).RowLabel(func(e fileEntry) string { return fileText(e.Name()) }).OnActivate(func(e fileEntry) {
+		if keyboard {
+			a.activateFile(t, p, e)
+		} else if first == p.clickTarget(t.files, e) {
+			a.doubleClickFile(t, p, e, first.foldersReady)
+		} else if first.rev != p.rev || first.path == "" {
+			// MyGo selects before activation. Undo an orphan second press
+			// when the parent row has disappeared at the root.
+			p.selected.Delete(e.path)
+		}
+		first = fileClick{}
+	}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 	p.table = list.Element.Style(s.Background(bg))
 	p.list = list
 	scroll := ui.NewScrollState()
@@ -330,7 +424,11 @@ func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 		scroll.Y()
 		p.interaction++
 	})
-	p.table.ContextMenu(func(m *ui.Menu) { a.fileMenu(m, t, p, width()) }).OnKey(func(e ui.KeyEvent) bool { return a.fileKeys(t, &e) })
+	p.table.ContextMenu(func(m *ui.Menu) { a.fileMenu(m, t, p, width()) }).OnKey(func(e ui.KeyEvent) bool {
+		keyboard = e.Key == ui.KeyEnter && e.Mods == 0
+		first = fileClick{}
+		return a.fileKeys(t, &e)
+	})
 	list.DragRows(func(rows []int) any { return fileDragStart(t, p, rows) })
 	list.DragLabel(func(rows []int) string {
 		name := fileText(p.rows.Peek()[rows[0]].Name())

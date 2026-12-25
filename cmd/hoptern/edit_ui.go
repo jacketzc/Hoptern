@@ -2,9 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -34,7 +33,11 @@ func (a *app) editForPath(t *tab, name string) (editIdentity, remote.Target) {
 }
 
 func (a *app) startEdit(t *tab, e fileEntry, other bool) {
-	if a.edits == nil || !t.files.online || !a.currentRoute(t.actual) || !e.Mode().IsRegular() || !filePaths(true).ValidName(e.Name()) || e.path != path.Join(t.files.remote.dir, e.Name()) {
+	if !textCandidate(e.Name(), e.Mode()) {
+		a.textError(true)
+		return
+	}
+	if a.edits == nil || !t.files.online || !a.currentRoute(t.actual) || !filePaths(true).ValidName(e.Name()) || e.path != path.Join(t.files.remote.dir, e.Name()) {
 		return
 	}
 	key, target := a.editForPath(t, e.path)
@@ -57,6 +60,10 @@ func (a *app) startEdit(t *tab, e fileEntry, other bool) {
 				c.stop()
 				delete(a.edits.copies, key)
 				if ctx.Err() == nil {
+					if errors.Is(err, errNotText) {
+						a.textError(true)
+						return
+					}
 					a.notice.Set(failure(a.tr("无法创建编辑副本", "Cannot create edit copy") + " · " + fileText(err.Error())))
 				}
 				return
@@ -76,6 +83,11 @@ func validEditor(exe string) bool {
 }
 
 func (a *app) launchEdit(c *editCopy, other bool) {
+	if !textCandidate(c.record.Remote, c.record.Mode) {
+		c.stop()
+		a.textError(true)
+		return
+	}
 	name, ctx := c.record.filename(c.dir), c.ctx
 	exe := a.data.Settings.Editor
 	opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("选择可信编辑程序", "Select a trusted editor executable")}
@@ -92,37 +104,18 @@ func (a *app) launchEdit(c *editCopy, other bool) {
 				exe = files[0]
 			}
 		}
-		if exe != "" && !validEditor(exe) {
-			err = os.ErrInvalid
-		}
-		if ctx.Err() != nil {
-			return
-		}
 		if err == nil {
-			var f *os.File
-			f, err = openLocalEntry(name, false)
-			if err == nil {
-				st, e := f.Stat()
-				f.Close()
-				if e != nil || !st.Mode().IsRegular() {
-					err = errStaleEntry
-				}
-			}
-		}
-		if err == nil && exe == "" {
-			err = mygo.Shell.OpenPath(name)
-		}
-		if err == nil && exe != "" {
-			// No shell, command line interpolation or remote arguments.
-			cmd := exec.Command(exe, name)
-			if err = cmd.Start(); err == nil {
-				go cmd.Wait()
-			}
+			err = launchText(ctx, exe, name)
 		}
 		if err != nil {
 			a.post(func() {
 				if ctx.Err() == nil {
-					a.editError(c, err)
+					if errors.Is(err, errNotText) {
+						c.stop()
+						a.textError(true)
+						return
+					}
+					a.editError(c, errors.New(a.tr("无法启动文本编辑器，请检查文件或选择可信编辑器。", "Cannot launch text editor. Check the file or select a trusted editor.")))
 				}
 			})
 		}

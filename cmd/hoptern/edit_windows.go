@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"unsafe"
 
 	"github.com/jacketzc/Hoptern/internal/winfile"
@@ -57,4 +58,13 @@ func privateEditDir(dir string) error {
 		return errors.New("edit directory requires a protected current-user-only ACL")
 	}
 	return nil
+}
+
+// Use the system text editor by absolute path, never the file's shell verb.
+func systemTextEditor(name string) error {
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	return runTextEditor(filepath.Join(system, "notepad.exe"), name)
 }

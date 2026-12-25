@@ -139,7 +139,9 @@ func (a *app) filePaneView(t *tab, p *filePane) {
 				tool("arrow-right", a.tr("前进", "Forward"), 16, func() { a.fileHistory(t, p, 1) })
 			})
 			ui.Show(func() bool { return width() >= 190 }, func() {
-				tool("folder-open", a.tr("上级", "Parent"), 16, func() { a.readFiles(t, p, filePaths(p.remote).Dir(p.dir)) })
+				ui.Show(p.hasParent, func() {
+					tool("arrow-up", a.parentLabel(), 16, func() { a.fileParent(t, p) })
+				})
 				tool("refresh-cw", a.tr("刷新", "Refresh"), 16, func() { a.readFiles(t, p, p.dir) })
 			})
 			ui.Show(func() bool { return width() >= 300 }, func() {

@@ -450,7 +450,7 @@ func TestBackupWorkspacePreferences(t *testing.T) {
 
 func TestNullWorkspacePreferences(t *testing.T) {
 	d := portableFixture(t)
-	for _, name := range []string{"EnterCopy", "HistoryMiB", "WorkspaceLayout"} {
+	for _, name := range []string{"EnterCopy", "HistoryMiB", "WorkspaceLayout", "DoubleClickUpload"} {
 		for _, backup := range []bool{false, true} {
 			var value any = d
 			section := "Settings"
@@ -486,6 +486,65 @@ func TestNullWorkspacePreferences(t *testing.T) {
 			}
 			if err == nil {
 				t.Error("accepted null", section, name)
+			}
+		}
+	}
+}
+
+func TestDoubleClickPreferences(t *testing.T) {
+	dir := t.TempDir()
+	load := func() Data {
+		t.Helper()
+		d, f, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		return d
+	}
+	fresh := load()
+	if !fresh.Settings.DoubleClickUpload || fresh.Settings.DoubleClickEdit {
+		t.Fatal("new profile should transfer in both directions")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "profiles.json"), []byte(`{"Version":2,"Settings":{"Zoom":100,"Points":12,"DoubleClickEdit":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := load()
+	if d.Settings.DoubleClickUpload || !d.Settings.DoubleClickEdit {
+		t.Fatal("legacy profile should open locally and retain remote edit")
+	}
+	for _, upload := range []bool{false, true} {
+		for _, edit := range []bool{false, true} {
+			d.Settings.DoubleClickUpload, d.Settings.DoubleClickEdit = upload, edit
+			if err := d.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			d = load()
+			if d.Settings.DoubleClickUpload != upload || d.Settings.DoubleClickEdit != edit {
+				t.Fatal("choice lost on restart")
+			}
+			b := d.Backup(BackupParts{Preferences: true})
+			for _, legacy := range []bool{false, true} {
+				if legacy {
+					b.Preferences.DoubleClickUpload = nil
+				}
+				raw, err := json.Marshal(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restored, err := DecodeBackup(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				base := fresh
+				base.Settings.DoubleClickUpload, base.Settings.DoubleClickEdit = legacy || !upload, !edit
+				got, _, err := restored.Merge(base, Skip)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Settings.DoubleClickUpload != (upload && !legacy) || got.Settings.DoubleClickEdit != edit {
+					t.Fatal("backup changed double click actions")
+				}
 			}
 		}
 	}

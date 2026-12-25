@@ -208,6 +208,7 @@ func (a *app) settings() {
 	restore, tray, hide := ui.NewSignal(pref.RestoreWindow), ui.NewSignal(pref.Tray), ui.NewSignal(pref.HideOnClose)
 	autoUpdates := ui.NewSignal(a.updates.client.Automatic())
 	local, remoteDir, editor := ui.NewSignal(pref.FileLocalDir), ui.NewSignal(pref.FileRemoteDir), ui.NewSignal(pref.Editor)
+	openLocal := ui.NewSignal(!pref.DoubleClickUpload)
 	hidden, edit := ui.NewSignal(pref.ShowHidden), ui.NewSignal(pref.DoubleClickEdit)
 	global, host, rate := number(pref.GlobalTransfers), number(pref.HostTransfers), ui.NewSignal(strconv.FormatInt(pref.RateLimit, 10))
 	modes := []string{"batch", "file", "off"}
@@ -300,9 +301,12 @@ func (a *app) settings() {
 				formRow("", func() { ui.Checkbox(hidden, a.tr("默认显示隐藏项", "Show hidden files by default")) })
 				formRuleLine()
 				formRow("", func() {
+					ui.Checkbox(openLocal, a.tr("双击本地文本文件时打开（默认上传）", "Open local text files on double-click (default is upload)"))
+				})
+				formRow("", func() {
 					ui.Checkbox(edit, a.tr("双击远程文件时编辑（默认下载）", "Edit remote files on double-click (default is download)"))
 				})
-				formField(a.tr("默认编辑器", "Editor"), editor).Placeholder(a.tr("可信程序绝对路径，留空使用系统关联", "Trusted executable path or blank for system default"))
+				formField(a.tr("远程编辑器", "Remote editor"), editor).Placeholder(a.tr("可信程序绝对路径，留空使用系统文本编辑器", "Trusted executable path or blank for system text editor"))
 				ui.Text(a.tr("自动回传须单独授权，重启后失效。", "Automatic upload requires separate approval and expires on restart.")).Style(s.TextColor(formHint))
 			case 4:
 				unitField(a.tr("全局并发", "Global limit"), global, "4", "1–64", nil)
@@ -339,6 +343,7 @@ func (a *app) settings() {
 					problem.Set(a.tr("请检查文件目录或编辑器的绝对路径", "Check absolute paths in Files"))
 					return
 				}
+				pref.DoubleClickUpload = !openLocal.Peek()
 				pref.ShowHidden, pref.DoubleClickEdit = hidden.Peek(), edit.Peek()
 				pref.GlobalTransfers, _ = strconv.Atoi(strings.TrimSpace(global.Peek()))
 				pref.HostTransfers, _ = strconv.Atoi(strings.TrimSpace(host.Peek()))
