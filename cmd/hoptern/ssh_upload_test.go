@@ -153,6 +153,28 @@ func TestSSHUploadDrops(t *testing.T) {
 	check(w.Click("Confirm upload"))
 	awaitUpload(t, w, func() bool { return !u.checking && strings.Contains(u.problem, "Sources changed") })
 	waitPreview(manual)
+	// A short preview must not re-admit changed files before the user
+	// sees the reason and the actual destination.
+	w.Resize(800, 520)
+	a.data.Settings.Zoom = 200
+	a.preferences()
+	w.Frame()
+	w.Frame()
+	check(w.Click("Review upload…"))
+	w.Frame()
+	if !a.modal.Peek() || !w.HasText(u.problem+"\nDestination · "+fileText(manual)) || u.checking || len(a.queue.Snapshot()) != 0 {
+		t.Fatal("changed upload could bypass review")
+	}
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	if a.modal.Peek() || f.upload.Peek() != u {
+		t.Fatal("review cancellation lost pending preview")
+	}
+	a.data.Settings.Zoom = 100
+	a.preferences()
+	w.Resize(1100, 720)
+	w.Frame()
+	w.Frame()
 	modified := time.Now().Add(-time.Hour)
 	check(os.Chtimes(manual, modified, modified))
 	check(w.Click("Confirm upload"))

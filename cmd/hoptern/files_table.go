@@ -238,7 +238,7 @@ func (p *filePane) hasParent() bool {
 func (a *app) parentLabel() string { return a.tr("返回上级目录", "Go to parent folder") }
 
 func (a *app) fileParent(t *tab, p *filePane) {
-	if dir := p.parentDir(); dir != "" && a.current.Peek() == t && p.ready() {
+	if dir := p.parentDir(); dir != "" && a.current.Peek() == t && !p.loading && !p.busy {
 		a.readFiles(t, p, dir)
 	}
 }

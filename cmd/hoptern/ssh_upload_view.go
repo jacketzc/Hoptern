@@ -3,19 +3,24 @@ package main
 import (
 	"fmt"
 	"path"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 )
 
-func (a *app) uploadPreview(t *tab) {
+func (a *app) uploadPreview(t *tab, compact func() bool) {
 	f := t.files
 	ui.DynamicOn(f.upload.Get, func(u *sshUpload) {
 		if u == nil {
 			return
 		}
 		ui.DynamicOn(u.revision.Get, func(revision int) {
+			denied := ""
+			if u.retry != nil {
+				denied = a.tr("写入被拒绝。请选择其他目录并确认新任务，原失败任务保留。", "Write denied. Choose another folder and confirm a new task. The failed task is kept.")
+			}
 			ui.Column().Style(s.Width(s.Fill), s.Background(side), s.Padding(6), s.Gap(3), s.NoShrink(true)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 					label := fmt.Sprintf(a.tr("上传 %d 项", "Upload %d items"), len(u.paths))
@@ -25,16 +30,36 @@ func (a *app) uploadPreview(t *tab) {
 					if u.origin != nil {
 						label += " · " + fileText(u.origin.title())
 					}
-					ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Bold)).Tooltip(label)
+					reason := strings.TrimSpace(strings.Join([]string{u.problem, u.note, denied}, "\n"))
+					review := func() bool { return reason != "" && compact() }
+					confirm := a.tr("确认上传", "Confirm upload")
+					ui.Text(func() string {
+						if review() {
+							return reason
+						}
+						return label
+					}).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Bold)).Tooltip(label)
 					ui.Button(a.tr("取消", "Cancel")).OnClick(func() {
 						if f.upload.Peek() == u {
 							f.upload.Set(nil)
 						}
 					})
-					ui.PrimaryButton(a.tr("确认上传", "Confirm upload")).Disabled(func() bool {
+					ui.PrimaryButton(func() string {
+						if review() {
+							return a.tr("核对上传…", "Review upload…")
+						}
+						return confirm
+					}).Disabled(func() bool {
 						return u.checking || len(u.sources) == 0 || u.target.path == "" || u.target.path != f.remote.address.Get() ||
 							u.retry != nil && path.Dir(u.retry.Destination) == u.target.path
-					}).OnClick(func() { a.confirmUploadDrop(t, u, revision) })
+					}).OnClick(func() {
+						submit := func() { a.confirmUploadDrop(t, u, revision) }
+						if review() {
+							a.ask(reason+"\n"+a.tr("目标", "Destination")+" · "+fileText(u.target.path)+"\n"+label, confirm, submit, nil)
+							return
+						}
+						submit()
+					})
 				})
 				ui.Column().Style(s.Width(s.Fill), s.MaxHeight(48), s.Overflow(s.Scroll)).Children(func() {
 					for i, name := range u.paths {
@@ -55,7 +80,7 @@ func (a *app) uploadPreview(t *tab) {
 				}
 				ui.Text(a.tr("目标", "Destination")+" · "+dir).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(accent)).Tooltip(dir)
 				if u.retry != nil {
-					ui.Text(a.tr("写入被拒绝。请选择其他目录并确认新任务，原失败任务保留。", "Write denied. Choose another folder and confirm a new task. The failed task is kept.")).Style(s.TextColor(danger))
+					ui.Text(denied).Style(s.TextColor(danger))
 				}
 				if u.note != "" {
 					ui.Text(u.note).Style(s.TextColor(fg))

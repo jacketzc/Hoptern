@@ -39,9 +39,10 @@ func (a *app) fileView(t *tab) ui.Element {
 			})
 			// Long drop notes scroll within the preview. Reserve both bars,
 			// gaps and a compact file pane below the confirmation actions.
-			ui.Column().Style(s.Width(s.Fill), s.Overflow(s.Scroll), s.MaxHeight(func() float32 {
+			preview := ui.NewScrollState()
+			ui.Column().TrackScroll(preview).Style(s.Width(s.Fill), s.Overflow(s.Scroll), s.MaxHeight(func() float32 {
 				return max(44, size.Get().Height-170)
-			})).Children(func() { a.uploadPreview(t) })
+			})).Children(func() { a.uploadPreview(t, func() bool { return size.Get().Height < 270 || preview.MaxY() > 0 }) })
 		})
 		a.transferQueue(t, false)
 	})
@@ -222,7 +223,7 @@ func (a *app) fileKeys(t *tab, e *ui.KeyEvent) bool {
 		case "refresh":
 			a.readFiles(t, p, p.dir)
 		case "parent":
-			a.readFiles(t, p, filePaths(p.remote).Dir(p.dir))
+			a.fileParent(t, p)
 		case "back":
 			a.fileHistory(t, p, -1)
 		case "forward":

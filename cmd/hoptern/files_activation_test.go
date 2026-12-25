@@ -450,3 +450,35 @@ func TestEditRejectsBinaryCopy(t *testing.T) {
 		t.Fatal("rejected copy left files", err)
 	}
 }
+
+func TestFilesStaleParent(t *testing.T) {
+	a, v, w := browserWindow(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "child")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := v.files
+	p := f.remote
+	f.lease.Client = browserSFTP(t, root)
+	f.upload.Set(&sshUpload{paths: []string{"pending"}, revision: ui.NewSignal(0)})
+	for _, mouse := range []bool{true, false} {
+		a.readFiles(v, p, sftptest.Path(dir))
+		awaitFiles(t, w, p)
+		a.readFiles(v, p, sftptest.Path(filepath.Join(dir, "missing")))
+		awaitFiles(t, w, p)
+		if !p.stale || p.ready() {
+			t.Fatal("failed listing should remain stale")
+		}
+		if mouse {
+			w.ClickAt(filePoint(t, w, ".."))
+		} else {
+			p.table.Focus()
+			w.Key(0, ui.KeyBackspace)
+		}
+		awaitFiles(t, w, p)
+		if !p.ready() || p.dir != sftptest.Path(root) || f.upload.Peek().target.path != p.dir {
+			t.Fatal("could not navigate out of stale preview", mouse)
+		}
+	}
+}

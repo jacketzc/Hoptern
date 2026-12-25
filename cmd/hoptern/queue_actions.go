@@ -611,9 +611,9 @@ func (a *app) compareTask(task transfer.Task) {
 			name := fileText(task.Destination)
 			switch {
 			case err != nil:
-				a.notice.Set(failure(a.tr("SHA-256 比对失败", "SHA-256 comparison failed") + " · " + name + " · " + fileText(err.Error())))
+				a.warn(a.tr("SHA-256 比对失败", "SHA-256 comparison failed") + " · " + name + " · " + fileText(err.Error()))
 			case !same:
-				a.notice.Set(failure(a.tr("SHA-256 不同", "SHA-256 differs") + " · " + name))
+				a.warn(a.tr("SHA-256 不同", "SHA-256 differs") + " · " + name)
 			default:
 				a.notice.Set(message{text: a.tr("SHA-256 相同", "SHA-256 matches") + " · " + name})
 			}
