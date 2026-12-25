@@ -166,7 +166,6 @@ func (a *app) tabStrip() {
 						bump(a.revision)
 					})
 					if restore == g {
-						restore = nil
 						button.Focus()
 					}
 				})
@@ -194,6 +193,9 @@ func (a *app) tabStrip() {
 					})
 				}
 			})
+			// Only restore during this rebuild. A hidden header may
+			// mount through ui.Show much later, after a resize.
+			restore = nil
 			ui.Show(overflow, a.allTabsButton)
 		})
 	})

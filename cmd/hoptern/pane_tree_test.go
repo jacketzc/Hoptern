@@ -90,6 +90,51 @@ func TestPaneStripHeaderActions(t *testing.T) {
 	}
 }
 
+func TestPaneStripHiddenHeaderFocus(t *testing.T) {
+	a, w := terminalFixture(t)
+	one := attachProbe(t, a, w, false, nil)
+	two := attachProbe(t, a, w, false, nil)
+	outside := attachProbe(t, a, w, false, nil)
+	a.joinPane(one.tab, two.tab, paneRight)
+	a.selectTab(outside.tab)
+	a.sidebar.Set(false)
+	w.Frame()
+	name := a.groupTitle(one.group)
+	jumpClick(t, w, name)
+
+	// 112 DIP fits the active standalone tab and a folded header,
+	// but expanding needs room for at least one member as well.
+	w.Resize(toolbarWidth+islandGap+69+28+28+12+112, 520)
+	w.Frame()
+	w.Frame()
+	if err := w.Focus(name); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(0, ui.KeyEnter)
+	w.Frame()
+	if _, shown := w.Find(name); shown || one.group.folded || a.current.Peek() != outside.tab {
+		t.Fatal("expansion should hide the group and keep the standalone tab active")
+	}
+	outside.view.Focus()
+	w.Frame()
+	if !outside.view.FocusWithin() {
+		t.Fatal("terminal did not take focus")
+	}
+	w.Resize(1100, 520)
+	w.Frame()
+	w.Frame()
+	if _, shown := w.Find(name); !shown {
+		t.Fatal("expanded group did not reappear")
+	}
+	if !outside.view.FocusWithin() {
+		t.Fatal("reappearing header took focus from the terminal")
+	}
+	w.Type("x")
+	if outside.delta(t) != "x" {
+		t.Fatal("terminal lost input after resize")
+	}
+}
+
 func TestPaneStripGeometry(t *testing.T) {
 	a, w, tabs := paneFixture(t, 4)
 	a.sidebar.Set(false)

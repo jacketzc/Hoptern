@@ -440,7 +440,7 @@ func testNarrowDoubleClick(t *testing.T, layout string) {
 	}
 	at := title.Center()
 	if layout == layoutIslands {
-		at.X = start + 203
+		at.X = title.X + title.W - 2
 	}
 	if !title.Contains(at) {
 		t.Fatal("review point missed the inactive title")
@@ -885,7 +885,7 @@ func TestPaneClickDuringUpdate(t *testing.T) {
 			}
 			at := title.Center()
 			if !failed {
-				at.X = a.canvas.Bounds().X + 203
+				at.X = title.X + title.W - 2
 			}
 			if !title.Contains(at) {
 				t.Fatal("missed member", title, at)
