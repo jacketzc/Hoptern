@@ -25,6 +25,14 @@ func TestTerminalMyGoContract(t *testing.T) {
 	if !ok || lock.Type != reflect.TypeFor[sync.Mutex]() {
 		t.Fatal("review MyGo's VT synchronization")
 	}
+	view, ok := typ.FieldByName("v")
+	if !ok || view.Type.Kind() != reflect.Pointer {
+		t.Fatal("review MyGo's terminal view")
+	}
+	selecting, ok := view.Type.Elem().FieldByName("selecting")
+	if !ok || selecting.Type.Kind() != reflect.Bool {
+		t.Fatal("review MyGo's local selection gesture")
+	}
 	vt, ok := typ.FieldByName("term")
 	if !ok || vt.Type.Kind() != reflect.Pointer || !vt.Type.Implements(reflect.TypeFor[interface{ SelectionText() (string, bool) }]()) {
 		t.Fatal("review MyGo's VT selection access")
@@ -228,6 +236,47 @@ func TestTerminalEnterHeldShift(t *testing.T) {
 			t.Logf("held Shift receiver bytes press=%d repeat=%d release=%d next=%d control=%d", len(press), len(repeat), len(release), len(next), len(control))
 			if !copied || press+repeat+release != "" || next != control {
 				t.Fatal("Shift drag did not isolate copy from terminal input")
+			}
+		})
+	}
+}
+
+func TestTerminalEnterShiftWithoutDrag(t *testing.T) {
+	for _, name := range []string{"click", "scrollbar click", "scrollbar drag"} {
+		t.Run(name, func(t *testing.T) {
+			a, w := terminalFixture(t)
+			p := attachProbe(t, a, w, false, nil)
+			p.term.Feed([]byte("\x1b[>4;2m"))
+			for i := 0; i < 100; i++ {
+				p.term.Feed([]byte("line\r\n"))
+			}
+			w.Key(ui.Shift, ui.KeyEnter)
+			control := p.delta(t)
+			p.drag(t, w, 0)
+			if vp := p.term.Viewport(); vp.Total <= vp.Rows || control == "" {
+				t.Fatal("missing scrollback or Shift+Enter control")
+			}
+			r := p.view.Bounds()
+			pt := ui.Point{X: r.X + r.W - 3, Y: r.Y + r.H - 5}
+			if name == "click" {
+				pt = r.Center()
+			}
+			w.HoldModifiers(ui.Shift)
+			w.Press(pt, ui.Shift)
+			if name == "scrollbar drag" {
+				pt.Y -= r.H / 3
+				w.MoveTo(pt)
+				if p.term.Viewport().AtBottom {
+					t.Fatal("scrollbar did not move")
+				}
+			}
+			w.Release(pt)
+			if _, ok := terminalSelection(p.term, nil); !ok {
+				t.Fatal("missing prior selection")
+			}
+			w.Key(ui.Shift, ui.KeyEnter)
+			if got := p.delta(t); got != control || w.Clipboard() != "" {
+				t.Fatal("Shift+Enter intercepted without a selection drag")
 			}
 		})
 	}

@@ -69,34 +69,53 @@ func (a *app) terminalView(t *tab) ui.Element {
 	composing := false
 	// Shift can force a local selection when a remote program owns the
 	// mouse. Only the same continuous hold may carry through to Enter.
-	shiftDrag := false
+	var start ui.Point
+	var shiftPress, shiftDrag bool
+	resetDrag := func() { shiftPress, shiftDrag = false, false }
 	ui.Effect(func() {
 		if a.c.Modifiers()&ui.Shift == 0 {
-			shiftDrag = false
+			resetDrag()
+		}
+	})
+	view.OnPointer(func(e ui.PointerEvent) {
+		switch e.Kind {
+		case ui.PointerPress:
+			resetDrag()
+			shiftPress = e.Button == 0 && e.Mods == ui.Shift
+			start = e.Window
+		case ui.PointerMove:
+			if shiftPress && e.Button == 0 && e.Window != start {
+				shiftPress = false
+				shiftDrag = terminalSelecting(t.term)
+			}
+		case ui.PointerRelease:
+			shiftPress = false
+			if e.Mods&ui.Shift == 0 {
+				shiftDrag = false
+			}
+		case ui.PointerCancel:
+			resetDrag()
 		}
 	})
 	view.ObserveInput(func(e ui.InputEvent) {
 		switch e.Kind {
-		case ui.InputPointerDown:
-			shiftDrag = e.Button == 0 && e.Mods == ui.Shift
-		case ui.InputPointerUp:
-			if e.Canceled || e.Mods&ui.Shift == 0 {
-				shiftDrag = false
-			}
 		case ui.InputKeyDown:
 			if enterFor(e.Key, e.Code) == 0 && !e.Repeat {
-				shiftDrag = false
+				resetDrag()
 			}
 		case ui.InputKeyUp:
 			if e.Code == ui.CodeShiftLeft || e.Code == ui.CodeShiftRight {
-				shiftDrag = false
+				resetDrag()
 			}
 		case ui.InputCompose:
 			composing = e.Text != ""
 		case ui.InputText:
 			composing = false
 		}
-	}).OnFocusLeave(func() { composing, shiftDrag = false, false })
+	}).OnFocusLeave(func() {
+		composing = false
+		resetDrag()
+	})
 	return view.OnKey(func(e ui.KeyEvent) bool {
 		key := enterFor(e.Key, e.Code)
 		copyMods := e.Mods == 0 || e.Mods == ui.Shift && shiftDrag
