@@ -95,7 +95,7 @@ func (a *app) mount() {
 	a.quick = ui.NewSignal("")
 	// Repeating the same action renews its notification too.
 	a.notice = ui.NewSignalFunc(message{}, nil)
-	a.warnings = ui.NewSignalFunc([]string(nil), nil)
+	a.warnings = ui.NewSignalFunc([]warning(nil), nil)
 	a.initUpdates()
 	a.revision = ui.NewSignal(0)
 	a.treeRev = ui.NewSignal(0)

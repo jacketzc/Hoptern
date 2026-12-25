@@ -71,7 +71,7 @@ type app struct {
 	theme                            *ui.Signal[*ui.Theme]
 	language, selected, query, quick *ui.Signal[string]
 	notice                           *ui.Signal[message]
-	warnings                         *ui.Signal[[]string]
+	warnings                         *ui.Signal[[]warning]
 	openMenus                        int
 	sidebar, modal                   *ui.Signal[bool]
 	dialogs                          []*dialog

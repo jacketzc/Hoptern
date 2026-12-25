@@ -9,29 +9,42 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type warning struct {
+	mappingID string
+	text      string
+}
+
+func (a *app) warn(text string) { a.addWarning(warning{text: text}) }
+
 // A warning can outlive its source (e.g. a deleted forwarding rule).
 // Keep only unacknowledged problems. A transient message may cover one
 // briefly, but neither its timer nor its close button acknowledges it.
-func (a *app) warn(text string) {
+func (a *app) addWarning(w warning) {
 	pending := a.warnings.Peek()
-	if i := slices.Index(pending, text); i >= 0 {
+	if i := slices.Index(pending, w); i >= 0 {
 		pending = slices.Delete(pending, i, i+1)
 	}
-	a.warnings.Set(append(pending, text))
-	a.notice.Set(message{})
+	a.warnings.Set(append(pending, w))
+	if a.notice.Peek().text != "" {
+		a.notice.Set(message{})
+	}
 }
 
 func (a *app) feedback() {
-	current := ui.NewMemo(func() message {
-		if m := a.notice.Get(); m.text != "" {
-			return m
+	// Each publication has its own identity, even when the text repeats.
+	current := ui.NewMemo(func() *message {
+		m := a.notice.Get()
+		if m.text == "" {
+			if pending := a.warnings.Get(); len(pending) > 0 {
+				m = failure(pending[len(pending)-1].text)
+			}
 		}
-		if pending := a.warnings.Get(); len(pending) > 0 {
-			return failure(pending[len(pending)-1])
-		}
-		return message{}
+		return &m
 	})
-	dismiss := func() {
+	dismiss := func(shown *message) {
+		if current.Peek() != shown {
+			return
+		}
 		if a.notice.Peek().text != "" {
 			a.notice.Set(message{})
 		} else if pending := a.warnings.Peek(); len(pending) > 0 {
@@ -71,9 +84,14 @@ func (a *app) feedback() {
 				a.language.Get()
 				return a.tr("关闭提示", "Dismiss notification")
 			}
-			ui.ButtonBase().Label(label).Tooltip(label).Style(s.Width(26), s.Height(26), s.NoShrink(true), s.Radius(controlRadius),
-				s.TextColor(muted), s.Cursor(s.CursorPointer), s.Hover(s.Background(selected)), s.Focused(s.Background(selected))).
-				OnClick(dismiss).Children(func() { icon("x", 16) })
+			// Replacing the button cancels any pointer or Space press it owns.
+			// Enter activates on key-down, so ignore repeats on its successor.
+			ui.DynamicOn(current.Get, func(shown *message) {
+				ui.ButtonBase().Label(label).Tooltip(label).Style(s.Width(26), s.Height(26), s.NoShrink(true), s.Radius(controlRadius),
+					s.TextColor(muted), s.Cursor(s.CursorPointer), s.Hover(s.Background(selected)), s.Focused(s.Background(selected))).
+					OnKey(func(e ui.KeyEvent) bool { return e.Key == ui.KeyEnter && e.Repeat }).
+					OnClick(func() { dismiss(shown) }).Children(func() { icon("x", 16) })
+			})
 		})
 		a.feedbackTimer(func() bool {
 			return hover.Get() || panel.FocusWithin() || a.modal.Get()

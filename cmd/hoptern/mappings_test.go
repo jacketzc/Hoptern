@@ -545,37 +545,47 @@ func TestMappingDeletedBeforeCancelReply(t *testing.T) {
 	a, w := fixtureWindow(t)
 	p := loopbackFiles(t, a.dir)
 	t.Cleanup(a.ssh.Close)
-	peer := &mappingPeer{delay: "cancel-tcpip-forward", waiting: make(chan struct{}, 1), resume: make(chan struct{})}
-	unblock := sync.OnceFunc(func() { close(peer.resume) })
-	defer unblock()
+	peer := &mappingPeer{delay: "cancel-tcpip-forward", resume: make(chan struct{}, 1)}
+	defer close(peer.resume)
 	p.forwarding.Store(peer)
 	a.data = a.data.With(p.Profile, false)
 	keep := profile.Mapping{ID: "keep", Name: "Keep", ProfileID: p.ID, Kind: profile.SOCKS, ListenIP: loopIP, Port: freePort(t)}
 	a.storeMapping(keep, true)
 	a.startMapping(keep)
 	mappingWait(t, w, a.runs[keep.ID].live.Listening.Load)
-	r := profile.Mapping{ID: "delete", Name: "Test", ProfileID: p.ID, Kind: profile.Remote, ListenIP: loopIP, Port: freePort(t), Host: loopIP, TargetPort: 1}
-	a.storeMapping(r, true)
-	a.startMapping(r)
-	mappingWait(t, w, a.runs[r.ID].live.Listening.Load)
-	a.deleteMapping(r)
-	w.Frame()
-	if err := w.Click("Delete"); err != nil {
-		t.Fatal(err)
+	first := profile.Mapping{ID: "first", Name: "Test", ProfileID: p.ID, Kind: profile.Remote, ListenIP: loopIP, Port: freePort(t), Host: loopIP, TargetPort: 1}
+	second := first
+	second.ID = "second"
+	for second.Port == first.Port {
+		second.Port = freePort(t)
 	}
 	const warning = "Remote cancellation unconfirmed. Check the server · Test"
-	mappingWait(t, w, func() bool { return w.HasText(warning) })
+	for i, r := range []profile.Mapping{first, second} {
+		a.storeMapping(r, true)
+		a.startMapping(r)
+		mappingWait(t, w, a.runs[r.ID].live.Listening.Load)
+		a.deleteMapping(r)
+		w.Frame()
+		jumpClick(t, w, "Delete")
+		mappingWait(t, w, func() bool { return len(a.warnings.Peek()) == i+1 })
+		if !w.HasText(warning) || a.runs[r.ID] != nil || len(a.data.Mappings) != 1 {
+			t.Fatal("missing deletion warning")
+		}
+		// Release the SSH request slot before starting the next listener.
+		peer.resume <- struct{}{}
+		mappingWait(t, w, func() bool { return peer.canceled.Load() == int32(i+1) })
+	}
 	a.notice.Set(message{text: "Queued"})
 	w.Advance(10 * time.Second)
-	if !w.HasText(warning) || a.runs[r.ID] != nil || len(a.data.Mappings) != 1 {
-		t.Fatal("missing deletion warning")
+	for _, r := range []profile.Mapping{second, first} {
+		if !w.HasText(warning) || !w.HasText("Remote listen "+r.Listen()) {
+			t.Fatal("same-name deletion warning lost its listener")
+		}
+		jumpClick(t, w, "Dismiss notification")
 	}
-	jumpClick(t, w, "Dismiss notification")
 	if w.HasText(warning) {
 		t.Fatal("acknowledged warning remained")
 	}
-	unblock()
-	mappingWait(t, w, func() bool { return peer.canceled.Load() == 1 })
 	if !a.runs[keep.ID].live.Listening.Load() {
 		t.Fatal("lost sibling")
 	}
@@ -748,5 +758,26 @@ func TestMappingPreviousProfile(t *testing.T) {
 	w.Frame()
 	if next == run || next.target != destination(a.data, q) || w.HasText("Previous · "+q.Name) {
 		t.Fatal("restart used stale profile")
+	}
+}
+
+func TestMappingCancellationWarningIdentity(t *testing.T) {
+	a, w := fixtureWindow(t)
+	p := profile.Profile{ID: "fixture", Host: loopIP, Port: 22, User: "tester"}
+	r := profile.Mapping{ID: "first", ProfileID: p.ID, Name: "Shared", Kind: profile.Remote, ListenIP: loopIP, Port: 8022}
+	a.warnRemoteCancel(p, r)
+	// Even the same address may later be assigned to a different rule.
+	r.ID = "second"
+	a.warnRemoteCancel(p, r)
+	a.warnRemoteCancel(p, r)
+	w.Frame()
+	for range 2 {
+		if !w.HasText(r.Listen()) || !w.HasText(endpoint(p)) {
+			t.Fatal("lost independent listener warning")
+		}
+		jumpClick(t, w, "Dismiss notification")
+	}
+	if w.HasText(r.Listen()) {
+		t.Fatal("duplicate cancellation for the same rule")
 	}
 }

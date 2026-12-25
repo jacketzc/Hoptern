@@ -146,7 +146,7 @@ func formField(label string, value *ui.Signal[string], extras ...func()) *ui.Tex
 	return input
 }
 
-func formButton(label string, click func()) ui.Element {
+func formButton[V ui.StringValue](label V, click func()) ui.Element {
 	return ui.Button(label).Style(s.Height(32), s.Radius(5), s.Padding(0, 12), s.BorderColor(formEdge), s.Background(bar), s.Hover(s.Background(selected)), s.TextColor(formText), s.NoShrink(true)).OnClick(click)
 }
 

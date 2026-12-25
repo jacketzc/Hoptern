@@ -89,13 +89,20 @@ func (a *app) tabbySources(owner *dialog, open func(mygo.OpenDialogOptions) ([]s
 		}
 		start(func() ([]string, error) { return open(opts) })
 	}
-	ui.DynamicOn(problem.Get, func(reason string) {
-		if reason == "" {
-			formButton(a.tr("选择 Tabby 配置（.yaml、.yml）…", "Choose Tabby configuration (.yaml, .yml)…"), pick)
-			return
+	ui.Show(func() bool { return problem.Get() != "" }, func() {
+		ui.Text(problem.Get).Role(ui.RoleAlert).Style(s.Width(s.Fill), s.NoShrink(true), s.TextColor(danger))
+	})
+	// Keep the picker mounted so a failed keyboard selection can be retried.
+	choose := formButton(func() string {
+		if problem.Get() != "" {
+			return a.tr("选择配置文件…", "Choose configuration file…")
 		}
-		ui.Text(reason).Role(ui.RoleAlert).Style(s.Width(s.Fill), s.NoShrink(true), s.TextColor(danger))
-		formButton(a.tr("选择配置文件…", "Choose configuration file…"), pick).ScrollIntoView(ui.ScrollIntoViewOptions{})
+		return a.tr("选择 Tabby 配置（.yaml、.yml）…", "Choose Tabby configuration (.yaml, .yml)…")
+	}, pick)
+	ui.Effect(func() {
+		if problem.Get() != "" {
+			choose.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		}
 	})
 }
 

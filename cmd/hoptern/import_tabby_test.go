@@ -553,3 +553,41 @@ func TestImportTabbyCancelPickerAndRetryLocal(t *testing.T) {
 		t.Fatal("local retry retained an error")
 	}
 }
+
+func TestImportTabbyFirstManualErrorKeyboardRetry(t *testing.T) {
+	a, w := fixtureWindow(t)
+	if err := w.Focus("Find connections"); err != nil {
+		t.Fatal(err)
+	}
+	files := make(chan string, 2)
+	files <- tabbyFile(t, "profiles: [")
+	files <- tabbyFile(t, tabbyFixture)
+	a.chooseImportSource(func(mygo.OpenDialogOptions) ([]string, error) {
+		select {
+		case path := <-files:
+			return []string{path}, nil
+		default:
+			t.Error("extra picker")
+			return nil, nil
+		}
+	})
+	w.Frame()
+	if err := w.Focus("Choose Tabby configuration (.yaml, .yml)…"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(0, ui.KeyEnter)
+	awaitTabby(t, w, "Invalid or unsupported Tabby YAML")
+	if !w.Focused("Choose configuration file…") || a.notice.Peek().text != "" {
+		t.Fatal("first manual error lost keyboard retry")
+	}
+	w.Key(0, ui.KeyEnter)
+	awaitTabby(t, w, "Tabby sessions")
+	if w.HasText("Invalid or unsupported Tabby YAML") || len(a.dialogs) != 1 {
+		t.Fatal("retry left a stale chooser")
+	}
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	if !w.Focused("Find connections") {
+		t.Fatal("preview lost original focus owner")
+	}
+}

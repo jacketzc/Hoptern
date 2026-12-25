@@ -249,3 +249,83 @@ func TestFeedbackTimerCleanup(t *testing.T) {
 		t.Fatal("timer outlived its owner")
 	}
 }
+
+func TestFeedbackDismissReplacement(t *testing.T) {
+	const closeLabel = "Dismiss notification"
+	for _, input := range []string{"pointer", "space"} {
+		for _, replacement := range []string{"warning", "identical notice", "identical warning"} {
+			t.Run(input+"/"+replacement, func(t *testing.T) {
+				a, w := fixtureWindow(t)
+				const text = "Original"
+				if replacement == "identical warning" {
+					a.warn(text)
+				} else {
+					a.notice.Set(message{text: text})
+				}
+				w.Frame()
+				r, ok := w.Find(closeLabel)
+				if !ok {
+					t.Fatal("missing close button")
+				}
+				if input == "pointer" {
+					w.Press(r.Center(), 0)
+				} else {
+					if err := w.Focus(closeLabel); err != nil {
+						t.Fatal(err)
+					}
+					w.KeyPress(0, ui.KeySpace)
+				}
+				want := text
+				switch replacement {
+				case "warning":
+					want = "Check listener"
+					a.warn(want)
+				case "identical notice":
+					a.notice.Set(message{text: text})
+				case "identical warning":
+					a.warn(text)
+				}
+				w.Frame()
+				if input == "pointer" {
+					w.Release(r.Center())
+				} else {
+					w.KeyRelease(0, ui.KeySpace)
+				}
+				if !w.HasText(want) {
+					t.Fatal("release dismissed the replacement")
+				}
+				if input == "pointer" {
+					jumpClick(t, w, closeLabel)
+				} else {
+					if !w.Focused(closeLabel) {
+						t.Fatal("keyboard focus lost on replacement")
+					}
+					w.Key(0, ui.KeySpace)
+				}
+				if w.HasText(want) {
+					t.Fatal("fresh activation did not dismiss replacement")
+				}
+			})
+		}
+	}
+}
+
+func TestFeedbackEnterRepeat(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.warn("Check listener")
+	a.notice.Set(message{text: "Temporary"})
+	w.Frame()
+	if err := w.Focus("Dismiss notification"); err != nil {
+		t.Fatal(err)
+	}
+	w.KeyPress(0, ui.KeyEnter)
+	w.KeyRepeat(0, ui.KeyEnter)
+	w.KeyRelease(0, ui.KeyEnter)
+	if !w.HasText("Check listener") || w.HasText("Temporary") {
+		t.Fatal("held Enter did not dismiss exactly one message")
+	}
+	w.Key(0, ui.KeyEnter)
+	if w.HasText("Check listener") {
+		t.Fatal("new Enter did not acknowledge warning")
+	}
+}

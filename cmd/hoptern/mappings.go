@@ -64,7 +64,7 @@ func (a *app) startMapping(r profile.Mapping) {
 		a.post(func() {
 			// The rule or its profile may already be gone from the table.
 			if errors.Is(err, remote.ErrRemoteCancel) {
-				a.warn(a.tr("远端监听取消未确认，请检查服务器", "Remote cancellation unconfirmed. Check the server") + " · " + r.Name)
+				a.warnRemoteCancel(p, r)
 			}
 			if a.runs[r.ID] != run {
 				return
@@ -78,6 +78,14 @@ func (a *app) startMapping(r profile.Mapping) {
 			}
 			bump(a.mappingRev)
 		})
+	})
+}
+
+func (a *app) warnRemoteCancel(p profile.Profile, r profile.Mapping) {
+	a.addWarning(warning{
+		mappingID: r.ID,
+		text: a.tr("远端监听取消未确认，请检查服务器", "Remote cancellation unconfirmed. Check the server") +
+			" · " + r.Name + "\n" + endpoint(p) + " · " + a.tr("远端监听", "Remote listen") + " " + r.Listen(),
 	})
 }
 
