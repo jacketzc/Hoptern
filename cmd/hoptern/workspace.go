@@ -351,10 +351,10 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 		}
 	})
 	row.OnPointer(middleClose).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).Children(func() {
-		title := a.stripTitle(t)
+		title := func() string { a.revision.Get(); return a.stripTitle(t) }
 		double := false
 		var press ui.Point
-		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).KeepFocus().Drag(t).OnPointer(middleClose).OnPointer(func(e ui.PointerEvent) {
+		button := ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).KeepFocus().Drag(t).OnPointer(middleClose).OnPointer(func(e ui.PointerEvent) {
 			// A direct press can precede the first hover frame. Keep the
 			// switch target stable until release or drag cancellation.
 			if e.Kind == ui.PointerPress {
@@ -366,7 +366,7 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 			if e.Kind == ui.PointerRelease || e.Kind == ui.PointerCancel {
 				held.Set(false)
 			}
-		}).Focusable().Label(t.title()).OnKey(func(e ui.KeyEvent) bool {
+		}).Focusable().OnKey(func(e ui.KeyEvent) bool {
 			if e.Mods == 0 && (e.Key == ui.KeyEnter || e.Key == ui.KeySpace) {
 				a.selectTab(t)
 				return true
@@ -396,13 +396,15 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 			ui.Show(func() bool { return width() < 70 }, func() {
 				ui.Text(fmt.Sprint(position)).Style(s.NoWrap(true))
 			}, func() {
-				ui.Text(t.name()).Style(s.PaddingLeft(5), s.SingleLine(true))
+				ui.Text(func() string { a.revision.Get(); return t.name() }).Style(s.PaddingLeft(5), s.SingleLine(true))
 				if t.ordinal > 1 {
 					ui.Text(fmt.Sprintf(" · %d", t.ordinal)).Style(s.NoShrink(true), s.NoWrap(true))
 				}
 				ui.Box().Style(s.Grow(1))
 			})
 		})
+		// Keep the pointer target mounted when the launcher resolves its title.
+		ui.Effect(func() { a.revision.Get(); button.Label(t.title()) })
 		// Below 48 DIP the whole inactive tab remains a switch target.
 		ui.Show(func() bool {
 			if c := click.Get(); c.target == t && active() {
@@ -458,10 +460,10 @@ func (a *app) workspace() {
 					if t.failed.Get() {
 						tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.reopen(t, true) })
 					} else {
-						// Keep the strip width stable when selecting a disconnected tab.
+						// Reserve Reconnect throughout a split, including before the first disconnect.
 						ui.Show(func() bool {
 							a.revision.Get()
-							return slices.ContainsFunc(a.tabs, func(other *tab) bool { return other.failed != nil && other.failed.Get() })
+							return slices.ContainsFunc(a.tabs, func(other *tab) bool { return other.group != nil })
 						}, func() { ui.Box().Style(s.Width(28), s.NoShrink(true)) })
 					}
 					a.menuTool("ellipsis", a.tr("更多", "More")).Label(a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.tabMenu(m, t) }, a.menuOptions())

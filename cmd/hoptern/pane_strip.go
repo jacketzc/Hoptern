@@ -46,17 +46,17 @@ func (a *app) tabStrip() {
 	// Preserve the title nodes and the pending click when a background
 	// shell attaches. Only changes to the strip itself require new nodes.
 	type entry struct {
-		tab              *tab
-		group            *paneGroup
-		title, groupName string
-		folded           bool
-		color            int
+		tab       *tab
+		group     *paneGroup
+		groupName string
+		folded    bool
+		color     int
 	}
 	structure := ui.NewMemoFunc(func() []entry {
 		a.revision.Get()
 		keys := make([]entry, len(a.tabs))
 		for i, t := range a.tabs {
-			keys[i] = entry{tab: t, group: t.group, title: t.title()}
+			keys[i] = entry{tab: t, group: t.group}
 			if g := t.group; g != nil {
 				keys[i].groupName, keys[i].folded, keys[i].color = g.name, g.folded, g.color
 			}

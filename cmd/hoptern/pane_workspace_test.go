@@ -150,7 +150,7 @@ func testNarrowDoubleClick(t *testing.T, layout string) {
 	a.islands.Set(layout == layoutIslands)
 	a.sidebar.Set(false)
 	// 422 DIP strip including All tabs, plus the toolbar and workspace tools.
-	extra := float32(toolbarWidth + 69)
+	extra := float32(toolbarWidth + 69 + 28) // includes the reconnect slot
 	if layout == layoutIslands {
 		extra += islandGap
 	}
@@ -588,8 +588,9 @@ func TestPaneDuplicateSessions(t *testing.T) {
 }
 
 func TestPaneClickDuringUpdate(t *testing.T) {
-	for _, failed := range []bool{false, true} {
-		t.Run(map[bool]string{true: "reconnect", false: "attach"}[failed], func(t *testing.T) {
+	for _, event := range []string{"attach", "reconnect", "local title", "selected title", "disconnect"} {
+		t.Run(event, func(t *testing.T) {
+			failed := event == "reconnect" || event == "disconnect"
 			n, space := 8, float32(422)
 			if failed {
 				n, space = 4, 500
@@ -602,8 +603,8 @@ func TestPaneClickDuringUpdate(t *testing.T) {
 			a.joinPane(first, second, paneRight)
 			a.selectTab(first)
 			a.sidebar.Set(false)
-			second.failed.Set(failed)
-			w.Resize(space+toolbarWidth+69+islandGap, 520)
+			second.failed.Set(event == "reconnect")
+			w.Resize(space+toolbarWidth+69+28+islandGap, 520)
 			w.Frame()
 			w.Frame()
 			title, ok := w.Find(second.title())
@@ -623,8 +624,17 @@ func TestPaneClickDuringUpdate(t *testing.T) {
 				t.Fatal("first press missed member")
 			}
 			if !failed {
-				// An unrelated terminal attach invalidates the workspace.
+				if event == "selected title" {
+					second.label = "Local · pwsh.exe"
+				}
+				if event == "local title" {
+					tabs[7].label = "Local · pwsh.exe"
+				}
 				bump(a.revision)
+				w.Frame()
+			}
+			if event == "disconnect" {
+				tabs[0].failed.Set(true)
 				w.Frame()
 			}
 			w.PressButton(at, 0, 2)
