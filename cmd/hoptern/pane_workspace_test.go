@@ -70,6 +70,12 @@ func TestPaneWorkspaceDrag(t *testing.T) {
 		t.Fatal("pane did not take focus")
 	}
 	pos := rect(center).Center()
+	// MyGo restarts the click count on a different target. Send both
+	// presses to the title, even when the pane already has focus.
+	w.ClickAt(pos)
+	if g.maximized != nil || !left.view.Valid() {
+		t.Fatal("single click maximized the pane")
+	}
 	w.PressButton(pos, 0, 2)
 	w.ReleaseButton(pos, 0)
 	w.Frame()
@@ -80,6 +86,30 @@ func TestPaneWorkspaceDrag(t *testing.T) {
 	w.Frame()
 	if g.maximized != nil || !left.view.Valid() {
 		t.Fatal("restore shortcut")
+	}
+	pos = rect(left).Center()
+	w.ClickAt(pos)
+	if a.current.Peek() != left || g.maximized != nil {
+		t.Fatal("first click should only select the inactive member")
+	}
+	w.PressButton(pos, 0, 2)
+	w.ReleaseButton(pos, 0)
+	if g.maximized != left || center.view.Valid() {
+		t.Fatal("double-click on initially inactive member")
+	}
+	pos = rect(center).Center()
+	w.ClickAt(pos)
+	if a.current.Peek() != center || !center.view.Valid() || g.maximized != nil {
+		t.Fatal("first click did not reveal hidden member")
+	}
+	w.ClickCount(pos, 2)
+	if g.maximized != center || left.view.Valid() {
+		t.Fatal("double-click on initially hidden member")
+	}
+	w.ClickAt(pos)
+	w.ClickCount(pos, 2)
+	if g.maximized != nil || !left.view.Valid() {
+		t.Fatal("double-click restore")
 	}
 	jumpClick(t, w, "Collapse split group")
 	if _, shown := w.Find(left.title()); shown || !left.view.Valid() || !center.view.Valid() {
@@ -214,11 +244,22 @@ func TestPaneWorkspaceLimits(t *testing.T) {
 	}
 	at := divider.Center()
 	at.X -= 2
+	w.ClickAt(at)
+	if !w.Focused("Divider") || x.group.root.percent != ratio {
+		t.Fatal("Classic divider grip missed or reset on the first click")
+	}
 	w.PressButton(at, 0, 2)
 	w.ReleaseButton(at, 0)
 	w.Frame()
 	if x.group.root.percent != 50 {
 		t.Fatal("divider hit area or double-click reset")
+	}
+	divider, _ = w.Find("Divider")
+	at = divider.Center()
+	at.X += 2
+	w.Drag(at, ui.Point{X: at.X + 30, Y: at.Y})
+	if x.group.root.percent <= 50 {
+		t.Fatal("Classic divider grip missed on second pane")
 	}
 	w.Resize(430, 300)
 	w.Frame()
@@ -267,6 +308,34 @@ func TestPaneBindings(t *testing.T) {
 	w.Frame()
 	if tabs[1].group != nil || len(a.tabs) != 2 {
 		t.Fatal("custom ungroup")
+	}
+}
+
+func TestPaneVerticalGrip(t *testing.T) {
+	a, w := terminalFixture(t)
+	a.sidebar.Set(false)
+	a.islands.Set(false)
+	top, bottom := attachProbe(t, a, w, false, nil), attachProbe(t, a, w, true, nil)
+	a.joinPane(top.tab, bottom.tab, paneBottom)
+	w.Frame()
+	divider, ok := w.Find("Divider")
+	if !ok || divider.H != 1 {
+		t.Fatal("missing horizontal divider")
+	}
+	at := divider.Center()
+	at.Y += 2.75
+	w.Drag(at, ui.Point{X: at.X, Y: at.Y + 30})
+	w.Frame()
+	if top.group.root.percent <= 50 {
+		t.Fatal("grip intercepted by lower terminal")
+	}
+	divider, _ = w.Find("Divider")
+	at = divider.Center()
+	at.Y -= 2.75
+	w.ClickAt(at)
+	w.ClickCount(at, 2)
+	if top.group.root.percent != 50 {
+		t.Fatal("vertical split did not reset")
 	}
 }
 

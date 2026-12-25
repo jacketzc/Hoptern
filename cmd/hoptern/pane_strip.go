@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -10,7 +11,14 @@ import (
 type stripItem struct {
 	t        *tab
 	position int
-	header   bool
+	header   *paneGroup
+}
+
+func (item stripItem) active(t *tab) bool {
+	if item.header != nil {
+		return item.header.folded && t != nil && t.group == item.header
+	}
+	return item.t == t
 }
 
 func (a *app) stripTitle(t *tab) string {
@@ -26,28 +34,20 @@ func (a *app) tabStrip() {
 	strip.Children(func() {
 		ui.Dynamic(func() {
 			a.revision.Get()
-			active := a.current.Get()
 			islands := a.islands != nil && a.islands.Get()
-			space := size.Get().Width
 			items := make([]stripItem, 0, len(a.tabs))
 			headers := make([]bool, 0, len(a.tabs))
-			index, grouped := -1, false
+			grouped := false
 			for i, t := range a.tabs {
 				if g := t.group; g != nil {
 					grouped = true
 					if i == 0 || a.tabs[i-1].group != g {
-						if g.folded && active != nil && active.group == g {
-							index = len(items)
-						}
-						items = append(items, stripItem{t: g.focus, header: true})
+						items = append(items, stripItem{header: g})
 						headers = append(headers, true)
 					}
 					if g.folded {
 						continue
 					}
-				}
-				if t == active {
-					index = len(items)
 				}
 				items = append(items, stripItem{t: t, position: i + 1})
 				headers = append(headers, false)
@@ -56,35 +56,52 @@ func (a *app) tabStrip() {
 			if islands {
 				gap = stripGap
 			}
-			overflow := grouped || len(items) > 1 && space < float32(len(items))*76+gap*float32(len(items)-1)
-			if overflow {
-				space = max(0, space-28)
+			overflow := func() bool {
+				return grouped || len(items) > 1 && size.Get().Width < float32(len(items))*76+gap*float32(len(items)-1)
 			}
-			widths := stripWidths(space, headers, index, gap)
-			if !grouped && !islands {
+			available := func() float32 {
+				space := size.Get().Width
+				if overflow() {
+					space = max(0, space-28)
+				}
+				return space
+			}
+			// A first click can change focus. Keep the title node mounted
+			// so MyGo recognizes the next press on it as a double-click.
+			widths := ui.NewMemoFunc(func() []float32 {
+				space := available()
+				active := a.current.Get()
+				index := slices.IndexFunc(items, func(item stripItem) bool { return item.active(active) })
+				if grouped || islands {
+					return stripWidths(space, headers, index, gap)
+				}
 				current, other := tabWidths(space, len(items))
-				for i := range widths {
-					widths[i] = other
+				ws := make([]float32, len(items))
+				for i := range ws {
+					ws[i] = other
 					if i == index {
-						widths[i] = current
+						ws[i] = current
 					}
 				}
-			}
-			ui.Row().Style(s.Width(s.Px(space)), s.Height(s.Fill), s.Align(s.Center), s.Gap(gap), s.Overflow(s.Clip)).Children(func() {
+				return ws
+			}, slices.Equal[[]float32])
+			ui.Row().Style(s.Width(available), s.Height(s.Fill), s.Align(s.Center), s.Gap(gap), s.Overflow(s.Clip)).Children(func() {
 				for i, item := range items {
-					if widths[i] == 0 {
-						continue
-					}
-					if item.header {
-						a.groupHeader(item.t.group, widths[i], i == index, islands)
+					width := func() float32 { return widths.Get()[i] }
+					if item.header != nil {
+						ui.Dynamic(func() {
+							if width() > 0 {
+								a.groupHeader(item.header, width(), item.active(a.current.Get()), islands)
+							}
+						})
 					} else {
-						a.tabButton(item.t, item.position, widths[i], item.t == active, i+1 < len(items))
+						ui.Show(func() bool { return width() > 0 }, func() {
+							a.tabButton(item.t, item.position, width, i+1 < len(items))
+						})
 					}
 				}
 			})
-			if overflow {
-				a.allTabsButton()
-			}
+			ui.Show(overflow, a.allTabsButton)
 		})
 	})
 }

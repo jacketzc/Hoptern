@@ -49,8 +49,9 @@ func (a *app) selectTab(t *tab) {
 	if g := t.group; g != nil {
 		g.focus = t
 		if g.maximized != nil && g.maximized != t {
+			// Selecting the hidden member already changes current, which
+			// updates the visible tree without replacing its tab button.
 			g.maximized = nil
-			bump(a.revision)
 		}
 	}
 	a.current.Set(t)

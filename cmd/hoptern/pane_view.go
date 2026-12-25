@@ -110,6 +110,19 @@ func (a *app) paneView(t *tab) {
 				}
 				a.terminalMenu(t)
 			}
+			if t.group != nil {
+				// MyGo tests the second child before the divider. Leave its
+				// 6 DIP grip exposed on the leading edges of Classic panes.
+				t.view.HitTest(func(x, y float32, _ ui.Rect) bool {
+					if a.islands.Peek() {
+						return true
+					}
+					pane, canvas := box.Bounds(), a.canvas.Bounds()
+					const overlap = (6 - 1) / 2.0
+					return (pane.X == canvas.X || x >= pane.X+overlap) &&
+						(pane.Y == canvas.Y || y >= pane.Y+overlap)
+				})
+			}
 			if a.current.Peek() == t && !t.find.Peek() && !a.modal.Peek() {
 				t.view.Focus()
 			}

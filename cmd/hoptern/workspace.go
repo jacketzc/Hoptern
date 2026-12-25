@@ -306,18 +306,16 @@ func (a *app) menuTool(name, label string) ui.Element {
 	return ui.Themed(a.menuTheme).Style(s.Background(s.Transparent), s.TextColor(fg), s.Width(28), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected))).Tooltip(label).Children(func() { icon(name, 16) })
 }
 
-func (a *app) tabButton(t *tab, position int, width float32, active, divider bool) {
+func (a *app) tabButton(t *tab, position int, width func() float32, divider bool) {
 	islands := a.islands != nil && a.islands.Peek()
-	row := ui.Row().Style(s.Width(s.Px(width)), s.Height(tabHeight), s.Align(s.Center), s.Overflow(s.Clip), s.NoShrink(true))
+	active := func() bool { return a.current.Get() == t }
+	row := ui.Row().Style(s.Width(width), s.Height(tabHeight), s.Align(s.Center), s.Overflow(s.Clip), s.NoShrink(true))
 	if islands {
-		row.Style(s.Height(28), s.Radius(6), s.Background(bar), s.Hover(s.Background(border)))
-		if active {
-			row.Style(s.Background(selected), s.Hover(s.Background(selected)))
-		}
-	} else if active {
-		row.Style(s.Background(s.Palette.Background), s.BorderWidth(2, 0, 0, 0), s.BorderColor(accent))
+		row.Style(s.Height(28), s.Radius(6), s.Background(bar), s.Hover(s.Background(border)),
+			s.When(active, s.Background(selected), s.Hover(s.Background(selected))))
 	} else {
-		row.Style(s.Hover(s.Background(selected)))
+		row.Style(s.When(func() bool { return !active() }, s.Hover(s.Background(selected))),
+			s.When(active, s.Background(s.Palette.Background), s.BorderWidth(2, 0, 0, 0), s.BorderColor(accent)))
 	}
 	hover := ui.NewSignal(false)
 	held := ui.NewSignal(false)
@@ -365,7 +363,7 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 				a.selectTab(t)
 			}
 		}).Children(func() {
-			if width >= 110 {
+			ui.Show(func() bool { return width() >= 110 }, func() {
 				symbol := "terminal"
 				if t.files != nil {
 					symbol = "folder-open"
@@ -375,53 +373,53 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 					symbol = "arrow-up-down"
 				}
 				icon(symbol, 16).Style(s.MarginLeft(8))
-			}
-			if width < 70 {
+			})
+			ui.Show(func() bool { return width() < 70 }, func() {
 				ui.Text(fmt.Sprint(position)).Style(s.NoWrap(true))
-			} else {
+			}, func() {
 				ui.Text(t.name()).Style(s.PaddingLeft(5), s.SingleLine(true))
 				if t.ordinal > 1 {
 					ui.Text(fmt.Sprintf(" · %d", t.ordinal)).Style(s.NoShrink(true), s.NoWrap(true))
 				}
 				ui.Box().Style(s.Grow(1))
-			}
+			})
 		})
 		// Below 48 DIP the whole inactive tab remains a switch target.
-		if active || width >= 48 {
-			ui.Show(func() bool { return active || width >= 96 || !held.Get() && (hover.Get() || row.FocusWithin()) }, func() {
-				// MyGo may synthesize a click on primary release after
-				// another button captured the same control.
-				blockClick := false
-				closePointer := func(e ui.PointerEvent) {
-					switch e.Kind {
-					case ui.PointerPress:
-						blockClick = e.Button != 0
-					case ui.PointerCancel:
+		ui.Show(func() bool {
+			return active() || width() >= 96 || width() >= 48 && !held.Get() && (hover.Get() || row.FocusWithin())
+		}, func() {
+			// MyGo may synthesize a click on primary release after
+			// another button captured the same control.
+			blockClick := false
+			closePointer := func(e ui.PointerEvent) {
+				switch e.Kind {
+				case ui.PointerPress:
+					blockClick = e.Button != 0
+				case ui.PointerCancel:
+					blockClick = false
+				case ui.PointerRelease:
+					if blockClick && e.Button == 0 {
+						a.c.Post(func() { blockClick = false })
+					} else {
 						blockClick = false
-					case ui.PointerRelease:
-						if blockClick && e.Button == 0 {
-							a.c.Post(func() { blockClick = false })
-						} else {
-							blockClick = false
-						}
 					}
-					middleClose(e)
 				}
-				ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected))).Focusable().Label(a.tr("关闭标签", "Close tab")).OnPointer(closePointer).Tooltip(a.tr("关闭标签", "Close tab")).OnClick(func() {
-					if !blockClick {
-						a.closeTab(t)
-					}
-				}).OnKey(func(e ui.KeyEvent) bool {
-					if e.Key == ui.KeyEnter || e.Key == ui.KeySpace {
-						a.closeTab(t)
-						return true
-					}
-					return false
-				}).Children(func() { icon("x", 16) })
-			})
-		}
-		if !islands && divider && !active {
-			ui.Box().Style(s.Width(1), s.Height(18), s.Background(border))
+				middleClose(e)
+			}
+			ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected))).Focusable().Label(a.tr("关闭标签", "Close tab")).OnPointer(closePointer).Tooltip(a.tr("关闭标签", "Close tab")).OnClick(func() {
+				if !blockClick {
+					a.closeTab(t)
+				}
+			}).OnKey(func(e ui.KeyEvent) bool {
+				if e.Key == ui.KeyEnter || e.Key == ui.KeySpace {
+					a.closeTab(t)
+					return true
+				}
+				return false
+			}).Children(func() { icon("x", 16) })
+		})
+		if !islands && divider {
+			ui.Box().Hidden(active).Style(s.Width(1), s.Height(18), s.Background(border))
 		}
 	})
 }
