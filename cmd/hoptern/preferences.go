@@ -30,7 +30,7 @@ var commands = slices.Concat([]command{
 	{"in", "放大界面", "Zoom in", "Ctrl+="},
 	{"out", "缩小界面", "Zoom out", "Ctrl+-"},
 	{"reset", "恢复界面", "Reset zoom", "Ctrl+0"},
-}, paneCommands)
+}, paneCommands, gitBashCommands)
 
 // These bindings only apply while a file list has focus.
 var fileCommands = []command{
@@ -78,7 +78,7 @@ func validateKeys(keys map[string]string) error {
 	seen := map[ui.KeyShortcut]bool{}
 	for _, cmd := range commands {
 		k := binding(keys, cmd)
-		if paneCommand(cmd.id) && k.IsZero() && keys[cmd.id] == "" {
+		if (paneCommand(cmd.id) || cmd.key == "") && k.IsZero() && keys[cmd.id] == "" {
 			continue
 		}
 		reserved := k.Mods == ui.Ctrl && (k.Key == ui.KeyC || k.Key == ui.KeyD || k.Key == ui.KeyZ) || k.Mods == ui.Ctrl|ui.Shift && (k.Key == ui.KeyC || k.Key == ui.KeyV || k.Key == ui.KeyEqual)
@@ -170,6 +170,8 @@ func (a *app) dispatchShortcut(e ui.KeyEvent, composing bool) bool {
 			a.quickDialog()
 		case "local":
 			a.localTerminal()
+		case "gitBash":
+			a.gitBashTerminal()
 		case "duplicate":
 			if t != nil {
 				a.reopen(t, false)
@@ -225,6 +227,7 @@ func (a *app) settings() {
 		args.Set(string(b))
 	}
 	shell, dir := ui.NewSignal(pref.LocalShell), ui.NewSignal(pref.LocalDir)
+	gitBash := ui.NewSignal(pref.GitBashPath)
 	copySel, right, ctrlK := ui.NewSignal(pref.CopySelection), ui.NewSignal(pref.RightPaste), ui.NewSignal(pref.TerminalCtrlK)
 	enterCopy, history := ui.NewSignal(pref.EnterCopy), number(pref.HistoryMiB)
 	ctrlW := ui.NewSignal(pref.CloseWithCtrlW)
@@ -273,6 +276,7 @@ func (a *app) settings() {
 				formField(a.tr("本地 Shell", "Local shell"), shell).Placeholder(a.tr("默认或绝对路径", "Default or absolute path"))
 				formField(a.tr("参数 (JSON)", "Args (JSON)"), args).Placeholder(`["--login", "-i"]`)
 				formField(a.tr("初始目录", "Start in"), dir).Placeholder(a.tr("主目录", "Home directory"))
+				a.gitBashSettings(gitBash)
 				formRow(a.tr("字号", "Font size"), func() {
 					ui.Select(points, fontSizes()).Style(formControl(), s.Width(212))
 					ui.Text("pt").Style(s.TextColor(formHint))
@@ -346,7 +350,7 @@ func (a *app) settings() {
 				pref.Keys = map[string]string{}
 				for _, cmd := range allCommands {
 					key := keys[cmd.id].Peek()
-					if key.IsZero() && !paneCommand(cmd.id) {
+					if key.IsZero() && !paneCommand(cmd.id) && cmd.key != "" {
 						problem.Set(a.tr("快捷键不能为空", "Shortcut required"))
 						return
 					}
@@ -383,6 +387,7 @@ func (a *app) settings() {
 				}
 				pref.LocalArgs = params
 				pref.LocalShell, pref.LocalDir = shell.Peek(), dir.Peek()
+				pref.GitBashPath = gitBash.Peek()
 				pref.CopySelection, pref.RightPaste, pref.TerminalCtrlK = copySel.Peek(), right.Peek(), ctrlK.Peek()
 				pref.Language = map[bool]string{true: "zh", false: "en"}[lang.Peek() == "中文"]
 				pref.Theme = themeModes[max(0, slices.Index(themes, theme.Peek()))]

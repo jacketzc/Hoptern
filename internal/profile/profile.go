@@ -47,6 +47,7 @@ type Settings struct {
 	Timeout, Keepalive                       int
 	Keys                                     map[string]string
 	LocalShell, LocalDir                     string
+	GitBashPath                              string   `json:",omitempty"`
 	LocalArgs                                []string `json:",omitempty"`
 	Language, Theme                          string
 	Zoom, Points                             int

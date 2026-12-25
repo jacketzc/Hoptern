@@ -74,6 +74,8 @@ func (p BackupSettings) apply(local Settings) Settings {
 	if p.CloseWithCtrlW != nil {
 		s.CloseWithCtrlW = *p.CloseWithCtrlW
 	}
+	// Git for Windows is selected separately on each device.
+	s.GitBashPath = local.GitBashPath
 	s.EnterCopy, s.HistoryMiB, s.WorkspaceLayout = local.EnterCopy, local.HistoryMiB, local.WorkspaceLayout
 	if p.EnterCopy != nil {
 		s.EnterCopy = *p.EnterCopy

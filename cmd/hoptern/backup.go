@@ -204,7 +204,7 @@ func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys
 						label = a.tr("目录", "Folder")
 					}
 					formField(label, fields[p], func() {
-						formButton(a.tr("选择…", "Browse…"), func() { a.pickBackupPath(p, fields[p], problem) })
+						formButton(a.tr("选择…", "Browse…"), func() { a.pickLocalPath(p.directory, fields[p], problem) })
 					}).Label(p.name)
 				}
 				return
@@ -293,9 +293,9 @@ func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys
 	}})
 }
 
-func (a *app) pickBackupPath(p backupPath, field *ui.Signal[string], problem *ui.Signal[message]) {
+func (a *app) pickLocalPath(directory bool, field *ui.Signal[string], problem *ui.Signal[message]) {
 	owner := a.dialogs[0]
-	opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("选择本机路径", "Choose a local path"), Directory: p.directory, ShowHiddenFiles: true}
+	opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("选择本机路径", "Choose a local path"), Directory: directory, ShowHiddenFiles: true}
 	go func() {
 		names, err := mygo.Dialog.Open(opts)
 		a.post(func() {
@@ -322,7 +322,8 @@ func validateImport(d profile.Data) error {
 		return err
 	}
 	for id, raw := range d.Settings.Keys {
-		if !slices.ContainsFunc(allCommands, func(c command) bool { return c.id == id }) {
+		// A Windows shortcut may be present in a backup opened on Linux.
+		if id != "gitBash" && !slices.ContainsFunc(allCommands, func(c command) bool { return c.id == id }) {
 			return profile.Invalid
 		}
 		if _, err := ui.ParseKeyShortcut(raw); err != nil {

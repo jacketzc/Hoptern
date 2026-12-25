@@ -38,6 +38,10 @@ func size(cols, rows int) (windows.Coord, error) {
 }
 
 func start(path string, args []string, dir string, cols, rows int) (*Shell, error) {
+	return startWithEnv(path, args, dir, cols, rows, nil)
+}
+
+func startWithEnv(path string, args []string, dir string, cols, rows int, env *uint16) (*Shell, error) {
 	dims, err := size(cols, rows)
 	if err != nil {
 		return nil, err
@@ -68,7 +72,7 @@ func start(path string, args []string, dir string, cols, rows int) (*Shell, erro
 		s.out.Close()
 		return nil, fmt.Errorf("CreatePseudoConsole: %w", err)
 	}
-	process, err := s.spawn(path, args, dir)
+	process, err := s.spawn(path, args, dir, env)
 	if err != nil {
 		s.in.Close()
 		s.out.Close()
@@ -82,7 +86,7 @@ func start(path string, args []string, dir string, cols, rows int) (*Shell, erro
 	return s, nil
 }
 
-func (s *Shell) spawn(path string, args []string, dir string) (windows.Handle, error) {
+func (s *Shell) spawn(path string, args []string, dir string, env *uint16) (windows.Handle, error) {
 	exe, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
@@ -131,7 +135,7 @@ func (s *Shell) spawn(path string, args []string, dir string) (windows.Handle, e
 	si.StdInput, si.StdOutput, si.StdErr = windows.InvalidHandle, windows.InvalidHandle, windows.InvalidHandle
 	var pi windows.ProcessInformation
 	if err := windows.CreateProcess(exe, line, nil, nil, false,
-		windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT, nil, cwd, &si.StartupInfo, &pi); err != nil {
+		windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT, env, cwd, &si.StartupInfo, &pi); err != nil {
 		return 0, err
 	}
 	windows.CloseHandle(pi.Thread)

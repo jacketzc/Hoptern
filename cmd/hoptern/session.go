@@ -24,6 +24,7 @@ type terminalStream interface {
 type localConfig struct {
 	path, dir string
 	args      []string
+	gitBash   bool
 }
 type tab struct {
 	group         *paneGroup
@@ -169,7 +170,15 @@ func (a *app) reopenAt(t *tab, replace bool, edge paneEdge) {
 		}
 		var next *tab
 		if t.local != nil {
-			next = a.startLocal(*t.local, old)
+			if old == nil {
+				next = a.duplicateLocal(t)
+			} else {
+				cfg := *t.local
+				if cfg.gitBash && t.term == nil {
+					cfg = a.gitBashConfig()
+				}
+				next = a.startLocal(cfg, old)
+			}
 		} else {
 			next = a.connect(p, "", old, false)
 		}
@@ -248,7 +257,16 @@ func (a *app) newWorkspaceTab(p profile.Profile, old *tab, filter *ui.Signal[str
 
 func (a *app) localTerminal() {
 	s := a.data.Settings
-	a.startLocal(localConfig{s.LocalShell, s.LocalDir, s.LocalArgs}, nil)
+	a.startLocal(localConfig{path: s.LocalShell, dir: s.LocalDir, args: s.LocalArgs}, nil)
+}
+
+// duplicateLocal returns the new tab immediately so a split can place it
+// while its independent PTY is still starting.
+func (a *app) duplicateLocal(source *tab) *tab {
+	if source == nil || source.local == nil || !slices.Contains(a.tabs, source) {
+		return nil
+	}
+	return a.startLocal(*source.local, nil)
 }
 
 func (a *app) startLocal(cfg localConfig, old *tab) *tab {
@@ -256,14 +274,21 @@ func (a *app) startLocal(cfg localConfig, old *tab) *tab {
 	if t == nil {
 		return nil
 	}
+	if old == nil {
+		t.ordinal = 1
+		for _, other := range a.tabs {
+			if other.local != nil && other.local.gitBash == cfg.gitBash {
+				t.ordinal = max(t.ordinal, other.ordinal+1)
+			}
+		}
+	}
 	t.local = &cfg
 	t.label = a.tr("本地", "Local")
+	if cfg.gitBash {
+		t.label = "Git Bash"
+	}
 	a.jobs.Go(func() {
-		path, dir, warn, err := localpty.Resolve(cfg.path, cfg.dir)
-		var sh *localpty.Shell
-		if err == nil && ctx.Err() == nil {
-			sh, err = localpty.StartArgs(path, cfg.args, dir, 80, 24)
-		}
+		sh, resolved, warn, err := cfg.launch(ctx)
 		if sh != nil {
 			a.jobs.Go(func() {
 				<-ctx.Done()
@@ -280,11 +305,17 @@ func (a *app) startLocal(cfg localConfig, old *tab) *tab {
 			}
 			if err != nil {
 				t.failed.Set(true)
-				t.state.Set(err.Error())
+				if cfg.gitBash {
+					t.state.Set(a.gitBashError(cfg.path, err))
+				} else {
+					t.state.Set(err.Error())
+				}
 				return
 			}
-			t.local = &localConfig{path, dir, cfg.args}
-			t.label = a.tr("本地 · ", "Local · ") + filepath.Base(path)
+			t.local = &resolved
+			if !cfg.gitBash {
+				t.label = a.tr("本地 · ", "Local · ") + filepath.Base(resolved.path)
+			}
 			if warn != "" {
 				a.notice.Set(message{text: warn})
 			}
@@ -292,6 +323,19 @@ func (a *app) startLocal(cfg localConfig, old *tab) *tab {
 		})
 	})
 	return t
+}
+
+func (cfg localConfig) launch(ctx context.Context) (*localpty.Shell, localConfig, string, error) {
+	if cfg.gitBash {
+		return cfg.launchGitBash(ctx)
+	}
+	path, dir, warn, err := localpty.Resolve(cfg.path, cfg.dir)
+	var sh *localpty.Shell
+	if err == nil && ctx.Err() == nil {
+		sh, err = localpty.StartArgs(path, cfg.args, dir, 80, 24)
+	}
+	cfg.path, cfg.dir = path, dir
+	return sh, cfg, warn, err
 }
 
 func (a *app) connect(p profile.Profile, secret string, old *tab, allowRemember bool) *tab {
