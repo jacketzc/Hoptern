@@ -115,10 +115,12 @@ func (p *editorProbe) controls(start func()) {
 			start()
 		}
 	})
-	// Keep the allocation independent of both the message and button label.
-	ui.Column().Style(s.Width(0), s.MinWidth(80), s.Grow(1), s.Height(32), s.Overflow(s.Scroll)).Tooltip(func() string {
+	// Center only the spare height so overflowing text starts at the top.
+	result := ui.Column().Style(s.Width(0), s.MinWidth(80), s.Grow(1), s.Height(32), s.Justify(s.Center), s.Overflow(s.Scroll))
+	result.Tooltip(func() string {
 		return p.problem.Get().text
 	}).Children(func() {
 		messageText(p.problem).Style(s.Width(s.Fill), s.FontSize(12), s.NoShrink(true))
 	})
+	ui.Watch(p.problem.Get, func(_, _ message) { result.ScrollTo(0, 0) })
 }

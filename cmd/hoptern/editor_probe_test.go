@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"math"
 	"net"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
@@ -21,6 +24,88 @@ func stalledProbe(t *testing.T) profile.Profile {
 	}
 	t.Cleanup(func() { l.Close() })
 	return profile.Profile{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, User: "fixture", Name: "Draft"}
+}
+
+func TestEditorProbeResultLayout(t *testing.T) {
+	t.Run("100%", func(t *testing.T) { probeResultLayout(t, 1100, 1) })
+	t.Run("125%", func(t *testing.T) { probeResultLayout(t, 600, 1.25) })
+	t.Run("150%", func(t *testing.T) { probeResultLayout(t, 560, 1.5) })
+}
+
+func probeResultLayout(t *testing.T, width, scale float32) {
+	a, w := fixtureWindow(t)
+	w.Resize(width, 720)
+	w.SetScale(scale)
+	p := stalledProbe(t)
+	p.ID = "probe"
+	a.data = a.data.With(p, false)
+	a.editor(p)
+	w.Frame()
+	find := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := w.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	button := find("Test")
+	panel := a.terminalEnter.panel.Bounds()
+	check := func(action, text string) ui.Rect {
+		t.Helper()
+		if find(action) != button || a.terminalEnter.panel.Bounds() != panel || !w.Focused("Password") {
+			t.Fatalf("%q moved the button, dialog or input focus", text)
+		}
+		return find(text)
+	}
+	centered := func(action, text string) {
+		t.Helper()
+		r := check(action, text)
+		if r.H > button.H || math.Abs(float64(r.Center().Y-button.Center().Y)) > 0.5 {
+			t.Fatalf("%q not centered: result %v, button %v", text, r, button)
+		}
+	}
+	start := func() *probeRequest {
+		t.Helper()
+		jumpClick(t, w, "Test")
+		centered("Stop test", "Testing…")
+		return a.testing
+	}
+	start().complete(nil)
+	w.Frame()
+	centered("Test", "Connection test succeeded")
+	start()
+	jumpClick(t, w, "Stop test")
+	centered("Test", "Test cancelled")
+
+	r := start()
+	detail := strings.Repeat("synthetic failure ", 24) + "end"
+	r.complete(errors.New(detail))
+	w.Frame()
+	text := "Test failed · " + detail
+	top := check("Test", text)
+	if top.H <= button.H || top.Y != button.Y {
+		t.Fatalf("overflow must start at first line: result %v, button %v", top, button)
+	}
+	w.Scroll(ui.Point{X: top.Center().X, Y: button.Center().Y}, 0, top.H)
+	w.Frame()
+	if bottom := check("Test", text); math.Abs(float64(bottom.Y+bottom.H-button.Y-button.H)) > 0.5 {
+		t.Fatalf("cannot scroll to last line: result %v, button %v", bottom, button)
+	}
+	// A replacement error may arrive without an intervening layout.
+	next := "Another " + detail
+	r.problem.Set(failure(next))
+	w.Frame()
+	if result := check("Test", next); result.Y != button.Y {
+		t.Fatalf("replacement error inherited scroll position: %v", result)
+	}
+	w.Advance(time.Second)
+	if strings.Count(strings.Join(w.Texts(), "\n"), next) != 2 {
+		t.Fatal("expected the full error in both the result and tooltip")
+	}
+	start().complete(errors.New("offline"))
+	w.Frame()
+	centered("Test", "Test failed · offline")
 }
 
 func TestEditorProbeOwnsDraft(t *testing.T) {
