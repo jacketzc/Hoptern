@@ -281,23 +281,17 @@ func TestTerminalPreferencesAndPastePolicy(t *testing.T) {
 
 func TestProbeCancelSurvivesNotifications(t *testing.T) {
 	a, w := fixtureWindow(t)
-	cancelled := false
-	a.testing = func() { cancelled = true }
-	a.probing.Set(true)
+	p := stalledProbe(t)
+	a.editor(p)
+	w.Frame()
+	jumpClick(t, w, "Test")
 	a.notice.Set(message{text: "fixture notice"})
 	w.Frame()
-	if err := w.Click("fixture notice"); err != nil {
-		t.Fatal(err)
+	if a.testing == nil || w.HasText("Testing · Cancel") || !w.HasText("Stop test") {
+		t.Fatal("test control must stay in the editor")
 	}
-	w.Frame()
-	if cancelled {
-		t.Fatal("notice cancelled probe")
-	}
-	if err := w.Click("Testing · Cancel"); err != nil {
-		t.Fatal(err)
-	}
-	w.Frame()
-	if !cancelled {
-		t.Fatal("lost probe cancel")
+	jumpClick(t, w, "Stop test")
+	if a.testing != nil || !w.HasText("Test cancelled") || a.notice.Peek().text != "fixture notice" {
+		t.Fatal("stopping the test affected the workspace notice")
 	}
 }

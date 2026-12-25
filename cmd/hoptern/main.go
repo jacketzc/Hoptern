@@ -48,9 +48,8 @@ type app struct {
 	fileErr                          error
 	shutdownDone                     chan struct{}
 	shutdownErr                      error
-	probing                          *ui.Signal[bool]
 	writing                          bool
-	testing                          context.CancelFunc
+	testing                          *probeRequest
 	search                           ui.Element
 	dir, dataDir                     string
 	data                             profile.Data
@@ -198,7 +197,7 @@ func (a *app) shutdown() {
 		a.stopMapping(id)
 	}
 	if a.testing != nil {
-		a.testing()
+		a.testing.cancel()
 	}
 	for _, t := range a.tabs {
 		a.dispose(t)

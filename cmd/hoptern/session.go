@@ -81,7 +81,7 @@ func (t *tab) title() string {
 }
 
 func (a *app) open(p profile.Profile, old *tab) {
-	a.connect(p, "", old)
+	a.connect(p, "", old, true)
 }
 
 // Resolve an incomplete jump before opening its dependent. Never create a
@@ -264,7 +264,7 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 	})
 }
 
-func (a *app) connect(p profile.Profile, secret string, old *tab) {
+func (a *app) connect(p profile.Profile, secret string, old *tab, allowRemember bool) {
 	if a.closing || a.needsSetup(p) {
 		return
 	}
@@ -275,7 +275,11 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 	_, saved := a.saved(p.ID)
 	t.temporary = !saved
 	t.actual = a.destination(p)
-	prompts := a.prompts(a.allData(), p, secret)
+	flow := authFlow{a: a}
+	if allowRemember {
+		flow.login = newLoginSecrets(a.data, p)
+	}
+	prompts := flow.prompts(a.allData(), p, secret)
 	r, err := a.ssh.Reserve(ctx, t.actual, 80, 24)
 	if err != nil {
 		t.failed.Set(true)
@@ -314,6 +318,7 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 					}
 					a.data = a.data.RecentSuccess(t.p.ID)
 					a.save()
+					a.rememberLogin(ctx, flow.login)
 				}
 			}
 		})

@@ -278,12 +278,11 @@ func TestMappingTriggers(t *testing.T) {
 	page := a.current.Peek()
 	mappingWait(t, w, func() bool { return page.files.online })
 	a.queue.Reconnect(page.actual)
-	a.testProfile(p.Profile, "", func(m message) {
-		if m.kind != passed {
-			t.Error("probe failed")
-		}
-	})
-	mappingWait(t, w, func() bool { return a.testing == nil })
+	a.editor(p.Profile)
+	w.Frame()
+	jumpClick(t, w, "Test")
+	mappingWait(t, w, func() bool { return a.testing == nil && w.HasText("Connection test succeeded") })
+	jumpClick(t, w, "Cancel")
 	if len(a.runs) != 0 {
 		t.Fatal("non-interactive auto-start")
 	}

@@ -96,7 +96,6 @@ func (a *app) mount() {
 	a.quick = ui.NewSignal("")
 	a.notice = ui.NewSignal(message{})
 	a.initUpdates()
-	a.probing = ui.NewSignal(false)
 	a.revision = ui.NewSignal(0)
 	a.treeRev = ui.NewSignal(0)
 	a.initTreeRows()
@@ -559,13 +558,6 @@ func (a *app) status() {
 			return t != nil && t.recording != nil && t.recording.Get()
 		}, func() {
 			ui.Text(a.tr("● 记录中 · 停止", "● Logging · Stop")).Style(s.TextColor(danger), s.Cursor(s.CursorPointer)).OnClick(func() { a.current.Peek().stopRecording() })
-		})
-		ui.Show(a.probing, func() {
-			ui.Text(a.tr("测试中 · 取消", "Testing · Cancel")).Style(s.NoShrink(true), s.TextColor(accent), s.Cursor(s.CursorPointer)).OnClick(func() {
-				if a.testing != nil {
-					a.testing()
-				}
-			})
 		})
 		a.updateStatus()
 		messageText(a.notice).Style(s.MaxWidth(s.Percent(55)), s.SingleLine(true)).OnClick(func() {
