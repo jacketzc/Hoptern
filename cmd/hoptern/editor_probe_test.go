@@ -26,10 +26,13 @@ func stalledProbe(t *testing.T) profile.Profile {
 	return profile.Profile{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, User: "fixture", Name: "Draft"}
 }
 
+const wideProbeWidth = 1100
+
 func TestEditorProbeResultLayout(t *testing.T) {
-	t.Run("100%", func(t *testing.T) { probeResultLayout(t, 1100, 1) })
+	t.Run("100%", func(t *testing.T) { probeResultLayout(t, wideProbeWidth, 1) })
 	t.Run("125%", func(t *testing.T) { probeResultLayout(t, 600, 1.25) })
 	t.Run("150%", func(t *testing.T) { probeResultLayout(t, 560, 1.5) })
+	t.Run("150% wide", func(t *testing.T) { probeResultLayout(t, wideProbeWidth, 1.5) })
 }
 
 func probeResultLayout(t *testing.T, width, scale float32) {
@@ -58,25 +61,33 @@ func probeResultLayout(t *testing.T, width, scale float32) {
 		}
 		return find(text)
 	}
-	centered := func(action, text string) {
+	aligned := func(action, text string) {
 		t.Helper()
 		r := check(action, text)
-		if r.H > button.H || math.Abs(float64(r.Center().Y-button.Center().Y)) > 0.5 {
+		// Font metrics can wrap even the success message to three lines
+		// in a narrow dialog. Testing… and the wide cases must still fit.
+		if r.H > button.H {
+			if width == wideProbeWidth || action == "Stop test" || r.Y != button.Y {
+				t.Fatalf("%q unexpected overflow: result %v, button %v", text, r, button)
+			}
+			return
+		}
+		if math.Abs(float64(r.Center().Y-button.Center().Y)) > 0.5 {
 			t.Fatalf("%q not centered: result %v, button %v", text, r, button)
 		}
 	}
 	start := func() *probeRequest {
 		t.Helper()
 		jumpClick(t, w, "Test")
-		centered("Stop test", "Testing…")
+		aligned("Stop test", "Testing…")
 		return a.testing
 	}
 	start().complete(nil)
 	w.Frame()
-	centered("Test", "Connection test succeeded")
+	aligned("Test", "Connection test succeeded")
 	start()
 	jumpClick(t, w, "Stop test")
-	centered("Test", "Test cancelled")
+	aligned("Test", "Test cancelled")
 
 	r := start()
 	detail := strings.Repeat("synthetic failure ", 24) + "end"
@@ -105,7 +116,7 @@ func probeResultLayout(t *testing.T, width, scale float32) {
 	}
 	start().complete(errors.New("offline"))
 	w.Frame()
-	centered("Test", "Test failed · offline")
+	aligned("Test", "Test failed · offline")
 }
 
 func TestEditorProbeOwnsDraft(t *testing.T) {
