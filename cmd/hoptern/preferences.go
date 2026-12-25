@@ -116,7 +116,11 @@ func (a *app) windowShortcuts() {
 }
 
 func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
-	return a.dispatchShortcut(ui.KeyEvent{Mods: mods, Key: key, Repeat: a.c.ShortcutRepeated()}, false)
+	e := ui.KeyEvent{Mods: mods, Key: key, Repeat: a.c.ShortcutRepeated()}
+	if down := a.terminalEnter.lastDown; down.Key == key {
+		e.Code = down.Code
+	}
+	return a.dispatchShortcut(e, false)
 }
 
 func (a *app) dispatchShortcut(e ui.KeyEvent, composing bool) bool {

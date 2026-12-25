@@ -27,6 +27,7 @@ func enterFor(key ui.Key, code ui.KeyCode) enterKey {
 type enterKeys struct {
 	modal     *ui.Signal[bool]
 	panel     ui.Element
+	lastDown  ui.KeyEvent
 	owned     map[ui.Key]*ownedPress
 	drawnMenu func() bool
 	held      enterKey

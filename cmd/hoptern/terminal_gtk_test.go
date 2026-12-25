@@ -82,7 +82,7 @@ func TestTerminalEnterX11Registration(t *testing.T) {
 		t.Fatal("X11 event stolen or missed")
 	}
 	k.held = 0
-	w := k.own(ui.KeyW)
+	w := k.own(ui.KeyW, ui.CodeKeyW)
 	event.data.detail = 17 + 8
 	if send(17, &event, 0) != 0 || !w.resumed {
 		t.Fatal("X11 repeat missed when only W is held")
@@ -184,7 +184,7 @@ func TestTerminalEnterWaylandRegistration(t *testing.T) {
 		t.Fatal("unfocused callback took a key")
 	}
 	k.held = 0
-	w := k.own(ui.KeyW)
+	w := k.own(ui.KeyW, ui.CodeKeyW)
 	key = 17
 	send(0, 8, 1, 0, unsafe.Pointer(&focus))
 	if !w.resumed {

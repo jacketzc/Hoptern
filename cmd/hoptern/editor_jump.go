@@ -34,6 +34,7 @@ func affectedJumpTargets(before, after profile.Data, id string) []profile.Profil
 func (a *app) jumpConfirmation(pending *ui.Signal[*jumpChange], confirm func(*jumpChange)) {
 	// A nested modal keeps the original editor and its draft mounted.
 	ui.DialogFor(pending, func(change *jumpChange, panel ui.Element) {
+		a.trackDialogPanel(panel)
 		cancel := func() { pending.Set(nil) }
 		panel.Style(s.Width(600), s.MaxWidth(s.Percent(96)), s.MaxHeight(s.Percent(95)), s.Padding(16), s.Gap(12))
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.NoShrink(true)).Children(func() {

@@ -49,9 +49,6 @@ func (k *enterKeys) watchWindow(c *ui.Context) {
 		return []reflect.Value{reflect.ValueOf(true)}
 	}))
 	watch := reflect.MakeFunc(watchers.Type().Elem(), func(args []reflect.Value) []reflect.Value {
-		if k.held|k.lifted == 0 && len(k.owned) == 0 && (k.modal == nil || !k.modal.Peek()) {
-			return nil
-		}
 		ev := args[0].Elem()
 		kind := ev.FieldByName("Kind")
 		switch kind.Uint() {

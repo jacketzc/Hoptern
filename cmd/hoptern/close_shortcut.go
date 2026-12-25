@@ -47,7 +47,7 @@ func (a *app) closeShortcut(t *tab, e ui.KeyEvent, composing bool) bool {
 		k.held |= enter
 		k.text = enter
 	} else {
-		k.own(e.Key)
+		k.own(e.Key, e.Code)
 	}
 	a.closeTab(t)
 	return true

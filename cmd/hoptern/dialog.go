@@ -37,7 +37,7 @@ func (a *app) finish() {
 func (a *app) dialogHost() {
 	a.terminalEnter.modal = a.modal
 	ui.Dialog(a.modal, func(panel ui.Element) {
-		a.terminalEnter.panel = panel
+		a.trackDialogPanel(panel)
 		d := a.dialogs[0]
 		if d.buttonsOnly {
 			dialogButtons(panel)
