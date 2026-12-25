@@ -430,7 +430,7 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 				return
 			}
 			t.matches.Set(fmt.Sprintf("%d / %d", status.Selected, status.Total))
-		}, OnDrop: func([]string) bool { return true },
+		}, OnDrop: func(paths []string) bool { a.dropSSH(t, paths); return true },
 		OnPaste: func(d transfer.Data) bool {
 			a.terminalPaste(ctx, t, term, d)
 			return true

@@ -334,7 +334,7 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record, persist, prog
 				return conflict
 			}
 		}
-		return err
+		return fs.writeError(err)
 	}
 	r.Published = true
 	if err := persist(); err != nil {

@@ -20,6 +20,9 @@ import (
 )
 
 func (a *app) queueStatus(t transfer.Task) string {
+	if writeDenied(t) {
+		return a.tr("写入被拒绝 · 请改选目录", "Write denied · choose another folder")
+	}
 	if t.State == transfer.Verifying {
 		switch t.Phase {
 		case transfer.Publish:
@@ -170,6 +173,9 @@ func (a *app) queueTaskMenu(m *ui.Menu, id string) {
 		label = a.tr("处理冲突", "Resolve conflict")
 	}
 	m.Item(label).OnClick(func() { a.queueDetails(id) })
+	if writeDenied(task) {
+		m.Item(a.tr("改选上传目录…", "Choose upload folder…")).OnClick(func() { a.chooseUploadFolder(task) })
+	}
 	m.Item(a.tr("打开所在目录", "Open containing folder")).OnClick(func() {
 		if task.Upload {
 			if !a.currentRoute(task.Target) {
@@ -491,7 +497,7 @@ func (a *app) showQueueDetails(task transfer.Task) {
 			}
 			if conflict && task.UploadUnavailable {
 				ui.Text(a.tr("服务器不支持 posix-rename@openssh.com，请重命名或跳过。", "Server lacks posix-rename@openssh.com. Rename or skip this file.")).Style(s.TextColor(danger))
-			} else if task.Reason != "" {
+			} else if task.Reason != "" && !writeDenied(task) {
 				ui.Text(fileText(task.Reason)).Style(s.TextColor(danger))
 			}
 		})
@@ -511,6 +517,9 @@ func (a *app) showQueueDetails(task transfer.Task) {
 				ui.Button(a.tr("重新下载", "Download again")).OnClick(func() { a.finish(); a.queuePerform([]string{id}, "resume", false) })
 			}
 			if task.State == transfer.Failed {
+				if writeDenied(task) {
+					ui.Button(a.tr("改选上传目录…", "Choose upload folder…")).OnClick(func() { a.finish(); a.chooseUploadFolder(task) })
+				}
 				ui.Button(a.tr("重试", "Retry")).OnClick(func() { a.finish(); a.queuePerform([]string{id}, "retry", false) })
 			}
 			if restart {

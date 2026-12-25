@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,6 +60,7 @@ func SupportsPosixRename(c *sftp.Client) bool {
 
 type FileSession struct {
 	Client           *sftp.Client
+	Windows          bool
 	HostKey, JumpKey string
 	Done             <-chan struct{}
 	Release          func()
@@ -157,6 +159,7 @@ func openSubsystem(ctx context.Context, l *link, release func()) (FileSession, e
 		release()
 	}()
 	s := FileSession{Client: client, HostKey: l.fingerprint, Done: done, Release: release}
+	s.Windows = strings.Contains(strings.ToLower(string(l.ServerVersion())), "windows")
 	if version, ok := client.HasExtension("copy-data"); ok && version == "1" {
 		slot := make(chan struct{}, 1)
 		s.CopyData = func(source, partial string, length int64) error {

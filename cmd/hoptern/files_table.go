@@ -100,6 +100,9 @@ func (a *app) projectFiles(t *tab, p *filePane) {
 			}
 			p.applyRows(entries, visible)
 			p.projecting = false
+			if u := t.files.upload.Peek(); u != nil && !p.remote {
+				u.selectSources(p)
+			}
 		})
 	})
 }

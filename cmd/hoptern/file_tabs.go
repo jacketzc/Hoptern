@@ -146,14 +146,14 @@ func (a *app) acquireFiles(ctx context.Context, target remote.Target) (transfer.
 
 func (a *app) openFiles(p profile.Profile) { a.openFilesAt(p, "") }
 
-func (a *app) openFilesAt(p profile.Profile, dir string) {
+func (a *app) openFilesAt(p profile.Profile, dir string) *tab {
 	if a.closing || a.needsSetup(p) || a.queue == nil {
-		return
+		return nil
 	}
 	target := a.liveRoute(a.destination(p))
 	if !a.currentRoute(target) {
 		a.notice.Set(failure(a.tr("档案已变更，请从连接树重新打开", "Profile changed. Open from Connections.")))
-		return
+		return nil
 	}
 	for _, t := range a.tabs {
 		if t.files != nil && a.sameLiveRoute(t.actual, target) {
@@ -168,7 +168,7 @@ func (a *app) openFilesAt(p profile.Profile, dir string) {
 					t.files.requestedDir = dir
 				}
 			}
-			return
+			return t
 		}
 	}
 	t, _ := a.newTab(p, nil)
@@ -179,6 +179,7 @@ func (a *app) openFilesAt(p profile.Profile, dir string) {
 	t.files = a.newFilePage(t)
 	t.files.requestedDir = dir
 	a.reconnectFiles(t)
+	return t
 }
 
 func (a *app) reconnectFiles(t *tab) {
@@ -216,10 +217,10 @@ func (t *tab) globalQueue() bool { return t.queueView != nil && t.files == nil }
 func (a *app) enqueueFiles(t *tab, upload bool, sources []string, destDir string) {
 	a.enqueueTyped(t, upload, sources, destDir, nil)
 }
-func (a *app) enqueueTyped(t *tab, upload bool, sources []string, destDir string, dirs map[string]bool) {
+func (a *app) enqueueTyped(t *tab, upload bool, sources []string, destDir string, dirs map[string]bool) bool {
 	if !slices.Contains(a.tabs, t) || !t.files.online || !a.currentRoute(t.actual) || !filePaths(upload).IsAbs(destDir) {
 		a.notice.Set(failure(a.tr("请检查连接和目标目录", "Check the connection and destination folder")))
-		return
+		return false
 	}
 	lease := t.files.lease
 	batch := make([]transfer.Request, 0, len(sources))
@@ -229,17 +230,18 @@ func (a *app) enqueueTyped(t *tab, upload bool, sources []string, destDir string
 		request.SetDestination(destDir, name)
 		batch = append(batch, request)
 	}
-	a.enqueueBatch(t, batch)
+	return a.enqueueBatch(t, batch)
 }
 
-func (a *app) enqueueBatch(t *tab, batch []transfer.Request) {
+func (a *app) enqueueBatch(t *tab, batch []transfer.Request) bool {
 	if err := a.queue.Enqueue(batch); err != nil {
 		a.notice.Set(failure(err.Error()))
-	} else {
-		t.files.trackTransfers(a.queue.Snapshot())
-		bump(a.fileRev)
-		a.notice.Set(message{text: fmt.Sprintf(a.tr("已加入队列 · %d", "Queued · %d"), len(batch))})
+		return false
 	}
+	t.files.trackTransfers(a.queue.Snapshot())
+	bump(a.fileRev)
+	a.notice.Set(message{text: fmt.Sprintf(a.tr("已加入队列 · %d", "Queued · %d"), len(batch))})
+	return true
 }
 
 func (a *app) authorizeTask(task transfer.Task) error {

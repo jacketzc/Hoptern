@@ -20,6 +20,7 @@ func (a *app) fileView(t *tab) ui.Element {
 			ui.Text(t.state).Style(s.SingleLine(true)).Tooltip(t.state)
 			ui.Show(t.failed, func() { tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.reconnectFiles(t) }) })
 		})
+		a.uploadPreview(t)
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.DynamicOn(f.maximized.Get, func(only *filePane) {
 				if only != nil {

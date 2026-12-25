@@ -335,6 +335,7 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 			}
 		}
 	}
+	a.sshDropTarget(row, t)
 	a.stripDrop(row, t)
 	a.groupLine(row, t.group)
 	row.OnHover(func(in bool) {
