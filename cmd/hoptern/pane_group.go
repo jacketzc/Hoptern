@@ -32,6 +32,10 @@ func (a *app) liveTab(t *tab) bool {
 	return t != nil && !a.closing && slices.Contains(a.tabs, t)
 }
 
+func (a *app) liveGroup(g *paneGroup) bool {
+	return g != nil && a.liveTab(g.focus) && g.focus.group == g
+}
+
 func (a *app) members(g *paneGroup) []*tab {
 	var out []*tab
 	for _, t := range a.tabs {
@@ -191,7 +195,7 @@ func (a *app) releasePane(t *tab) {
 }
 
 func (a *app) ungroup(g *paneGroup) {
-	if g == nil {
+	if !a.liveGroup(g) {
 		return
 	}
 	for _, t := range a.members(g) {
@@ -201,13 +205,10 @@ func (a *app) ungroup(g *paneGroup) {
 }
 
 func (a *app) closeGroup(g *paneGroup) {
-	if g == nil {
+	if !a.liveGroup(g) {
 		return
 	}
 	list := a.members(g)
-	if len(list) == 0 {
-		return
-	}
 	msg := fmt.Sprintf(a.tr("关闭「%s」中的 %d 个终端并结束对应 Shell？", "Close “%s” and stop all %d terminal sessions?"), a.groupTitle(g), len(list))
 	a.ask(msg, a.tr("关闭分屏组", "Close split group"), func() {
 		if !slices.Equal(list, a.members(g)) {

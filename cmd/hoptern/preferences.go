@@ -287,7 +287,9 @@ func (a *app) settings() {
 					ui.Checkbox(enterCopy, a.tr("按 Enter 或 Shift+Enter 复制选中文本", "Copy selection with Enter or Shift+Enter"))
 				})
 				formRow("", func() { ui.Checkbox(copySel, a.tr("选中即复制", "Copy on selection")) })
-				formRow("", func() { ui.Checkbox(right, a.tr("右键粘贴", "Right click to paste")) })
+				formRow("", func() {
+					ui.Checkbox(right, a.tr("右键粘贴，Shift+右键打开菜单", "Right-click to paste, Shift+right-click for menu"))
+				})
 			case 2:
 				a.timers(timeout, keepalive, true)
 				formRuleLine()
@@ -413,7 +415,6 @@ func (a *app) settings() {
 				a.finish()
 				a.data.Settings = pref
 				a.preferences()
-				bump(a.revision)
 				a.save()
 			})
 		})

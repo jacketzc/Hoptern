@@ -149,6 +149,9 @@ func (a *app) preferences() {
 			a.appearance(t)
 		}
 	}
+	// Keep the mounted context handler in sync with the terminal's
+	// right-click action even when preferences change outside Settings.
+	bump(a.revision)
 }
 
 var themeModes = []string{"system", "light", "dark"}

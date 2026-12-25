@@ -97,6 +97,7 @@ func (a *app) paneView(t *tab) {
 					ui.Text(t.state)
 					ui.Show(t.failed, func() { ui.Button(a.tr("重连", "Reconnect")).OnClick(func() { a.reopen(t, true) }) })
 				})
+				t.view.ContextMenu(func(m *ui.Menu) { a.paneMenuItems(m, t) })
 				a.sshDropTarget(t.view, t)
 			} else {
 				a.findBar(t)

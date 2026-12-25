@@ -2,11 +2,16 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
@@ -23,6 +28,244 @@ func paneFixture(t *testing.T, n int) (*app, *ui.Tester, []*tab) {
 	w.Frame()
 	w.Frame()
 	return a, w, tabs
+}
+
+func nativePaneItem(a *app, target *tab, label string) *mygo.MenuItem {
+	for _, item := range a.terminalPopup(target).Items() {
+		if item.Label == label {
+			return item
+		}
+	}
+	return nil
+}
+
+func TestPaneMenuTargets(t *testing.T) {
+	a, w, tabs := paneFixture(t, 6)
+	w.Resize(1600, 800)
+	w.Frame()
+	x, y, member := tabs[0], tabs[1], tabs[2]
+	a.joinPane(member, tabs[3], paneRight)
+	a.joinPane(tabs[4], tabs[5], paneRight)
+	a.selectTab(x)
+	w.Frame()
+	if !slices.Equal(a.otherTerminals(x), []*tab{y}) || len(a.otherTerminals(member)) != 0 {
+		t.Fatal("only standalone terminals may pair through the menu")
+	}
+	for _, edge := range []paneEdge{paneRight, paneBottom} {
+		item := nativePaneItem(a, x, a.splitWith(edge))
+		if item == nil || len(item.Submenu) != 1 || item.Submenu[0].Label != a.stripTitle(y) || nativePaneItem(a, member, a.splitWith(edge)) != nil {
+			t.Fatal("wrong native candidates")
+		}
+	}
+	if err := w.RightClick(member.title()); err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{a.paneLabel("splitRight", member), a.paneLabel("splitDown", member), a.paneLabel("maximizePane", member), "Remove from split group"} {
+		if !slices.Contains(w.Menu(), label) || nativePaneItem(a, member, label) == nil {
+			t.Fatal("missing member action", label)
+		}
+	}
+	for _, label := range []string{a.splitWith(paneRight), a.splitWith(paneBottom), a.groupTitle(member.group)} {
+		if slices.Contains(w.Menu(), label) || nativePaneItem(a, member, label) != nil {
+			t.Fatal("unexpected member action", label)
+		}
+	}
+	w.CloseMenu()
+	if err := w.RightClick(a.groupTitle(member.group)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(w.Menu(), []string{"Rename split group", "Group color", "-", "Ungroup terminals", "Close split group"}) {
+		t.Fatal("unexpected group actions", w.Menu())
+	}
+	if err := w.ChooseMenuItem("Rename split group"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	w.Type("  custom  ")
+	jumpClick(t, w, "Apply")
+	if member.group.name != "custom" {
+		t.Fatal("rename included fallback title")
+	}
+	a.selectTab(member)
+	w.Frame()
+	jumpClick(t, w, "More")
+	if !w.HasText("Remove from split group") || w.HasText(a.splitWith(paneRight)) || w.HasText("Ungroup terminals") {
+		t.Fatal("More offered the wrong member actions")
+	}
+	w.Key(0, ui.KeyEscape)
+	w.Frame()
+	a.selectTab(x)
+	w.Frame()
+	stale := nativePaneItem(a, x, a.splitWith(paneRight)).Submenu[0]
+	a.joinPane(member, y, paneBottom)
+	a.selectTab(x)
+	stale.Click(stale, nil)
+	w.Frame()
+	if x.group != nil || y.group != member.group || nativePaneItem(a, x, a.splitWith(paneRight)) != nil {
+		t.Fatal("stale candidate extracted a member or left an empty submenu")
+	}
+	// An old release must not remove a member from its new group.
+	release := nativePaneItem(a, y, "Remove from split group")
+	a.joinPane(tabs[4], y, paneBottom)
+	release.Click(release, nil)
+	w.Frame()
+	if y.group != tabs[4].group || y.group == nil {
+		t.Fatal("old menu released a pane from another group")
+	}
+	a.releasePane(y)
+	w.Frame()
+	if err := w.RightClick(x.title()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ChooseMenuItem(a.splitWith(paneRight), a.stripTitle(y)); err != nil {
+		t.Fatal(err)
+	}
+	if x.group == nil || x.group != y.group || len(a.tabs) != 6 {
+		t.Fatal("valid title menu choice did not pair the standalone tabs")
+	}
+}
+
+func TestPaneMenuRelease(t *testing.T) {
+	for _, where := range []string{"title", "placeholder"} {
+		t.Run(where, func(t *testing.T) {
+			a, w, tabs := paneFixture(t, 3)
+			x, y, z := tabs[0], tabs[1], tabs[2]
+			a.data.Settings.RightPaste = true
+			x.failed.Set(true)
+			a.joinPane(x, y, paneRight)
+			a.joinPane(y, z, paneBottom)
+			w.Frame()
+			if where == "title" {
+				if err := w.RightClick(x.title()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				w.RightClickAt(x.view.Bounds().Center())
+			}
+			if err := w.ChooseMenuItem("Remove from split group"); err != nil {
+				t.Fatal(err)
+			}
+			w.Frame()
+			if x.group != nil || a.current.Peek() != x || !x.view.FocusWithin() || y.group == nil || y.group != z.group || len(a.tabs) != 3 {
+				t.Fatal("release affected the wrong pane")
+			}
+		})
+	}
+}
+
+func TestPaneMenuRightPaste(t *testing.T) {
+	a, w := terminalFixture(t)
+	a.data.Settings.RightPaste = true
+	x, y := attachProbe(t, a, w, false, nil), attachProbe(t, a, w, true, nil)
+	a.joinPane(x.tab, y.tab, paneRight)
+	w.Frame()
+	w.Frame()
+	term, out := x.term, x.output
+	at := x.view.Bounds().Center()
+	w.SetClipboard("ordinary")
+	click := func(mods ui.Modifiers) {
+		w.HoldModifiers(mods)
+		w.PressButton(at, 1, 1)
+		w.ReleaseButton(at, 1)
+		w.HoldModifiers(0)
+		w.Frame()
+	}
+	click(ui.Shift)
+	if a.current.Peek() != x.tab || !x.view.FocusWithin() || x.delta(t) != "" || y.delta(t) != "" || a.modal.Peek() {
+		t.Fatal("Shift+right-click pasted or missed the inactive pane")
+	}
+	click(0)
+	if x.delta(t) != "ordinary" || y.delta(t) != "" {
+		t.Fatal("plain paste not restored")
+	}
+	x.term.Feed([]byte("\x1b[?1049h\x1b[?1000h\x1b[?1006h"))
+	w.Frame()
+	click(ui.Shift)
+	if x.delta(t) != "" || y.delta(t) != "" || a.modal.Peek() {
+		t.Fatal("menu press leaked to mouse tracking")
+	}
+	click(0)
+	if d := x.delta(t); strings.Count(d, "\x1b[<") != 2 || strings.Contains(d, "ordinary") {
+		t.Fatal("expected just the tracked press and release")
+	}
+	a.data.Settings.RightPaste = false
+	a.preferences()
+	a.selectTab(y.tab)
+	w.Frame()
+	click(0)
+	if a.current.Peek() != x.tab || x.delta(t) != "" || y.delta(t) != "" {
+		t.Fatal("plain context click missed target or sent input")
+	}
+	x.term.Feed([]byte("\x1b[?1000l\x1b[?1006l\x1b[?1049lretained\r\n"))
+	item := nativePaneItem(a, x.tab, "Remove from split group")
+	if item == nil {
+		t.Fatal("missing native release")
+	}
+	item.Click(item, nil)
+	w.Frame()
+	w.Frame()
+	if x.group != nil || y.group != nil || a.current.Peek() != x.tab || !x.view.FocusWithin() ||
+		x.term != term || x.output != out || len(exactRows(term, "retained")) != 1 {
+		t.Fatal("release lost session, history, focus or last sibling promotion")
+	}
+	w.Type("x")
+	if x.delta(t) != "x" || y.delta(t) != "" {
+		t.Fatal("released terminal input changed")
+	}
+}
+
+// Intercept only presentation. Exercise the real MyGo menu press, terminal
+// context handler and deferred popup construction without a desktop.
+func TestPaneMenuGesture(t *testing.T) {
+	if os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("needs verified native library")
+	}
+	for _, paste := range []bool{false, true} {
+		t.Run(fmt.Sprintf("RightPaste=%v", paste), func(t *testing.T) {
+			conn, peer := net.Pipe()
+			defer peer.Close()
+			term, err := terminal.New(terminal.Options{Conn: findTestStream{conn}, RightClick: terminal.RightClickPaste})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			x := &tab{term: term}
+			a := &app{tabs: []*tab{x}, current: ui.NewSignal(x), modal: ui.NewSignal(false), language: ui.NewSignal("en")}
+			a.data.Settings.RightPaste = paste
+			shown := 0
+			w := ui.NewTester(func() {
+				a.c = ui.Current()
+				x.view = terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill))
+				a.bindTerminalMenu(x, func(menu *mygo.Menu) {
+					shown++
+					if !x.view.FocusWithin() || !slices.ContainsFunc(menu.Items(), func(it *mygo.MenuItem) bool {
+						return it.Label == a.paneLabel("splitRight", x)
+					}) {
+						t.Fatal("missing focus or pane action in popup")
+					}
+				})
+			}, 640, 320)
+			defer w.Close()
+			w.Frame()
+			w.Frame()
+			at := x.view.Bounds().Center()
+			if paste {
+				w.RightClickAt(at)
+				w.Frame()
+				if shown != 0 {
+					t.Fatal("ordinary paste also opened the menu")
+				}
+				w.HoldModifiers(ui.Shift)
+			}
+			term.Feed([]byte("\x1b[?1002h\x1b[?1006h"))
+			w.PressButton(at, 1, 1)
+			w.ReleaseButton(at, 1)
+			w.Frame()
+			if shown != 1 || w.Menu() != nil || a.data.Settings.RightPaste != paste {
+				t.Fatal("expected just the terminal popup and unchanged preference")
+			}
+		})
+	}
 }
 
 func TestPaneWorkspaceDrag(t *testing.T) {
