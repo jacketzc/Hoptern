@@ -311,7 +311,7 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 	active := func() bool { return a.current.Get() == t }
 	row := ui.Row().Style(s.Width(width), s.Height(tabHeight), s.Align(s.Center), s.Overflow(s.Clip), s.NoShrink(true))
 	if islands {
-		row.Style(s.Height(28), s.Radius(6), s.Background(bar), s.Hover(s.Background(border)),
+		row.Style(s.Height(28), s.Radius(6), s.Background(pair("#E4E8ED", "#2B3039")), s.Hover(s.Background(border)),
 			s.When(active, s.Background(selected), s.Hover(s.Background(selected))))
 	} else {
 		row.Style(s.When(func() bool { return !active() }, s.Hover(s.Background(selected))),
@@ -337,7 +337,6 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 	}
 	a.sshDropTarget(row, t)
 	a.stripDrop(row, t)
-	a.groupLine(row, t.group)
 	row.OnHover(func(in bool) {
 		hover.Set(in)
 		if !in && click.Peek().target == t {

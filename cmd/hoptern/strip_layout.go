@@ -30,83 +30,99 @@ func tabWidths(space float32, count int) (active, other float32) {
 }
 
 const (
-	stripGap    = 4
-	headerWidth = 104
+	stripGap       = 4
+	headerSize     = 28
+	maxHeaderWidth = 132
 )
 
-// Reserve the active item, then its nearest neighbors. A zero width
-// leaves an item in All tabs only. Headers include the disclosure button.
-func stripWidths(space float32, headers []bool, active int, gap float32) []float32 {
-	widths := make([]float32, len(headers))
-	if len(headers) == 0 || space <= 0 {
+// A zero width leaves the item in All tabs only. An expanded header
+// travels with its first visible member, even if that isn't the first
+// member in tab order. A folded group needs only its own header.
+func stripWidths(space float32, items []stripItem, active int, gap float32) []float32 {
+	widths := make([]float32, len(items))
+	if len(items) == 0 || space <= 0 {
 		return widths
 	}
-	active = max(0, active)
-	widths[active] = min(76, space)
-	room := space - widths[active]
-	for d := 1; d < len(headers) && room >= 20+gap; d++ {
+	if active < 0 {
+		active = 0
+		if items[0].end > 1 {
+			active = 1
+		}
+	}
+	room := space
+	start := items[active].start
+	if active != start && room >= headerSize+gap+48 {
+		widths[start] = headerSize
+		room -= headerSize + gap
+	}
+	widths[active] = min(76, room)
+	if items[active].header != nil {
+		widths[active] = min(items[active].preferred, room)
+	}
+	room -= widths[active]
+
+	for d := 1; d < len(items) && room >= 20+gap; d++ {
 		for _, i := range []int{active - d, active + d} {
-			if i < 0 || i >= len(headers) {
+			if i < 0 || i >= len(items) || widths[i] != 0 {
 				continue
 			}
+			item := items[i]
 			cost := float32(20)
-			if headers[i] {
-				cost = 32
+			if item.header != nil {
+				if item.end > i+1 {
+					continue // budgeted by a member
+				}
+				cost = headerSize
 			}
-			if room >= cost+gap {
+			addHeader := item.start != i && widths[item.start] == 0
+			need := cost + gap
+			if addHeader {
+				need += headerSize + gap
+			}
+			if room >= need {
+				if addHeader {
+					widths[item.start] = headerSize
+				}
 				widths[i] = cost
-				room -= cost + gap
+				room -= need
 			}
 		}
 	}
 
-	nheaders, ntabs := 0, 0
-	for i, w := range widths {
-		if w == 0 {
+	// Grow labels only up to their measured width. Give the active
+	// group first choice, then share the rest among ordinary tabs.
+	grow := func(i int) {
+		extra := min(room, items[i].preferred-widths[i])
+		widths[i] += extra
+		room -= extra
+	}
+	if items[start].header != nil && widths[start] > 0 {
+		grow(start)
+	}
+	ntabs := 0
+	var available float32
+	for i, width := range widths {
+		if width == 0 {
 			continue
 		}
-		if headers[i] {
-			nheaders++
-		} else {
+		if items[i].header == nil {
 			ntabs++
+			available += width
+		} else if i != start {
+			grow(i)
 		}
 	}
-	// Redistribute the remaining space uniformly so a focus change does
-	// not shift the headers when all labels fit.
-	if nheaders+ntabs == 1 {
-		widths[active] = min(200, space)
-		return widths
-	}
-	available := space - gap*float32(nheaders+ntabs-1)
-	if nheaders > 0 {
-		reserve := float32(20 * ntabs)
-		if !headers[active] {
-			reserve += 56
-		}
-		hw := min(float32(headerWidth), (available-reserve)/float32(nheaders))
-		keepActive := headers[active] && nheaders > 1 && hw < 76
-		if keepActive {
-			available -= widths[active]
-			hw = (available - reserve) / float32(nheaders-1)
-		}
-		for i, w := range widths {
-			if w > 0 && headers[i] && !(i == active && keepActive) {
-				widths[i] = hw
-				available -= hw
-			}
-		}
-	}
+	available += room
 	current, other := tabWidths(available, ntabs)
-	if headers[active] && ntabs > 0 {
+	if items[active].header != nil && ntabs > 0 {
 		other = min(200, available/float32(ntabs))
 	}
-	for i, w := range widths {
-		if w == 0 || headers[i] {
-			continue
-		}
-		widths[i] = other
-		if i == active {
-			widths[i] = current
+	for i, width := range widths {
+		if width > 0 && items[i].header == nil {
+			widths[i] = other
+			if i == active {
+				widths[i] = current
+			}
 		}
 	}
 	return widths

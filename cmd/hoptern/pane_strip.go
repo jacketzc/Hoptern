@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	s "github.com/egoist/mygo/style"
@@ -9,9 +10,12 @@ import (
 )
 
 type stripItem struct {
-	t        *tab
-	position int
-	header   *paneGroup
+	t         *tab
+	position  int
+	header    *paneGroup
+	start     int     // header index, or own index for a standalone tab
+	end       int     // exclusive end of a header's range
+	preferred float32 // measured header width
 }
 
 // While the pointer rests on a newly selected title, keep the old width
@@ -40,6 +44,38 @@ func (a *app) stripTitle(t *tab) string {
 	return a.groupTitle(t.group) + " · " + t.description()
 }
 
+var groupText = s.Of(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+
+func headerWidth(name string) float32 {
+	if name == "" {
+		return headerSize
+	}
+	w := ui.ShapeText(name, groupText, 0).Width
+	return min(maxHeaderWidth, max(headerSize, float32(math.Ceil(float64(w)))+16))
+}
+
+func stripItems(tabs []*tab) ([]stripItem, bool) {
+	items := make([]stripItem, 0, len(tabs))
+	grouped := false
+	for i, t := range tabs {
+		start := len(items)
+		if g := t.group; g != nil {
+			grouped = true
+			if i == 0 || tabs[i-1].group != g {
+				items = append(items, stripItem{header: g, start: start, end: start + 1, preferred: headerWidth(g.name)})
+			} else {
+				start = items[start-1].start
+			}
+			if g.folded {
+				continue
+			}
+			items[start].end++
+		}
+		items = append(items, stripItem{t: t, position: i + 1, start: start})
+	}
+	return items, grouped
+}
+
 func (a *app) tabStrip() {
 	strip := ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Height(s.Fill), s.Align(s.Center))
 	size := strip.Size()
@@ -64,35 +100,21 @@ func (a *app) tabStrip() {
 		return keys
 	}, slices.Equal[[]entry])
 	strip.Children(func() {
+		var refocus *paneGroup
 		ui.Dynamic(func() {
 			structure.Get()
 			islands := a.islands != nil && a.islands.Get()
-			items := make([]stripItem, 0, len(a.tabs))
-			headers := make([]bool, 0, len(a.tabs))
-			grouped := false
-			for i, t := range a.tabs {
-				if g := t.group; g != nil {
-					grouped = true
-					if i == 0 || a.tabs[i-1].group != g {
-						items = append(items, stripItem{header: g})
-						headers = append(headers, true)
-					}
-					if g.folded {
-						continue
-					}
-				}
-				items = append(items, stripItem{t: t, position: i + 1})
-				headers = append(headers, false)
-			}
-			gap := float32(0)
+			items, grouped := stripItems(a.tabs)
+			var gap, inset float32
 			if islands {
-				gap = stripGap
+				gap, inset = stripGap, islandGap
 			}
+			inner := func() float32 { return max(0, size.Get().Width-2*inset) }
 			overflow := func() bool {
-				return grouped || len(items) > 1 && size.Get().Width < float32(len(items))*76+gap*float32(len(items)-1)
+				return grouped || len(items) > 1 && inner() < float32(len(items))*76+gap*float32(len(items)-1)
 			}
 			available := func() float32 {
-				space := size.Get().Width
+				space := inner()
 				if overflow() {
 					space = max(0, space-28)
 				}
@@ -109,7 +131,7 @@ func (a *app) tabStrip() {
 				}
 				index := slices.IndexFunc(items, func(item stripItem) bool { return item.active(active) })
 				if grouped || islands {
-					return stripWidths(space, headers, index, gap)
+					return stripWidths(space, items, index, gap)
 				}
 				current, other := tabWidths(space, len(items))
 				ws := make([]float32, len(items))
@@ -121,20 +143,55 @@ func (a *app) tabStrip() {
 				}
 				return ws
 			}, slices.Equal[[]float32])
-			ui.Row().Style(s.Width(available), s.Height(s.Fill), s.Align(s.Center), s.Gap(gap), s.Overflow(s.Clip)).Children(func() {
+			tabAt := func(i int) {
+				width := func() float32 { return widths.Get()[i] }
+				ui.Show(func() bool { return width() > 0 }, func() {
+					a.tabButton(items[i].t, items[i].position, width, i+1 < len(items), click)
+				})
+			}
+			// Only keyboard activation transfers focus to the rebuilt
+			// button. A pointer click leaves the workspace focused.
+			restore := refocus
+			refocus = nil
+			headerAt := func(i int) {
+				g := items[i].header
+				width := func() float32 { return widths.Get()[i] }
+				ui.Show(func() bool { return width() > 0 }, func() {
+					button := a.groupHeader(g, width)
+					button.OnClick(func() {
+						if button.Focused() {
+							refocus = g
+						}
+						g.folded = !g.folded
+						bump(a.revision)
+					})
+					if restore == g {
+						restore = nil
+						button.Focus()
+					}
+				})
+			}
+			ui.Row().Style(s.Width(available), s.MarginX(inset), s.NoShrink(true), s.Height(s.Fill), s.Align(s.Center), s.Gap(gap), s.Overflow(s.Clip)).Children(func() {
 				for i, item := range items {
-					width := func() float32 { return widths.Get()[i] }
-					if item.header != nil {
-						ui.Dynamic(func() {
-							if width() > 0 {
-								a.groupHeader(item.header, width(), item.active(a.current.Get()), islands)
+					if item.start != i {
+						continue
+					}
+					if item.header == nil {
+						tabAt(i)
+						continue
+					}
+					ui.Show(func() bool {
+						return slices.ContainsFunc(widths.Get()[i:item.end], func(w float32) bool { return w > 0 })
+					}, func() {
+						row := ui.Row().Style(s.Height(s.Fill), s.Align(s.Center), s.Gap(gap), s.NoShrink(true))
+						a.groupLine(row, item.header, islands)
+						row.Children(func() {
+							headerAt(i)
+							for j := i + 1; j < item.end; j++ {
+								tabAt(j)
 							}
 						})
-					} else {
-						ui.Show(func() bool { return width() > 0 }, func() {
-							a.tabButton(item.t, item.position, width, i+1 < len(items), click)
-						})
-					}
+					})
 				}
 			})
 			ui.Show(overflow, a.allTabsButton)
@@ -162,39 +219,44 @@ var groupColors = []struct {
 	{"赭黄", "Ochre", pair("#997F4D", "#C7B282")},
 }
 
-func (a *app) groupLine(row ui.Element, g *paneGroup) {
-	if g == nil {
-		return
-	}
+// Paint one stroke on the enclosing row. Its layout tracks the visible
+// members, including their gaps, even as the strip changes size.
+func (a *app) groupLine(row ui.Element, g *paneGroup, islands bool) {
 	row.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if !islands {
+			// Classic has no gap between adjacent groups.
+			r.X += 2
+			r.W -= 4
+		}
 		r.Y += r.H - 2
 		r.H = 2
 		p.Fill(r, groupColors[g.color].color, 1)
 	})
 }
 
-func (a *app) groupHeader(g *paneGroup, width float32, active, islands bool) {
+func (a *app) groupHeader(g *paneGroup, width func() float32) ui.Element {
 	name := a.groupTitle(g)
-	row := ui.Row().Style(s.Width(s.Px(width)), s.Height(tabHeight), s.Align(s.Center), s.NoShrink(true), s.Overflow(s.Clip), s.Background(side))
-	if islands {
-		row.Style(s.Height(28), s.Radius(6), s.Background(bar))
+	action := a.tr("折叠分屏组", "Collapse split group")
+	if g.folded {
+		action = a.tr("展开分屏组", "Expand split group")
 	}
-	if active {
-		row.Style(s.Background(selected))
+	active := func() bool {
+		t := a.current.Get()
+		return g.folded && t != nil && t.group == g
 	}
-	a.groupLine(row, g)
-	a.stripDrop(row, g.focus)
-	row.ContextMenu(func(m *ui.Menu) { a.groupMenu(m, g) }).Children(func() {
-		symbol, label := "chevron-down", a.tr("折叠分屏组", "Collapse split group")
-		if g.folded {
-			symbol, label = "chevron-right", a.tr("展开分屏组", "Expand split group")
+	button := ui.ButtonBase().Label(name).Description(action).Expanded(!g.folded).
+		Tooltip(name+" · "+action).KeepFocus().Drag(g).
+		Style(s.Width(width), s.Height(headerSize), s.Radius(6), s.Overflow(s.Clip),
+			s.Hover(s.Background(border)), s.When(active, s.Background(selected), s.BorderWidth(1), s.BorderColor(accent)))
+	a.stripDrop(button, g.focus)
+	return button.ContextMenu(func(m *ui.Menu) { a.groupMenu(m, g) }).Children(func() {
+		chip := ui.Box().Label(action).AccessHidden(true).Style(s.Background(groupColors[g.color].color), s.Radius(4))
+		if g.name == "" {
+			chip.Style(s.Width(16), s.Height(16))
+			return
 		}
-		ui.ButtonBase().Label(label).Tooltip(label).Style(s.Width(24), s.Height(26), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Hover(s.Background(selected))).OnClick(func() {
-			g.folded = !g.folded
-			bump(a.revision)
-		}).Children(func() { icon(symbol, 14) })
-		ui.ButtonBase().Label(name).Tooltip(name).KeepFocus().Drag(g).Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Justify(s.Center), s.Hover(s.Background(selected))).OnClick(func() {
-			a.selectTab(g.focus)
-		}).Children(func() { ui.Text(name).Style(s.SingleLine(true)) })
+		chip.Style(s.Width(func() float32 { return width() - 8 }), s.Height(20), s.Justify(s.Center), s.PaddingX(4)).Children(func() {
+			ui.Text(g.name).Style(groupText, s.TextColor(s.Hex("#101318")))
+		})
 	})
 }
