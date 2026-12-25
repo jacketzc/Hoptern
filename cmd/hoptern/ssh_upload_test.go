@@ -457,3 +457,17 @@ func TestSSHUploadGuard(t *testing.T) {
 		t.Fatal("missing reconnect prompt")
 	}
 }
+
+func TestSSHUploadDisconnectedPane(t *testing.T) {
+	a, w, tabs := paneFixture(t, 2)
+	a.joinPane(tabs[0], tabs[1], paneRight)
+	tabs[0].failed.Set(true)
+	w.Frame()
+	area := tabs[0].view.Bounds()
+	if !w.DropFiles(ui.Point{X: area.X + 24, Y: area.Y + 24}, "unused") || !strings.Contains(a.notice.Peek().text, "Reconnect") {
+		t.Fatal("missing reconnect prompt on a drop into the disconnected pane")
+	}
+	if len(a.tabs) != 2 {
+		t.Fatal("drop opened a file tab")
+	}
+}

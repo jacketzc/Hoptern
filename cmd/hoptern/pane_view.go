@@ -97,6 +97,7 @@ func (a *app) paneView(t *tab) {
 					ui.Text(t.state)
 					ui.Show(t.failed, func() { ui.Button(a.tr("重连", "Reconnect")).OnClick(func() { a.reopen(t, true) }) })
 				})
+				a.sshDropTarget(t.view, t)
 			} else {
 				a.findBar(t)
 				t.view = a.terminalView(t).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).
