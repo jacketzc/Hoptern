@@ -1,6 +1,6 @@
 # Import SSH profiles from Tabby
 
-In **File → Import configuration**, open the local Tabby configuration or choose one `.yaml` or `.yml` file. You can also drop it onto **Connections**. The local shortcut reads `%APPDATA%\tabby\config.yaml` on Windows and `$XDG_CONFIG_HOME/tabby/config.yaml` (normally `~/.config/tabby/config.yaml`) on Linux. Use the picker for portable installations.
+In **File → Import configuration**, open the local Tabby configuration or choose one `.yaml` or `.yml` file. You can also drop it onto **Connections**. The local shortcut reads `%APPDATA%\tabby\config.yaml` on Windows and `$XDG_CONFIG_HOME/tabby/config.yaml` (normally `~/.config/tabby/config.yaml`) on Linux. If automatic lookup fails, retry in the same window or select a YAML file up to 4 MiB. Canceling the picker returns to the import options.
 
 Review the sessions, destination group and duplicate policy before selecting **Import**. The preview reads the source offline. Cancel leaves the profiles unchanged. The default destination is **Tabby**. Clear it to keep the source hierarchy at the root. For a repeated name in the same destination group, **Skip** keeps the existing profile or the first selected entry. **Rename copies** keeps both. **Overwrite** requires confirmation and a single unambiguous source per destination. It removes previous jumps and retires credentials when the identity, route or key path changes.
 
@@ -16,7 +16,7 @@ The synthetic examples in [the YAML tests](../internal/tabby/yaml_test.go) illus
 
 ## 从 Tabby 导入 SSH 会话
 
-在**文件 → 导入配置**中打开本机 Tabby 配置，或手动选择一个 `.yaml` 或 `.yml` 文件。也可将文件拖入**连接**树。Windows 默认读取 `%APPDATA%\tabby\config.yaml`，Linux 读取 `$XDG_CONFIG_HOME/tabby/config.yaml`（通常为 `~/.config/tabby/config.yaml`）。便携版可手选文件。
+在**文件 → 导入配置**中打开本机 Tabby 配置，或手动选择一个 `.yaml` 或 `.yml` 文件。也可将文件拖入**连接**树。Windows 默认读取 `%APPDATA%\tabby\config.yaml`，Linux 读取 `$XDG_CONFIG_HOME/tabby/config.yaml`（通常为 `~/.config/tabby/config.yaml`）。查找失败时可在原窗口重试，或手动选择不超过 4 MiB 的 YAML 文件。取消文件选择后仍可继续操作。
 
 预览离线读取源文件，取消不会更改档案。核对会话、目标分组和重复策略后再点**导入**。目标分组默认为 **Tabby**，清空后可在根目录还原层级。同一目标分组内重名时，默认**跳过**，保留已有档案或首个勾选项。**重命名副本**可同时保留多项。**覆盖**需要确认，每个目标只能对应一个明确的来源。覆盖会移除旧跳板，身份、路由或私钥路径变化时解除原凭据绑定。
 

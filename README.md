@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml/badge.svg)](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) · [简体中文](README.zh-CN.md) · [User guide](docs/USER.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
 
-Open independent shells side by side, manage connections and port mappings, and transfer files over SFTP.
+Open independent shells side by side, manage connections and port mappings, and transfer files over SFTP. Resize the queue below the file lists and [choose what double-click does on each side](docs/USER.md#files-and-transfers).
 
 **[Windows 11 x64 · Setup or ZIP](https://github.com/jacketzc/Hoptern/releases)** · **[Ubuntu 24.04 / 26.04 amd64 · DEB / tar.gz](https://github.com/jacketzc/Hoptern/releases)**
 
