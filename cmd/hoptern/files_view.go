@@ -100,15 +100,14 @@ func (a *app) transferVerb(p *filePane) string {
 	return a.tr("上传 →", "Upload →")
 }
 
-// At maximum zoom with a pending drop, a compact pane needs 28 DIP
-// for tools, 16 for headings, 28 for one row, 14 for status and 2 for
-// the drop border. Yield tools, then headings, only below that minimum.
+// At maximum zoom keep a 28 DIP file row and 2 DIP drop border.
+// Compact tools use 28 DIP, headings 16, status and parent navigation
+// 14 each. At 44 DIP only navigation and the file row fit.
 type filePaneSize struct{ ui.Reader[ui.Size] }
 
-func (p filePaneSize) width() int         { return int(p.Get().Width) - 2 }
-func (p filePaneSize) compact() bool      { return p.Get().Height < 180 }
-func (p filePaneSize) hideTools() bool    { return p.Get().Height < 88 }
-func (p filePaneSize) hideHeadings() bool { return p.Get().Height < 60 }
+func (p filePaneSize) width() int      { return int(p.Get().Width) - 2 }
+func (p filePaneSize) compact() bool   { return p.Get().Height < 180 }
+func (p filePaneSize) hideTools() bool { return p.Get().Height < 88 }
 
 func (a *app) filePaneView(t *tab, p *filePane) {
 	title, action := a.tr("本地", "Local"), "upload"
@@ -176,7 +175,7 @@ func (a *app) filePaneView(t *tab, p *filePane) {
 				return fileText(msg)
 			}
 			return fmt.Sprintf(a.tr("%d 项 · 已选 %d", "%d items · %d selected"), len(p.rows.Get()), p.selected.Len())
-		}).Style(s.Height(20), s.NoShrink(true), s.FontSize(12), s.SingleLine(true), s.PaddingX(6), s.When(islands, s.PaddingX(9), s.Height(24)),
+		}).Hidden(func() bool { return p.hasParent() && size.Get().Height < 58 }).Style(s.Height(20), s.NoShrink(true), s.FontSize(12), s.SingleLine(true), s.PaddingX(6), s.When(islands, s.PaddingX(9), s.Height(24)),
 			s.When(size.compact, s.Height(14), s.FontSize(11))).Tooltip(p.status)
 	})
 }

@@ -369,7 +369,9 @@ func TestFilesManagedText(t *testing.T) {
 	pos := filePoint(t, w, "notes.TXT")
 	w.ClickCount(pos, 1)
 	w.ClickCount(pos, 2)
-	awaitUpload(t, w, func() bool { return strings.Contains(a.notice.Peek().text, "Cannot launch text editor") })
+	awaitUpload(t, w, func() bool {
+		return len(a.warnings.Peek()) == 1 && strings.Contains(a.warnings.Peek()[0].text, "Cannot launch text editor")
+	})
 	key := editKey(v.actual, f.lease, path.Join(f.remote.dir, "notes.TXT"))
 	c := a.edits.copies[key]
 	if c == nil || c.record.Uploaded == "" {

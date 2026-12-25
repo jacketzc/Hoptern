@@ -245,10 +245,10 @@ func (a *app) fileParent(t *tab, p *filePane) {
 
 // Keep navigation outside the selectable rows and their drag indices.
 // Consume drops here so the enclosing pane cannot treat ".." as its background.
-func (a *app) parentRow(t *tab, p *filePane) {
+func (a *app) parentRow(t *tab, p *filePane, pane filePaneSize) {
 	ui.Show(p.hasParent, func() {
 		label := a.parentLabel()
-		row := ui.Row().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.PaddingX(6), s.Gap(5), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer)).Label(label).Tooltip(label)
+		row := ui.Row().Style(s.Width(s.Fill), s.Height(28), s.When(pane.compact, s.Height(14), s.FontSize(11)), s.NoShrink(true), s.Align(s.Center), s.PaddingX(6), s.Gap(5), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer)).Label(label).Tooltip(label)
 		row.OnDrop(func(fileDrag, ui.Point) {})
 		if p.remote {
 			row.OnFileDrop(func([]string) {})
@@ -259,7 +259,7 @@ func (a *app) parentRow(t *tab, p *filePane) {
 				a.fileParent(t, p)
 			}
 		}).Children(func() {
-			icon("arrow-up", 16)
+			icon("arrow-up", 16).Style(s.When(pane.compact, s.Height(12), s.Width(12)))
 			ui.Text("..")
 		})
 	})
@@ -318,7 +318,18 @@ func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 		}
 		return float64(w)
 	}
-	header := ui.Row().Hidden(pane.hideHeadings).Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Background(bar), s.Overflow(s.Clip),
+	// Reserve the compact parent row before allocating space to headings.
+	hideHeadings := func() bool {
+		available := pane.Get().Height
+		if !pane.hideTools() {
+			available -= 28
+		}
+		if p.hasParent() {
+			available -= 14
+		}
+		return available < 60
+	}
+	header := ui.Row().Hidden(hideHeadings).Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Background(bar), s.Overflow(s.Clip),
 		s.When(pane.compact, s.Height(16), s.FontSize(11))).ContextMenu(func(m *ui.Menu) { a.columnMenu(m, p, width()) })
 	header.Children(func() {
 		for i, col := range cols {
@@ -357,7 +368,7 @@ func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 			})
 		}
 	})
-	a.parentRow(t, p)
+	a.parentRow(t, p, pane)
 	var first fileClick
 	var keyboard bool
 	list := ui.List(p.rows, func(e fileEntry) string { return e.path }, func(e fileEntry, r ui.ListRow) {
