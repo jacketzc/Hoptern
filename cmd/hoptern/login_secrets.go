@@ -105,7 +105,7 @@ func (a *app) rememberLogin(ctx context.Context, l *loginSecrets) {
 			a.writing = false
 			if err == nil {
 				saved.Recent, saved.Layout = a.data.Recent, a.data.Layout
-				a.data = saved
+				a.publishLogin(saved)
 			} else {
 				a.data.Retired = saved.Retired
 				if ctx.Err() == nil {

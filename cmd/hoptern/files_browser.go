@@ -81,7 +81,7 @@ func (a *app) newFilePage(t *tab) *filePage {
 	completed := make(map[string]string)
 	if a.queue != nil {
 		for _, task := range a.queue.Snapshot() {
-			if task.Target == t.actual && task.State == transfer.Completed {
+			if a.sameLiveRoute(task.Target, t.actual) && task.State == transfer.Completed {
 				completed[task.ID] = task.Destination
 			}
 		}

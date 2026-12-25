@@ -159,7 +159,7 @@ func (a *app) reopen(t *tab, replace bool) {
 		p.CredentialRef, p.Binding = "", ""
 	}
 	next := a.destination(p)
-	if next != t.actual {
+	if next != a.liveRoute(t.actual) {
 		a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+route(t.actual)+"\n→ "+route(next), a.tr("使用新配置", "Use new settings"), func() { a.open(p, old) }, nil)
 		return
 	}
@@ -313,7 +313,7 @@ func (a *app) connect(p profile.Profile, secret string, old *tab, allowRemember 
 						a.autoMappings(t.p.ID)
 						if a.queue != nil {
 							a.filePool.Allow(t.p.ID)
-							a.queue.Reconnect(t.actual)
+							a.reconnectTransfers(t.actual)
 						}
 					}
 					a.data = a.data.RecentSuccess(t.p.ID)

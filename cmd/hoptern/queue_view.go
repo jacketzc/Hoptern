@@ -62,7 +62,7 @@ func (a *app) transferQueue(t *tab, global bool) ui.Element {
 		}
 		var filtered []transfer.Task
 		for _, task := range tasks {
-			if task.Target == *scope {
+			if a.sameLiveRoute(task.Target, *scope) {
 				filtered = append(filtered, task)
 			}
 		}

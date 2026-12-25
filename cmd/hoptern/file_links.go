@@ -21,7 +21,8 @@ func (a *app) filesFromTerminal(t *tab) {
 		dir = ""
 		a.notice.Set(message{text: a.tr("终端未报告可用目录，使用上次位置或主目录", "No usable shell directory. Using the last folder or home.")})
 	}
-	a.openFilesAt(t.p, dir)
+	p, _ := a.saved(t.actual.ID)
+	a.openFilesAt(p, dir)
 }
 
 // SSH shell requests cannot set a working directory. Let the server start
@@ -31,7 +32,8 @@ func (a *app) fileTerminal(t *tab, dir string) {
 		a.notice.Set(failure(a.tr("连接设置已变更，请重新打开", "Connection settings changed. Reopen the profile.")))
 		return
 	}
-	a.open(t.p, nil)
+	p, _ := a.saved(t.actual.ID)
+	a.open(p, nil)
 	if dir != "" {
 		a.notice.Set(message{text: a.tr("SSH 无法指定起始目录，已使用登录目录。所选目录", "SSH starts in the login directory. Selected folder") + " · " + fileText(dir)})
 	}

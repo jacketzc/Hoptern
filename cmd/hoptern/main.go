@@ -32,6 +32,7 @@ type app struct {
 	temporaryRules                   []profile.Mapping
 	mappingRev                       *ui.Signal[int]
 	fileRoutes                       map[string]remote.Target
+	loginRoutes                      map[remote.Target]remote.Target
 	filePool                         *remote.FilePool
 	sshConfigs                       []profile.Profile
 	sshConfigHops                    []profile.Profile

@@ -370,7 +370,7 @@ func (a *app) promptUploadConflict(tasks []transfer.Task) {
 			a.readyReviews = slices.Delete(a.readyReviews, i, i+1)
 			continue
 		}
-		if t.files != nil && t.actual != r.task.Target {
+		if t.files != nil && !a.sameLiveRoute(t.actual, r.task.Target) {
 			i++
 			continue
 		}
@@ -383,7 +383,7 @@ func (a *app) promptUploadConflict(tasks []transfer.Task) {
 		return
 	}
 	for _, task := range tasks {
-		if task.State != transfer.Conflict || !task.PromptUpload || t.files != nil && t.actual != task.Target {
+		if task.State != transfer.Conflict || !task.PromptUpload || t.files != nil && !a.sameLiveRoute(t.actual, task.Target) {
 			continue
 		}
 		if a.queue.TakeUploadConflict(task) {
@@ -579,11 +579,12 @@ func (a *app) compareTask(task transfer.Task) {
 	}
 	p, _ := a.saved(task.Target.ID)
 	prompts := a.prompts(a.data, p, "")
+	target := a.liveRoute(task.Target)
 	a.notice.Set(message{text: a.tr("正在完整比对 SHA-256…", "Comparing SHA-256…")})
 	a.jobs.Go(func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		lease, err := a.filePool.Open(ctx, task.Target, prompts)
+		lease, err := a.filePool.Open(ctx, target, prompts)
 		var same bool
 		if err == nil {
 			defer lease.Release()

@@ -49,7 +49,7 @@ func (a *app) refreshTaskSnapshot(t *tab, tasks []transfer.Task) {
 	var local, remote []publishedEntry
 	for i := range tasks {
 		task := &tasks[i]
-		if task.State != transfer.Completed || f.completed[task.ID] == task.Destination || task.Target != t.actual {
+		if task.State != transfer.Completed || f.completed[task.ID] == task.Destination || !a.sameLiveRoute(task.Target, t.actual) {
 			continue
 		}
 		p := f.local
