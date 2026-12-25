@@ -38,6 +38,21 @@ func (a *app) sshDropTarget(el ui.Element, t *tab) {
 	}
 }
 
+// The file page may outlive the shell. Detach only its pending drop, so
+// late checks fail their preview identity guard and queued work continues.
+func (a *app) clearShellUpload(origin *tab) {
+	if origin.term == nil || origin.local != nil {
+		return
+	}
+	for _, page := range a.tabs {
+		if page.files != nil {
+			if u := page.files.upload.Peek(); u != nil && u.origin == origin {
+				page.files.upload.Set(nil)
+			}
+		}
+	}
+}
+
 func (a *app) dropSSH(t *tab, paths []string) {
 	if a.closing || a.modal.Peek() || !slices.Contains(a.tabs, t) || t.local != nil || t.queueView != nil || t.mappingFilter != nil {
 		return
@@ -189,7 +204,7 @@ type uploadListing struct {
 	temporary bool
 }
 
-func listUploadDirectory(ctx context.Context, c *sftp.Client, dir string, initial, windows bool) (uploadListing, []fileEntry, error) {
+func listUploadDirectory(ctx context.Context, c *sftp.Client, dir string, initial, unix bool) (uploadListing, []fileEntry, error) {
 	var result uploadListing
 	if c == nil {
 		return result, nil, os.ErrClosed
@@ -199,7 +214,7 @@ func listUploadDirectory(ctx context.Context, c *sftp.Client, dir string, initia
 		if err == nil {
 			result.target, err = uploadDirectory(c, resolved)
 		}
-		if err == nil || !initial || result.temporary || ctx.Err() != nil || !uploadTempAllowed(c, windows, dir, err) {
+		if err == nil || !initial || result.temporary || ctx.Err() != nil || !uploadTempAllowed(c, unix, dir, err) {
 			return result, entries, err
 		}
 		dir, result.temporary = "/tmp", true
@@ -208,8 +223,8 @@ func listUploadDirectory(ctx context.Context, c *sftp.Client, dir string, initia
 
 // SFTP v3 has no portable way to ask for %TEMP%. Do not infer it from
 // a local environment or try /tmp on a Windows drive namespace.
-func uploadTempAllowed(c *sftp.Client, windows bool, dir string, err error) bool {
-	if windows || dir == "/tmp" || !errors.Is(err, os.ErrPermission) {
+func uploadTempAllowed(c *sftp.Client, unix bool, dir string, err error) bool {
+	if !unix || dir == "/tmp" || !errors.Is(err, os.ErrPermission) {
 		return false
 	}
 	home, e := c.Getwd()

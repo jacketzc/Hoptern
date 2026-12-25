@@ -60,7 +60,7 @@ func SupportsPosixRename(c *sftp.Client) bool {
 
 type FileSession struct {
 	Client           *sftp.Client
-	Windows          bool
+	Unix             bool
 	HostKey, JumpKey string
 	Done             <-chan struct{}
 	Release          func()
@@ -159,7 +159,7 @@ func openSubsystem(ctx context.Context, l *link, release func()) (FileSession, e
 		release()
 	}()
 	s := FileSession{Client: client, HostKey: l.fingerprint, Done: done, Release: release}
-	s.Windows = strings.Contains(strings.ToLower(string(l.ServerVersion())), "windows")
+	s.Unix = unixServer(string(l.ServerVersion()))
 	if version, ok := client.HasExtension("copy-data"); ok && version == "1" {
 		slot := make(chan struct{}, 1)
 		s.CopyData = func(source, partial string, length int64) error {
@@ -178,4 +178,27 @@ func openSubsystem(ctx context.Context, l *link, release func()) (FileSession, e
 		s.JumpKey = l.jump.fingerprint
 	}
 	return s, nil
+}
+
+// Only use an explicit platform in the authenticated SSH identification.
+// Generic OpenSSH and SFTP extensions are also available on Windows.
+func unixServer(version string) bool {
+	version = strings.ToLower(version)
+	if strings.Contains(version, "windows") {
+		return false
+	}
+	_, comment, ok := strings.Cut(version, " ")
+	if !ok {
+		return false
+	}
+	platform, _, _ := strings.Cut(strings.TrimSpace(comment), " ")
+	name, release, tagged := strings.Cut(platform, "-")
+	if tagged && (release == "" || release[0] < '0' || release[0] > '9') {
+		return false
+	}
+	switch name {
+	case "linux", "ubuntu", "debian", "freebsd", "openbsd", "netbsd", "darwin", "macos", "unix":
+		return true
+	}
+	return false
 }

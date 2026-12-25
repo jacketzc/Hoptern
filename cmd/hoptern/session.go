@@ -463,6 +463,7 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 			a.post(func() {
 				if ctx.Err() == nil {
 					t.failed.Set(true)
+					a.clearShellUpload(t)
 					t.stopRecording()
 					if status != "" {
 						t.state.Set(t.name() + a.tr(" · 退出 ", " · exit ") + status)
@@ -492,6 +493,7 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 }
 
 func (a *app) dispose(t *tab) {
+	a.clearShellUpload(t)
 	t.stopRecording()
 	if t.files != nil {
 		a.stopBrowser(t)
@@ -592,6 +594,7 @@ func (a *app) confirmDisconnect(id string, source *tab) {
 			a.stopMapping(run.rule.ID)
 		}
 		for _, t := range set {
+			a.clearShellUpload(t)
 			t.stopRecording()
 			t.cancel()
 			t.failed.Set(true)

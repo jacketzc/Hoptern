@@ -348,7 +348,7 @@ func (a *app) loadDirectory(t *tab, p *filePane, dir string, step int, alternati
 	if u != nil && p.remote {
 		initial = u.beginTarget()
 	}
-	windows := f.lease.Windows
+	unix := f.lease.Unix
 	fallback := u == nil && (p.dir == "" || dir == p.dir || len(alternatives) > 0)
 	a.jobs.Go(func() {
 		var result uploadListing
@@ -356,7 +356,7 @@ func (a *app) loadDirectory(t *tab, p *filePane, dir string, step int, alternati
 		var entries []fileEntry
 		var err error
 		if u != nil && p.remote {
-			result, entries, err = listUploadDirectory(ctx, client, dir, initial, windows)
+			result, entries, err = listUploadDirectory(ctx, client, dir, initial, unix)
 			resolved = result.target.path
 		} else {
 			resolved, entries, err = listFiles(ctx, client, dir)

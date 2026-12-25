@@ -7,6 +7,24 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+func TestUnixServer(t *testing.T) {
+	for banner, want := range map[string]bool{
+		"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.11": true,
+		"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3":    true,
+		"SSH-2.0-OpenSSH_9.7p1 FreeBSD-20240104":    true,
+		"SSH-2.0-Example Linux":                     true,
+		"SSH-2.0-Go":                                false,
+		"SSH-2.0-OpenSSH_9.6p1":                     false,
+		"SSH-2.0-OpenSSH_for_Windows_9.5":           false,
+		"SSH-2.0-OpenSSH_for_Windows_9.5 Linux":     false,
+		"SSH-2.0-Example Linux-compatible":          false,
+	} {
+		if unixServer(banner) != want {
+			t.Errorf("unexpected platform classification for %q", banner)
+		}
+	}
+}
+
 func TestIndependentFileRoute(t *testing.T) {
 	j, d, target, prompts := route(t)
 	dir := t.TempDir()
@@ -20,6 +38,9 @@ func TestIndependentFileRoute(t *testing.T) {
 		}
 		if s.HostKey != ssh.FingerprintSHA256(d.signer.PublicKey()) || s.JumpKey != ssh.FingerprintSHA256(j.signer.PublicKey()) {
 			t.Fatal("missing route pins")
+		}
+		if s.Unix {
+			t.Fatal("generic SSH server identified as Unix")
 		}
 		return s
 	}

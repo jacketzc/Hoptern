@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"io"
 	"net"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,6 +130,10 @@ func TestSSHUploadDrops(t *testing.T) {
 		t.Fatal("lost per-shell binding, source selection or SFTP reuse")
 	}
 	a.confirmUploadDrop(page, old, old.revision.Peek())
+	a.closeTab(first)
+	if f.upload.Peek() != u {
+		t.Fatal("closing a sibling shell cleared the current upload")
+	}
 	a.readFiles(page, f.remote, manual)
 	waitPreview(manual)
 	// A draft address is not an authorized destination.
@@ -187,28 +193,88 @@ func TestSSHUploadDrops(t *testing.T) {
 			t.Fatal("published upload mismatch")
 		}
 	}
+	// Close the source while confirmation is in flight. The file page stays
+	// open and a late result cannot queue the upload or restore the preview.
+	terminalDrop(other)
+	page = a.current.Peek()
+	f = page.files
+	awaitUpload(t, w, func() bool {
+		u := f.upload.Peek()
+		return u != nil && a.validUpload(page, u)
+	})
+	u = f.upload.Peek()
+	a.confirmUploadDrop(page, u, u.revision.Peek())
+	if !u.checking {
+		t.Fatal("expected a pending confirmation")
+	}
+	a.closeTab(second)
+	w.Frame()
+	if f.upload.Peek() != nil || w.HasText("Confirm upload") || a.current.Peek() != page || len(a.queue.Snapshot()) != 4 {
+		t.Fatal("orphaned upload preview or queue admission after source closed")
+	}
 }
 
 type uploadAccess struct {
 	sftp.FileLister
 	sftp.FileCmder
+	modes sync.Map
 }
 
-func (s uploadAccess) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+// The in-memory handler ignores chmod. Reflect the requested private
+// staging permissions so an approved upload reaches the real rename.
+type uploadModeList struct {
+	sftp.ListerAt
+	mode os.FileMode
+}
+
+type uploadModeInfo struct {
+	os.FileInfo
+	mode os.FileMode
+}
+
+func (i uploadModeInfo) Mode() os.FileMode { return i.FileInfo.Mode().Type() | i.mode }
+
+func (l uploadModeList) ListAt(dst []os.FileInfo, offset int64) (int, error) {
+	n, err := l.ListerAt.ListAt(dst, offset)
+	for i := range n {
+		dst[i] = uploadModeInfo{dst[i], l.mode}
+	}
+	return n, err
+}
+
+func (s *uploadAccess) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	switch r.Filepath {
 	case "/private":
 		return nil, sftp.ErrSSHFxPermissionDenied
 	case "/offline":
 		return nil, sftp.ErrSSHFxConnectionLost
 	}
-	return s.FileLister.Filelist(r)
+	list, err := s.FileLister.Filelist(r)
+	if mode, ok := s.modes.Load(r.Filepath); ok && err == nil && r.Method == "Stat" {
+		list = uploadModeList{list, mode.(os.FileMode)}
+	}
+	return list, err
 }
 
-func (s uploadAccess) Filecmd(r *sftp.Request) error {
+func (s *uploadAccess) PosixRename(*sftp.Request) error {
+	return sftp.ErrSSHFxPermissionDenied
+}
+
+func (s *uploadAccess) Filecmd(r *sftp.Request) error {
 	if r.Method == "Mkdir" && strings.HasPrefix(r.Filepath, "/readonly/") {
 		return sftp.ErrSSHFxPermissionDenied
 	}
-	return s.FileCmder.Filecmd(r)
+	if r.Method == "Setstat" && r.AttrFlags().Permissions {
+		s.modes.Store(r.Filepath, r.Attributes().FileMode().Perm())
+		return nil
+	}
+	err := s.FileCmder.Filecmd(r)
+	if err == nil && r.Method == "Rename" {
+		if mode, ok := s.modes.LoadAndDelete(r.Filepath); ok {
+			s.modes.Store(r.Target, mode)
+		}
+	}
+	return err
 }
 
 func TestSSHUploadPermissions(t *testing.T) {
@@ -216,7 +282,7 @@ func TestSSHUploadPermissions(t *testing.T) {
 	f := page.files
 	left, right := net.Pipe()
 	h := sftp.InMemHandler()
-	access := uploadAccess{h.FileList, h.FileCmd}
+	access := &uploadAccess{FileLister: h.FileList, FileCmder: h.FileCmd}
 	h.FileList, h.FileCmd = access, access
 	server := sftp.NewRequestServer(left, h)
 	go server.Serve()
@@ -240,6 +306,7 @@ func TestSSHUploadPermissions(t *testing.T) {
 	defer q.Close(context.Background())
 	a.queue = q
 	a.fileRev = ui.NewSignal(0)
+	a.treeRev = ui.NewSignal(0)
 	page.p = profile.Profile{ID: "fixture", Auth: "key"}
 	a.data = a.data.With(page.p, false)
 	page.actual = a.destination(page.p)
@@ -257,6 +324,11 @@ func TestSSHUploadPermissions(t *testing.T) {
 		return u
 	}
 	u := preview("/private")
+	if u.target.path != "" || f.remote.ready() {
+		t.Fatal("virtual POSIX paths alone do not identify a Unix server")
+	}
+	f.lease.Unix = true
+	u = preview("/private")
 	if u.target.path != "/tmp" || !strings.Contains(u.note, "Permission denied") {
 		t.Fatal("missing temporary destination warning", u.note)
 	}
@@ -266,12 +338,9 @@ func TestSSHUploadPermissions(t *testing.T) {
 			t.Fatal("unrelated failure reused a folder")
 		}
 	}
-	f.lease.Windows = true
-	u = preview("/private")
-	if u.target.path != "" {
-		t.Fatal("guessed Windows temporary directory")
+	if uploadTempAllowed(client, true, "/C:/private", os.ErrPermission) {
+		t.Fatal("guessed a temporary directory on a drive path")
 	}
-	f.lease.Windows = false
 	u = preview("/readonly")
 	if u.target.path != "/readonly" || len(q.Snapshot()) != 0 {
 		t.Fatal("listing should not probe writes")
@@ -281,6 +350,16 @@ func TestSSHUploadPermissions(t *testing.T) {
 	task := q.Snapshot()[0]
 	if !writeDenied(task) || task.Destination != "/readonly/payload" {
 		t.Fatal("permission failure was not actionable", task.Reason)
+	}
+	original, err := client.Create("/other/payload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := original.Write([]byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := original.Close(); err != nil {
+		t.Fatal(err)
 	}
 	a.chooseUploadFolder(task)
 	awaitFiles(t, w, f.remote)
@@ -294,9 +373,65 @@ func TestSSHUploadPermissions(t *testing.T) {
 		t.Fatal("silently retried")
 	}
 	a.confirmUploadDrop(page, u, u.revision.Peek())
-	awaitUpload(t, w, func() bool { return len(q.Snapshot()) == 2 })
-	if q.Snapshot()[1].Destination != "/other/payload" {
+	awaitUpload(t, w, func() bool {
+		tasks := q.Snapshot()
+		return len(tasks) == 2 && tasks[1].State == transfer.Conflict
+	})
+	task = q.Snapshot()[1]
+	if task.Destination != "/other/payload" {
 		t.Fatal("wrong retry destination")
+	}
+	review, err := q.ReviewUpload(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case checked := <-review:
+		if err := q.Action(task.ID, "overwrite", checked.ReviewID, false); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("overwrite review timed out")
+	}
+	awaitUpload(t, w, func() bool { return q.Snapshot()[1].State == transfer.Failed })
+	task = q.Snapshot()[1]
+	if !task.InCommit || task.ReplacementPending || !writeDenied(task) {
+		t.Fatal("expected definite overwrite refusal", task.Reason)
+	}
+	a.queueDetails(task.ID)
+	w.Frame()
+	if err := w.Click("Choose upload folder…"); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+	awaitFiles(t, w, f.remote)
+	u = f.upload.Peek()
+	if u == nil || u.retry == nil || u.retry.ID != task.ID || a.validUpload(page, u) {
+		t.Fatal("missing overwrite reselection")
+	}
+	a.readFiles(page, f.remote, "/tmp")
+	awaitUpload(t, w, func() bool { return a.validUpload(page, u) })
+	if len(q.Snapshot()) != 2 {
+		t.Fatal("overwrite retried before confirmation")
+	}
+	a.confirmUploadDrop(page, u, u.revision.Peek())
+	awaitUpload(t, w, func() bool {
+		tasks := q.Snapshot()
+		if len(tasks) == 3 && tasks[2].State == transfer.Failed {
+			t.Fatal("reselected upload failed", tasks[2].Reason)
+		}
+		return len(tasks) == 3 && tasks[2].State == transfer.Completed
+	})
+	for name, want := range map[string]string{"/other/payload": "original", "/tmp/payload": "payload"} {
+		file, err := client.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(file)
+		file.Close()
+		if err != nil || string(got) != want {
+			t.Fatal("incorrect contents after reselection")
+		}
 	}
 }
 
