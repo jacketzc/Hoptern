@@ -35,7 +35,9 @@ Windows Setup checks the selected installation folder. If prompted, save your wo
 ## Working with 0.1.3
 
 - Test a connection in the editor. Review fingerprints for the jump host and destination separately. Stop returns to the draft. Testing never saves a password. For a saved profile, choose Remember during login to store a password or key passphrase after authentication.
-- Right-click a terminal tab to split right or down. Duplicate the shell or choose an existing terminal. Click a pane to focus it. Ctrl+Shift+Enter toggles its maximized view. Collapsing the group hides its tabs and keeps the shells running.
+- Right-click a terminal tab to start a new shell to the right or below. Two standalone terminals can also share a split. To move a running terminal between groups, drag its tab to a pane edge.
+- Click a pane to focus it. Ctrl+Shift+Enter toggles its maximized view. Right-click a member tab or pane and choose **Remove from split group** to keep the session running in a separate tab.
+- Click the colored group marker to hide or show its tabs without changing the active terminal. **All tabs** includes hidden members. Right-click the marker to rename or recolor the group, ungroup its terminals or confirm closing them all.
 - On Windows, open Git Bash from File or +. For portable Git, select its bin/bash.exe in Settings. The normal local terminal keeps its own shell.
 - Review multiline or control-character pastes before sending. Check the target and optionally remove trailing line breaks. Ctrl+W reaches the shell by default. Enable the extra close shortcut only if you can spare Bash’s delete-word shortcut.
 - In File → Import configuration, open [Tabby config.yaml](TABBY.md) or drop it onto Connections. Review SSH groups, local keys and duplicates. Complete missing login details and explicitly choose a route for profiles with proxy or jump settings. Encrypted input, non-SSH profiles, secrets, scripts, forwarding rules and host trust are outside this import.
@@ -123,7 +125,7 @@ When an upload conflicts, Hoptern opens the conflict dialog automatically on the
 
 With focus in a file list, Enter opens the current row, Backspace goes up and Alt+Left or Alt+Right walks history. Ctrl+A selects visible rows, Ctrl+L edits the address, Ctrl+Shift+N creates a folder, F2 renames and Delete asks for confirmation. Esc leaves address or filter editing. Outside file lists Ctrl+Shift+N keeps its connection shortcut.
 
-The SSH tab and terminal context menus reuse the matching file tab. Hoptern reads the shell’s OSC 7 directory on request. Without a usable directory it shows the last location or home. The terminal menu is available when right-click paste is off. **Open terminal** and the remote folder menu start a new SSH login shell. SSH shell requests cannot set a starting directory. Hoptern displays the selected path and sends no commands.
+The SSH tab and terminal context menus reuse the matching file tab. Hoptern reads the shell’s OSC 7 directory on request. Without a usable directory it shows the last location or home. Right-click a terminal for its menu. With right-click paste enabled, Shift+right-click opens the menu without pasting, even when a terminal program tracks the mouse. **Open terminal** and the remote folder menu start a new SSH login shell. SSH shell requests cannot set a starting directory. Hoptern displays the selected path and sends no commands.
 
 On Windows, use **Go** or Favorites for This PC, accessible drives, Desktop, Downloads, Documents, your user folder and UNC paths. To copy a remote file to another application, first choose **Download to…** and save it locally. In Transfers, use the **Drag out** handle on the completed file’s row. The native interface needs a real local path. Direct remote drags, directories and UNC downloads are excluded. Download again if the file has changed.
 
