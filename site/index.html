@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hoptern · SSH workspace</title>
+  <link rel="icon" href="hoptern.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <strong><img src="hoptern.svg" width="36" height="36" alt="">Hoptern</strong>
+    <nav>
+      <a href="https://github.com/jacketzc/Hoptern/blob/main/docs/USER.md">Guide</a>
+      <a href="https://github.com/jacketzc/Hoptern">GitHub</a>
+      <a href="https://github.com/jacketzc/Hoptern/issues">Feedback</a>
+      <a lang="zh-CN" href="zh.html">简体中文</a>
+      <button type="button" hidden>Switch theme</button>
+    </nav>
+  </header>
+  <main>
+    <section>
+      <small>SSH &nbsp; / &nbsp; SFTP &nbsp; / &nbsp; TCP</small>
+      <h1>Your shells, side by side.</h1>
+      <p>Connect to remote hosts, open a local shell and move files in one native desktop workspace.</p>
+      <div>
+        <a class="download" href="https://github.com/jacketzc/Hoptern/releases">Windows 11 <span>x64 · Setup / ZIP</span></a>
+        <a class="download" href="https://github.com/jacketzc/Hoptern/releases">Ubuntu <span>amd64 · DEB / tar.gz</span></a>
+      </div>
+      <p class="note">Choose a published release or check the <a href="https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml">0.1.3 candidate builds</a>.</p>
+    </section>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="dark.png">
+      <img src="light.png" alt="Hoptern workspace with four SSH tabs">
+    </picture>
+  </main>
+  <script src="theme.js"></script>
+</body>
+</html>

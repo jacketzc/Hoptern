@@ -103,3 +103,13 @@ The profile snapshot commits a restore. A separate local journal tracks pending 
 Xshell input is a separate projection of allowlisted connection fields. Incomplete sessions persist with `Auth=pending`, which fails SSH validation even for jump hosts. Only pending profiles may omit the username. An optional `AuthHint` preselects the editor method. New Xshell imports use Direct. Detected proxy and jump settings are disclosed in the preview and discarded. An explicit Xshell overwrite replaces the saved route with Direct. Untouched profiles and Hoptern backups retain `RoutePending` when set, requiring an explicit choice between Direct and a saved jump host. Both flags survive backup and restore. Opening an incomplete SSH or SFTP profile invokes the editor before creating a tab. Saving a valid configuration clears the hints. Private keys must be selected locally.
 
 Xshell key labels are temporary, case-insensitive name digests scoped to the source archive. They group sessions for the picker without retaining session text. The picker validates only explicitly selected local files, then rechecks the content IDs of non-skipped choices before committing. Key bytes and name digests stay out of the profile. A pending draft may carry a local key path only with a key hint. The path prefills the editor and cannot authorize a connection. Once setup is complete, normal credential binding and encrypted backup rules apply.
+
+## Workspace and connection lifetime
+
+A tab owns the terminal stream. A split group stores a binary layout whose leaves reference those tabs. Changing the layout, selected member or visible subtree keeps the channels and PTYs alive. Only duplication and reconnection start a new shell. Keyboard input targets the focused leaf. A pending paste also captures the stream and terminal generation.
+
+The connection editor owns a cancellable probe and its child prompts. Prompts are scoped to the current request so they can complete while the editor still occupies the front of the modal queue. A probe cannot opt into login credential storage.
+
+A successful Remember write can link two exact route snapshots in memory for existing file browsers, edits and transfers. The link never authorizes a changed endpoint or host key. Newly admitted transfers take the current route. Restart checks the recorded route fingerprint without restoring live aliases.
+
+An external SSH drop binds a preview to the originating shell, route and file page. It uses that shell’s OSC 7 directory if available. The preview checks source and destination again before creating queue entries. Internal pane drags have their own typed drop handlers.
