@@ -12,6 +12,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func OpenSSHServer() string {
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "OpenSSH", "sftp-server.exe")
+}
+
 func Path(name string) string {
 	return filepath.ToSlash(name[len(filepath.VolumeName(name)):])
 }
@@ -93,6 +101,17 @@ func (s *server) Filecmd(r *sftp.Request) error {
 		return os.Remove(name)
 	}
 	return sftp.ErrSSHFxOpUnsupported
+}
+
+func (s *server) PosixRename(r *sftp.Request) error {
+	if err := os.Rename(r.Filepath, r.Target); err != nil {
+		return err
+	}
+	s.modes.Delete(r.Target)
+	if mode, ok := s.modes.LoadAndDelete(r.Filepath); ok {
+		s.modes.Store(r.Target, mode)
+	}
+	return nil
 }
 
 type listing []os.FileInfo

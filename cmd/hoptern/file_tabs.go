@@ -96,6 +96,7 @@ func (a *app) watchQueue() {
 						bump(a.fileRev)
 					}
 					a.pollEdits(next)
+					a.promptUploadConflict(next)
 					if t := a.current.Peek(); t != nil && t.files != nil {
 						a.refreshTaskSnapshot(t, next)
 					}

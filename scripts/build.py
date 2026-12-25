@@ -7,8 +7,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import urllib.request
 
+# Embedded Python may pin a different checkout in its ._pth file.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release
 
 
@@ -74,6 +77,8 @@ def build(platform, package=False):
     library = native(platform, Path(deps["github.com/egoist/mygo"]), out)
     exe = out / ("Hoptern.exe" if platform == "windows" else "hoptern")
     flags = "-s -w" + (" -H=windowsgui" if platform == "windows" else "")
+    if package:
+        flags += " -X main.releaseBuild=true"
     with windows_icon() if platform == "windows" else nullcontext():
         go("build", "-mod=readonly", "-trimpath", "-tags", "mygo_noinspector",
            "-ldflags=" + flags, "-o", str(exe), "./cmd/hoptern")
@@ -86,7 +91,7 @@ def build(platform, package=False):
         f.write(f"Hoptern {version} | Third-party notices\n\n".encode("ascii"))
         for name, path in licenses.items():
             f.write(name.encode() + b"\n\n" + path.read_bytes() + b"\n\n")
-    (out / "SHA256SUMS").write_bytes(release.manifest([exe, library, notices]))
+    release.payload(out, out, platform, "portable" if package else "development")
 
     if package:
         release.package(platform, version, out.resolve())

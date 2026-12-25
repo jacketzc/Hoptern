@@ -9,10 +9,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-type quitCounts struct{ terminals, transfers, mappings, edits int }
+type quitCounts struct {
+	terminals, transfers, mappings, edits int
+	updateDownload                        bool
+}
 
 func (a *app) quitSummary(fresh map[string]string) quitCounts {
 	q := quitCounts{transfers: a.pendingTasks(""), edits: a.countPendingEdits(fresh)}
+	q.updateDownload = a.updates.cancelDownload != nil
 	for _, t := range a.tabs {
 		if t.mappingFilter == nil && t.queueView == nil && t.files == nil && !t.failed.Peek() {
 			q.terminals++
@@ -91,6 +95,9 @@ func (a *app) requestQuit() {
 			return
 		}
 		summary.Set(fmt.Sprintf(a.tr("退出 Hoptern？\n活动终端 %d · 未完成传输 %d · 运行映射 %d · 未上传副本 %d\n传输断点和编辑副本将保留，重启后需手动恢复。", "Quit Hoptern?\nActive terminals %d · Unfinished transfers %d\nRunning mappings %d · Pending edit copies %d\nCheckpoints and copies stay on disk for manual recovery."), q.terminals, q.transfers, q.mappings, q.edits))
+		if q.updateDownload {
+			summary.Set(summary.Peek() + a.tr("\n退出将取消更新下载并清理未完成的文件。", "\nQuitting cancels the update download and removes the partial file."))
+		}
 	}
 	if len(names) == 0 {
 		finish(nil)

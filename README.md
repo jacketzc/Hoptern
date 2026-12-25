@@ -4,18 +4,18 @@
 
 Hoptern is a lightweight desktop SSH workspace built with Go, MyGo Native UI and libghostty-vt. It supports saved connections, password, private key, SSH Agent and keyboard-interactive authentication, host fingerprint confirmation, independent terminal tabs, TCP port mappings and SFTP transfers.
 
-## Install 0.1.1
+## Install 0.1.2
 
-Hoptern 0.1.1 targets Ubuntu 24.04 LTS and 26.04 on amd64 (GTK 4.14+) and Windows 11 x64.
+Hoptern 0.1.2 targets Ubuntu 24.04 LTS and 26.04 on amd64 (GTK 4.14+) and Windows 11 x64.
 
-Once 0.1.1 is published, download the four packages below and `SHA256SUMS` from the same [GitHub release](https://github.com/jacketzc/Hoptern/releases). To verify a build before publication, sign in to GitHub and check the commit SHA. For a successful [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) run, extract **Hoptern-packages**. For PR testing, extract **packages-linux** and **packages-windows** from the same [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) run into separate folders. Each manifest covers the packages inside its Actions archive.
+Once 0.1.2 is published, download the four packages below and `SHA256SUMS` from the same [GitHub release](https://github.com/jacketzc/Hoptern/releases). To verify a build before publication, sign in to GitHub and check the commit SHA. For a successful [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) run, extract **Hoptern-packages**. For PR testing, extract **packages-linux** and **packages-windows** from the same [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) run into separate folders. Each manifest covers the packages inside its Actions archive.
 
 | File | Use |
 | --- | --- |
-| `hoptern_0.1.1_amd64.deb` | Run `sudo apt install ./hoptern_0.1.1_amd64.deb`, then open Hoptern from Applications or run `hoptern`. |
-| `hoptern-0.1.1-linux-amd64.tar.gz` | Extract with `tar -xzf hoptern-0.1.1-linux-amd64.tar.gz`, enter the extracted folder and run `./hoptern`. |
-| `Hoptern-0.1.1-x64-Setup.exe` | Install for the current user. The installer creates a Start menu entry and offers a desktop shortcut. On the final page, leave **Launch Hoptern** checked to open the app when you click **Finish**. Silent installs skip this step. |
-| `Hoptern-0.1.1-windows-x64.zip` | Extract all files to a new folder and run `Hoptern.exe`. |
+| `hoptern_0.1.2_amd64.deb` | Run `sudo apt install ./hoptern_0.1.2_amd64.deb`, then open Hoptern from Applications or run `hoptern`. |
+| `hoptern-0.1.2-linux-amd64.tar.gz` | Extract with `tar -xzf hoptern-0.1.2-linux-amd64.tar.gz`, enter the extracted folder and run `./hoptern`. |
+| `Hoptern-0.1.2-x64-Setup.exe` | Install for the current user. The installer creates a Start menu entry and offers a desktop shortcut. On the final page, leave **Launch Hoptern** checked to open the app when you click **Finish**. Silent installs skip this step. |
+| `Hoptern-0.1.2-windows-x64.zip` | Extract all files to a new folder and run `Hoptern.exe`. |
 
 Verify the download **before** installing or extracting the inner packages. Run `sha256sum -c SHA256SUMS` on Linux or the following in PowerShell from the directory containing the manifest.
 
@@ -26,13 +26,19 @@ Get-Content SHA256SUMS | ForEach-Object {
 }
 ```
 
-Keep the program beside `libghostty-vt.so` or `ghostty-vt.dll`. The inner `SHA256SUMS` covers the program, library and `LICENSES.txt`. The application verifies the library at startup. See the [build guide](docs/DEVELOPMENT.md#build) for source builds and third-party notices. There is no automatic update or code-signing step.
+Keep the program beside `libghostty-vt.so` or `ghostty-vt.dll`. The inner `SHA256SUMS` covers the program, library, `hoptern.package` and `LICENSES.txt`. The application verifies the library at startup. See the [build guide](docs/DEVELOPMENT.md#build) for source builds and third-party notices.
 
 Windows Setup checks the selected installation folder. If prompted, save your work, quit Hoptern from the notification area and click Retry. You can also cancel and install later.
 
 **Upgrade and removal.** Quit fully, including the tray, before installing a newer package or switching portable folders. All editions use the same [user directories](docs/DEVELOPMENT.md#local-data). Back them up first. Remove the DEB with `sudo apt remove hoptern`, use Windows Settings → Apps → Installed apps, or remove only the extracted program files. Uninstall leaves profiles, trust, vault entries, checkpoints, logs and edits in place. For explicit cleanup, first save unuploaded copies from `edits`, resolve transfers and clear saved secrets in the profile editor. Quit and review the linked directories before manually removing only the Hoptern files you no longer need. A JSON export alone cannot restore that data.
 
 [Workspace](docs/images/workspace-linux.png) · [Port mappings](docs/images/mappings-linux.png) — Linux candidate on a virtual display with synthetic profiles.
+
+## Check for updates
+
+Upgrade from 0.1.1 manually. Starting with 0.1.2, release packages check GitHub anonymously for a newer stable release about five seconds after startup and at most once every 24 hours, including while in the tray. Disable automatic checks in **Settings → General** or check manually via **Help → Check for updates**. Click the status bar version when an update is available to view details, defer for 24 hours or skip that version.
+
+Confirm the installed or portable format before starting the download. Closing the details or hiding to the tray lets it continue. Hoptern checks the size and SHA-256. Digests from the same source verify integrity and cannot replace an independent signature. If verification fails or the Linux cache filesystem lacks anonymous temporary files or birth times, visit the official release page. Open the download folder, save your work and quit fully. Run the installer yourself or extract to a fresh directory. Hoptern never runs the downloaded file.
 
 ## First connection
 
@@ -49,11 +55,16 @@ The app stores profiles, preferences and host trust under the user configuration
 - Test uses the current editor values and a fresh SSH connection. Verify host keys for the jump and destination separately. Testing never opens a shell. On the Basic tab, choose Direct or select Jump host and pick a saved direct profile. On the Advanced tab, enter timeout and keepalive intervals in seconds. Blank fields and zero inherit global settings, initially a 15 second timeout and no keepalive. Preview fonts and colors on the Terminal tab.
 - Choose an existing Agent identity by SHA256 fingerprint or use interactive prompts. Agent forwarding is disabled. Passwords and key passphrases are session inputs unless you explicitly remember them while saving a profile. Saving requires Windows Credential Manager or an unlocked Linux Secret Service. Windows uses the local OpenSSH Agent pipe. If a credential cannot be retrieved, enter it for this session. If the Agent is unavailable, select another authentication method explicitly. Clear or replace a saved value from the editor. No plaintext fallback is used.
 - Configure algorithm order under Settings → SSH or override individual groups in a profile. Legacy choices require per-profile opt-in. See the tab menu for negotiated details. Existing sessions keep their connection settings.
-- Ctrl+Shift+F searches the active screen and loaded scrollback (10 MiB budget). Enter and Shift+Enter move between matches. Aa uses exact case within rendered rows. Esc returns to the terminal. Drag tabs to reorder. The tab menu includes rename and close actions. Settings includes keyboard shortcuts, Ctrl+K behavior, terminal font, line height, color, selection and right-click preferences.
+- Switch between Islands (the default on first launch or upgrade) and Classic in **Settings → General** while sessions stay open. Right-click a saved group and choose **New connection** to start with its full path. Edit the path as needed. Saving selects the new connection. Connect separately.
+- In a local or SSH terminal, press Enter or Shift+Enter to copy the current local selection. Both shortcuts work with keypad Enter. Disable this default in **Settings → Terminal**. When tmux captures the mouse, hold Shift while dragging to select locally. Without a local selection, both keys go to the terminal. Clipboard failures may be undetectable.
+- Each terminal has a 10 MiB scrollback budget by default. Enter a whole number from 1 to 500 MiB in terminal settings. Larger budgets can increase memory use. Changes apply to new and reconnected terminals.
+- Ctrl+Shift+F searches the active screen and loaded scrollback. Enter and Shift+Enter move between matches. Aa uses exact case within rendered rows. Esc returns to the terminal. Drag tabs to reorder. The tab menu includes rename and close actions. Settings includes keyboard shortcuts, Ctrl+K behavior, terminal font, line height, color, selection and right-click preferences.
 
 Opening an M1 configuration preserves IDs and settings. Once saved in version 2, use a separate configuration directory for older binaries.
 
 ## Backups and desktop preferences
+
+Plain and encrypted backups include the layout style, Enter copy preference and history budget when you export preferences. Only importing preferences applies these values. Missing fields retain local values. Window geometry and update settings stay on this device. Older clients may reject new backups.
 
 Choose **File → Export backup** or right-click a saved connection, batch selection or group. Search by name, host or user. Required jump hosts are listed separately. Preferences are optional. Save outside the active configuration and data folders.
 
@@ -99,7 +110,9 @@ An ordinary transfer starts by streaming into a separate temporary file and coun
 
 Cancel keeps partial files by default. For a single file still transferring, you can request removal of verified temporary files in the cancel dialog. Check the resulting status. If ownership is uncertain or the connection drops, cleanup stops. Offline, paused, batch and committing tasks do not offer removal. Resumed uploads also retain temporary files because the original creation handle is no longer open.
 
-New file and directory uploads work without hard links. Ordinary uploads use standard SFTP rename and relies on the server rejecting an existing destination. Servers that allow replacement leave a race between the final check and rename. SFTP cannot reliably restrict replacement to the approved object. For upload conflicts, rename the incoming file, skip it or cancel. Downloads can replace a checked regular file with confirmation. Batch decisions default to off. Only the original task can resume after identity, source, staging and both prefix checks.
+New file and directory uploads work without hard links. Ordinary uploads use standard SFTP rename and rely on the server rejecting an existing destination. Servers that allow replacement leave a race between the final check and rename. Downloads can replace a checked regular file with confirmation. Batch decisions default to off. Only the original task can resume after identity, source, staging and both prefix checks.
+
+When an upload conflicts, Hoptern opens the conflict dialog automatically on the matching SFTP tab or the Transfers page. Choose rename, skip or cancel, or close the dialog and double-click the task later. **Overwrite file** requires regular files on both ends and server support for `posix-rename@openssh.com`. Check the host and paths before confirming again. Batch consent applies only to this batch and route and expires on restart. Changed targets require fresh approval. Replacement destroys the original content and preserves ordinary rwx bits only. Special bits are cleared and ownership, group, ACLs, extended attributes and hard links may change. Another writer can still race the final check and path-based replacement. After disconnection, leave staging files intact while the result is uncertain.
 
 With focus in a file list, Enter opens the current row, Backspace goes up and Alt+Left or Alt+Right walks history. Ctrl+A selects visible rows, Ctrl+L edits the address, Ctrl+Shift+N creates a folder, F2 renames and Delete asks for confirmation. Esc leaves address or filter editing. Outside file lists Ctrl+Shift+N keeps its connection shortcut.
 

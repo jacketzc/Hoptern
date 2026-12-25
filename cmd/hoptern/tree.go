@@ -144,7 +144,7 @@ func (a *app) groupDrop(from draggedGroup, index int) {
 // regular group. It is always first and exposes only a refresh action.
 func (a *app) sshConfigGroup() {
 	folded := a.sshConfigFolded
-	ui.Row().Style(s.Height(28), s.Width(s.Fill), s.PaddingLeft(4), s.Gap(5), s.Align(s.Center), s.Hover(s.Background(bar))).OnClick(func() {
+	ui.Row().Style(s.Height(treeRowHeight), s.Width(s.Fill), s.PaddingLeft(4), s.Gap(5), s.Align(s.Center), s.Hover(s.Background(bar))).OnClick(func() {
 		a.sshConfigFolded = !a.sshConfigFolded
 		bump(a.treeRev)
 	}).ContextMenu(func(m *ui.Menu) {
@@ -168,7 +168,7 @@ func (a *app) sshConfigGroup() {
 func (a *app) recentGroup() {
 	title := a.tr("最近连接", "Recent")
 	ui.ButtonBase().Label(title).Style(
-		s.Height(28), s.Width(s.Fill), s.PaddingLeft(4), s.Gap(5), s.Justify(s.Start),
+		s.Height(treeRowHeight), s.Width(s.Fill), s.PaddingLeft(4), s.Gap(5), s.Justify(s.Start),
 		s.Hover(s.Background(bar)), s.Focused(s.Background(bar)),
 	).OnClick(func() { a.recentExpanded.Set(!a.recentExpanded.Peek()) }).ContextMenu(func(m *ui.Menu) {
 		m.Item(a.tr("清空最近", "Clear recent")).OnClick(func() {
@@ -220,7 +220,7 @@ func (a *app) treeContents() {
 	}
 	a.sshConfigGroup()
 	if slices.ContainsFunc(a.data.Profiles, func(p profile.Profile) bool { return p.Favorite }) {
-		ui.Row().Style(s.Height(28), s.Align(s.Center), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Height(treeRowHeight), s.Align(s.Center), s.Gap(6)).Children(func() {
 			icon("star", 16)
 			ui.Text(a.tr("收藏", "Favorites")).Style(s.FontWeight(s.Bold))
 		})
@@ -241,12 +241,15 @@ func (a *app) treeContents() {
 			if path[:max(0, cut)] != parent {
 				continue
 			}
-			ui.Row().Style(s.Height(28), s.Width(s.Fill), s.PaddingLeft(4+12*depth), s.Gap(5), s.Align(s.Center), s.Hover(s.Background(bar))).Drag(draggedGroup(path)).OnDrop(func(v draggedGroup, _ ui.Point) { a.groupDrop(v, i) }).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, path, "") }).OnClick(func() {
+			ui.Row().Style(s.Height(treeRowHeight), s.Width(s.Fill), s.PaddingLeft(4+12*depth), s.Gap(5), s.Align(s.Center), s.Hover(s.Background(bar))).Drag(draggedGroup(path)).OnDrop(func(v draggedGroup, _ ui.Point) { a.groupDrop(v, i) }).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, path, "") }).OnClick(func() {
 				list := slices.Clone(a.data.Groups)
 				list[i].Folded = !g.Folded
 				a.data.Groups = list
 				a.save()
 			}).ContextMenu(func(m *ui.Menu) {
+				m.Item(a.tr("新建连接…", "New connection…")).OnClick(func() {
+					a.editProfile(profile.Profile{Group: path}, profileEditorOptions{revealOnSave: true})
+				})
 				m.Item(a.tr("新建子组", "New subgroup")).OnClick(func() { a.groupDialog("", path+"/") })
 				m.Item(a.tr("重命名或移动", "Rename or move")).OnClick(func() { a.groupDialog(path, path) })
 				m.Item(a.tr("导出分组…", "Export group…")).OnClick(func() { a.exportSelection(nil, path) })

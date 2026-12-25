@@ -7,12 +7,25 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/jacketzc/Hoptern"
 	"github.com/jacketzc/Hoptern/assets"
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
 
 func pair(light, dark string) s.Color { return s.LightDark(s.Hex(light), s.Hex(dark)) }
+
+// Workspace dimensions are DIPs on both desktops.
+const (
+	layoutIslands       = "Islands"
+	layoutClassic       = "Classic"
+	islandGap           = 6
+	islandRadius        = 8
+	toolbarWidth        = 44
+	defaultSidebarWidth = 248
+	tabHeight           = 34
+	statusHeight        = 24
+	treeRowHeight       = 28
+	controlRadius       = 4
+)
 
 var (
 	bg       = pair("#FAFBFC", "#181B20")
@@ -44,13 +57,13 @@ func icon(name string, n int) ui.Element {
 }
 
 func tool(name, label string, n int, click func()) {
-	ui.Box().Style(s.Width(n+12), s.Height(n+12), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Tooltip(label).OnClick(click).Children(func() { icon(name, n) })
+	ui.Box().Style(s.Width(n+12), s.Height(n+12), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer), s.NoShrink(true)).Label(label).Tooltip(label).OnClick(click).Children(func() { icon(name, n) })
 }
 
 // activeTool shows a pressed background while its state is true.
 func activeTool(name, label string, n int, active *ui.Signal[bool], click func()) {
 	ui.Box().Style(
-		s.Width(n+12), s.Height(n+12), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+		s.Width(n+12), s.Height(n+12), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius),
 		s.Background(s.Transparent), s.Hover(s.Background(selected)), s.Checked(s.Background(selected)),
 		s.Cursor(s.CursorPointer), s.NoShrink(true),
 	).Label(label).Checked(active).Tooltip(label).OnClick(click).Children(func() { icon(name, n) })
@@ -58,18 +71,20 @@ func activeTool(name, label string, n int, active *ui.Signal[bool], click func()
 
 func (a *app) mount() {
 	a.c = ui.Current()
+	a.terminalEnter.watchWindow(a.c)
 	a.watchQueue()
 	layout := a.data.Layout
 	if !a.data.Settings.RestoreWindow {
 		layout = profile.Layout{}
 	}
 	if layout.SidebarWidth < 190 || layout.SidebarWidth > 2000 {
-		layout.SidebarWidth = 248
+		layout.SidebarWidth = defaultSidebarWidth
 	}
 	if layout.FileSplit < 1 || layout.FileSplit > 99 {
 		layout.FileSplit = 50
 	}
 	a.sidebar = ui.NewSignal(!layout.SidebarHidden)
+	a.islands = ui.NewSignal(false)
 	a.sidebarWidth = ui.NewSignal(layout.SidebarWidth)
 	a.fileSplit = ui.NewSignal(layout.FileSplit)
 	a.modal = ui.NewSignal(false)
@@ -80,6 +95,7 @@ func (a *app) mount() {
 	a.query = ui.NewSignal("")
 	a.quick = ui.NewSignal("")
 	a.notice = ui.NewSignal(message{})
+	a.initUpdates()
 	a.probing = ui.NewSignal(false)
 	a.revision = ui.NewSignal(0)
 	a.treeRev = ui.NewSignal(0)
@@ -95,7 +111,6 @@ func (a *app) mount() {
 	if n := a.pendingTasks(""); n > 0 {
 		a.notice.Set(message{text: fmt.Sprintf(a.tr("传输页有 %d 项待处理", "%d pending in Transfers"), n)})
 	}
-	width := a.sidebarWidth
 	ui.Themed(func() *ui.Theme {
 		if t := a.theme.Get(); t != nil {
 			return t
@@ -105,8 +120,9 @@ func (a *app) mount() {
 		a.windowShortcuts()
 		ui.DynamicOn(a.language.Get, func(string) {
 			a.menus()
-			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(44), s.Height(s.Fill), s.Background(bar), s.PaddingY(8), s.Gap(12), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.When(a.islands.Get, s.Background(bar), s.PaddingY(islandGap), s.PaddingRight(islandGap))).Children(func() {
+				ui.Column().KeepFocus().Style(s.Width(toolbarWidth), s.NoShrink(true), s.Height(s.Fill), s.Background(bar), s.PaddingY(8), s.Gap(12), s.Align(s.Center),
+					s.When(func() bool { return a.c.Size().Get().Height < 300 }, s.Gap(4), s.PaddingY(4))).Children(func() {
 					icon("hoptern", 28).Tooltip("Hoptern")
 					activeTool("server", a.tr("连接", "Connections"), 20, a.sidebar, func() { a.sidebar.Set(!a.sidebar.Peek()) })
 					tool("network", a.mappingTitle(), 20, func() { a.openMappings("") })
@@ -114,13 +130,31 @@ func (a *app) mount() {
 					ui.Box().Style(s.Grow(1))
 					tool("settings", a.tr("设置", "Settings"), 20, a.settings)
 				})
-				ui.Show(a.sidebar, func() {
-					ui.Split(width, a.tree, a.workspace).Limits(ui.SplitLimits{FirstMin: 190, SecondMin: 220}).Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill))
-				}, a.workspace)
+				a.workspaceSplit()
 			})
 			a.status()
 		})
 		a.dialogHost()
+	})
+}
+
+func (a *app) workspaceSplit() {
+	// Keep both panes mounted, including the terminal's input client, find
+	// bar and tree scroll container. Gap retains the native splitter handle.
+	split := ui.Split(a.sidebarWidth, a.tree, a.workspace).
+		Collapsed(func() bool { return !a.sidebar.Get() })
+	// Classic exposes one DIP of the usual divider color between the panes.
+	split.Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
+		s.Background(s.Palette.Border), s.When(a.islands.Get, s.Background(bar)))
+	size := split.Size()
+	ui.Effect(func() {
+		gap := float32(1)
+		if a.islands.Get() {
+			gap = islandGap
+		}
+		// At high zoom, let the tree yield before clipping the workspace.
+		minTree := min(float32(190), max(0, size.Get().Width-gap-220))
+		split.Gap(gap).Limits(ui.SplitLimits{FirstMin: minTree, SecondMin: 220})
 	})
 }
 
@@ -136,9 +170,11 @@ func (a *app) quickConnect() {
 }
 
 func (a *app) tree() {
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(side), s.Gap(8), s.PaddingX(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(side), s.Gap(8), s.PaddingX(8),
+		s.When(func() bool { return a.c.Size().Get().Width < 470 }, s.PaddingX(6)),
+		s.When(a.islands.Get, s.Radius(islandRadius), s.Overflow(s.Clip))).Children(func() {
 		ui.Row().Style(s.Height(36), s.Align(s.Center)).Children(func() {
-			ui.Text(a.tr("连接", "Connections")).Style(s.FontWeight(s.Bold), s.Grow(1))
+			ui.Text(a.tr("连接", "Connections")).Style(s.FontWeight(s.Bold), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 			tool("folder-plus", a.tr("新建分组", "New group"), 16, func() { a.groupDialog("", "") })
 			tool("plus", a.tr("新建连接", "New connection"), 16, func() { a.editor(profile.Profile{}) })
 			ui.Dynamic(func() {
@@ -171,7 +207,7 @@ func (a *app) remove(p profile.Profile) {
 // secrets are never carried over.
 func (a *app) cloneProfile(p profile.Profile) {
 	q := a.profileCopy(p)
-	a.editProfile(q, p.JumpID != "" && q.JumpID == "")
+	a.editProfile(q, profileEditorOptions{removedJump: p.JumpID != "" && q.JumpID == ""})
 }
 
 func (a *app) profileCopy(p profile.Profile) profile.Profile {
@@ -195,9 +231,13 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 	row := treeRow{p.ID, source}
 	open := func() { a.open(p, nil) }
 	item := ui.Row().Role(ui.RoleOption).Checked(func() bool { return a.selectedRow.Get() == row }).Style(
-		s.Height(28), s.Width(s.Fill), s.PaddingRight(7), s.Align(s.Center), s.Gap(6), s.Radius(4),
+		s.Height(treeRowHeight), s.Width(s.Fill), s.PaddingRight(7), s.Align(s.Center), s.Gap(6), s.Radius(controlRadius),
 		s.Background(side), s.Hover(s.Background(bar)), s.Checked(s.Background(selected)),
 	)
+	if source == treeProfile && p.ID == a.revealProfileID && p.ID != "" {
+		a.revealProfileID = ""
+		item.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, NearestContainer: true})
+	}
 	if source != treeSSHConfig {
 		item = item.Drag(draggedProfile(p.ID)).OnDrop(func(v draggedProfile, _ ui.Point) { a.profileDrop(v, p.Group, p.ID) })
 	}
@@ -258,7 +298,9 @@ func (a *app) node(p profile.Profile, depth int, source treeSource) {
 				}
 			}
 			return false
-		}, func() { ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(4), s.Background(success)) })
+		}, func() {
+			ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(controlRadius), s.Background(success))
+		})
 	})
 }
 
@@ -305,11 +347,11 @@ func (a *app) tabStrip() {
 }
 
 func (a *app) menuTool(name, label string) ui.Element {
-	return ui.Themed(a.menuTheme).Style(s.Background(s.Transparent), s.TextColor(fg), s.Width(28), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected))).Tooltip(label).Children(func() { icon(name, 16) })
+	return ui.Themed(a.menuTheme).Style(s.Background(s.Transparent), s.TextColor(fg), s.Width(28), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected))).Tooltip(label).Children(func() { icon(name, 16) })
 }
 
 func (a *app) tabButton(t *tab, position int, width float32, active, divider bool) {
-	row := ui.Row().Style(s.Width(s.Px(width)), s.Height(34), s.Align(s.Center), s.Overflow(s.Clip))
+	row := ui.Row().Style(s.Width(s.Px(width)), s.Height(tabHeight), s.Align(s.Center), s.Overflow(s.Clip))
 	if active {
 		row.Style(s.Background(s.Palette.Background), s.BorderWidth(2, 0, 0, 0), s.BorderColor(accent))
 	} else {
@@ -391,7 +433,7 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 					}
 					middleClose(e)
 				}
-				ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(4), s.Hover(s.Background(selected))).Focusable().Label(a.tr("关闭标签", "Close tab")).OnPointer(closePointer).Tooltip(a.tr("关闭标签", "Close tab")).OnClick(func() {
+				ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected))).Focusable().Label(a.tr("关闭标签", "Close tab")).OnPointer(closePointer).Tooltip(a.tr("关闭标签", "Close tab")).OnClick(func() {
 					if !blockClick {
 						a.closeTab(t)
 					}
@@ -411,8 +453,9 @@ func (a *app) tabButton(t *tab, position int, width float32, active, divider boo
 }
 
 func (a *app) workspace() {
-	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(bg)).Children(func() {
-		ui.Row().Style(s.Height(34), s.Align(s.Center), s.Background(bar), s.Width(s.Fill), s.BorderColor(border)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(bg),
+		s.When(a.islands.Get, s.Radius(islandRadius), s.Overflow(s.Clip))).Children(func() {
+		ui.Row().Style(s.Height(tabHeight), s.NoShrink(true), s.Align(s.Center), s.Background(bar), s.When(a.islands.Get, s.Background(side)), s.Width(s.Fill), s.BorderColor(border)).Children(func() {
 			a.tabStrip()
 			ui.Box().Style(s.Width(1), s.Height(18), s.MarginX(6), s.Background(border), s.NoShrink(true))
 			ui.Dynamic(func() {
@@ -446,23 +489,15 @@ func (a *app) workspace() {
 				a.welcome()
 				return
 			}
-			if t.files != nil {
-				t.view = a.fileView(t)
-				return
-			}
-			if t.mappingFilter != nil {
-				t.view = a.mappingPage(t)
-				return
-			}
-			if t.globalQueue() {
-				t.view = a.transfersView(t)
+			if t.files != nil || t.mappingFilter != nil || t.globalQueue() {
+				a.workspacePage(t)
 				return
 			}
 			if t.term != nil {
 				// Handle workspace keys before the terminal records a pending key.
 				// A tab switch may deliver the release to a different view.
 				a.findBar(t)
-				t.view = terminal.View(t.term).OnKey(func(e ui.KeyEvent) bool { return a.shortcut(e.Mods, e.Key) }).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+				t.view = a.terminalView(t).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
 				a.terminalMenu(t)
 				t.view.Focus()
 			} else {
@@ -475,8 +510,26 @@ func (a *app) workspace() {
 	})
 }
 
+// On short windows at high zoom, keep the page controls and at least one
+// row of both file lists reachable. Terminals always size to the live grid.
+func (a *app) workspacePage(t *tab) {
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll)).Children(func() {
+		switch {
+		case t.files != nil:
+			t.view = a.fileView(t).Style(s.MinHeight(400))
+		case t.mappingFilter != nil:
+			t.view = a.mappingPage(t).Style(s.MinHeight(300))
+		default:
+			t.view = a.transfersView(t).Style(s.MinHeight(240))
+		}
+	})
+}
+
 func (a *app) welcome() {
-	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
+	// Center within the scroll viewport itself. A nested growing column
+	// would get unbounded height and size only to its contents.
+	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Overflow(s.Scroll),
+		s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
 		icon("hoptern", 64)
 		ui.Text("Hoptern").Style(s.FontWeight(s.Bold), s.FontSize(26))
 		ui.Text("Lightweight SSH Workspace").Style(s.TextColor(muted))
@@ -489,11 +542,11 @@ func (a *app) welcome() {
 }
 
 func (a *app) status() {
-	ui.Row().Style(s.Height(24), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.PaddingX(10), s.Gap(10), s.FontSize(12), s.Background(bar)).Children(func() {
+	ui.Row().Style(s.Height(statusHeight), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.PaddingX(10), s.Gap(10), s.FontSize(12), s.Background(bar)).Children(func() {
 		ui.Text(func() string {
 			t := a.current.Get()
 			if t == nil {
-				return "Hoptern   ·   v" + hoptern.Version()
+				return "Hoptern"
 			}
 			if t.local != nil || t.mappingFilter != nil || t.globalQueue() {
 				return t.state.Get()
@@ -514,6 +567,7 @@ func (a *app) status() {
 				}
 			})
 		})
+		a.updateStatus()
 		messageText(a.notice).Style(s.MaxWidth(s.Percent(55)), s.SingleLine(true)).OnClick(func() {
 			a.notice.Set(message{})
 		})

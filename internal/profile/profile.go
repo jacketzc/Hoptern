@@ -31,6 +31,9 @@ type Profile struct {
 }
 
 type Settings struct {
+	EnterCopy                                bool
+	HistoryMiB                               int
+	WorkspaceLayout                          string
 	RestoreWindow, Tray, HideOnClose         bool
 	ShowHidden, DoubleClickEdit              bool
 	FileLocalDir, FileRemoteDir, Editor      string
@@ -47,6 +50,24 @@ type Settings struct {
 	Language, Theme                          string
 	Zoom, Points                             int
 }
+
+// encoding/json otherwise treats null as absent for both seeded scalars
+// and optional pointers. Check only the three fields that default on absence.
+type nonNullPreference struct{}
+
+func (*nonNullPreference) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		return Invalid
+	}
+	return nil
+}
+
+type preferenceCheck struct {
+	EnterCopy, HistoryMiB, WorkspaceLayout nonNullPreference
+}
+
+func validHistory(n int) bool      { return n >= 1 && n <= 500 }
+func validLayout(name string) bool { return name == "Islands" || name == "Classic" }
 
 func (s Settings) ValidExperience() bool {
 	return s.GlobalTransfers >= 1 && s.GlobalTransfers <= 64 && s.HostTransfers >= 1 && s.HostTransfers <= 64 && s.RateLimit >= 0 && (s.Notifications == "batch" || s.Notifications == "file" || s.Notifications == "off")
@@ -161,6 +182,7 @@ func (d Data) With(p Profile, remove bool) Data {
 func Load(dir string) (Data, *os.File, error) {
 	const trayDefault = runtime.GOOS == "windows"
 	d := Data{Version: 2, Settings: Settings{
+		EnterCopy: true, HistoryMiB: 10, WorkspaceLayout: "Islands",
 		Zoom: 100, Points: 12, RestoreWindow: true, Tray: trayDefault, HideOnClose: trayDefault,
 		GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch",
 	}}
@@ -194,6 +216,9 @@ func Load(dir string) (Data, *os.File, error) {
 	if e == nil {
 		var saved Data
 		// Pre-fill only new fields. Missing legacy dimensions still fail validation.
+		saved.Settings.EnterCopy = d.Settings.EnterCopy
+		saved.Settings.HistoryMiB = d.Settings.HistoryMiB
+		saved.Settings.WorkspaceLayout = d.Settings.WorkspaceLayout
 		saved.Settings.RestoreWindow = true
 		saved.Settings.Tray = trayDefault
 		// Only default a missing hide preference when the tray is enabled.
@@ -208,6 +233,9 @@ func Load(dir string) (Data, *os.File, error) {
 		input.Data, input.Settings.Settings = &saved, &saved.Settings
 		e = json.Unmarshal(b, &input)
 		if e == nil {
+			e = json.Unmarshal(b, &struct{ Settings preferenceCheck }{})
+		}
+		if e == nil {
 			saved.Settings.HideOnClose = trayDefault && saved.Settings.Tray
 			if input.Settings.HideOnClose != nil {
 				saved.Settings.HideOnClose = *input.Settings.HideOnClose
@@ -217,7 +245,8 @@ func Load(dir string) (Data, *os.File, error) {
 				saved.LegacyRate = true
 			}
 			seen := map[string]bool{}
-			if !saved.Settings.ValidExperience() || (saved.Version != 1 && saved.Version != 2) || saved.Settings.Zoom < 75 || saved.Settings.Zoom > 200 || saved.Settings.Points < 8 || saved.Settings.Points > 32 {
+			if !validHistory(saved.Settings.HistoryMiB) || !validLayout(saved.Settings.WorkspaceLayout) ||
+				!saved.Settings.ValidExperience() || (saved.Version != 1 && saved.Version != 2) || saved.Settings.Zoom < 75 || saved.Settings.Zoom > 200 || saved.Settings.Points < 8 || saved.Settings.Points > 32 {
 				e = Invalid
 			}
 			for _, p := range saved.Profiles {

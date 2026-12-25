@@ -31,6 +31,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#PayloadDir}\Hoptern.exe"; Flags: dontcopy
 Source: "{#PayloadDir}\ghostty-vt.dll"; Flags: dontcopy
 Source: "{#PayloadDir}\LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\hoptern.package"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\SHA256SUMS"; DestDir: "{app}"; Flags: ignoreversion
 
 [UninstallDelete]

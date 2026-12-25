@@ -180,6 +180,7 @@ func (a *app) settings() {
 	a.checkTray()
 	pref := a.data.Settings
 	restore, tray, hide := ui.NewSignal(pref.RestoreWindow), ui.NewSignal(pref.Tray), ui.NewSignal(pref.HideOnClose)
+	autoUpdates := ui.NewSignal(a.updates.client.Automatic())
 	local, remoteDir, editor := ui.NewSignal(pref.FileLocalDir), ui.NewSignal(pref.FileRemoteDir), ui.NewSignal(pref.Editor)
 	hidden, edit := ui.NewSignal(pref.ShowHidden), ui.NewSignal(pref.DoubleClickEdit)
 	global, host, rate := number(pref.GlobalTransfers), number(pref.HostTransfers), ui.NewSignal(strconv.FormatInt(pref.RateLimit, 10))
@@ -189,6 +190,10 @@ func (a *app) settings() {
 	lang := ui.NewSignal(map[bool]string{true: "中文", false: "English"}[pref.Language == "zh"])
 	themes := a.themeLabels()
 	theme := ui.NewSignal(themes[a.themeIndex()])
+	layout := ui.NewSignal(layoutIslands)
+	if pref.WorkspaceLayout == layoutClassic {
+		layout.Set(layoutClassic)
+	}
 	zoom, points := number(pref.Zoom), number(pref.Points)
 	args := ui.NewSignal("")
 	if len(pref.LocalArgs) > 0 {
@@ -197,6 +202,7 @@ func (a *app) settings() {
 	}
 	shell, dir := ui.NewSignal(pref.LocalShell), ui.NewSignal(pref.LocalDir)
 	copySel, right, ctrlK := ui.NewSignal(pref.CopySelection), ui.NewSignal(pref.RightPaste), ui.NewSignal(pref.TerminalCtrlK)
+	enterCopy, history := ui.NewSignal(pref.EnterCopy), number(pref.HistoryMiB)
 	timeout, keepalive := optionalNumber(pref.Timeout), optionalNumber(pref.Keepalive)
 	term := terminalForm(pref.Terminal)
 	alg := algorithms(pref.Algorithms, false)
@@ -216,6 +222,7 @@ func (a *app) settings() {
 					options []string
 				}{
 					{a.tr("语言", "Language"), lang, []string{"中文", "English"}}, {a.tr("界面主题", "Theme"), theme, themes},
+					{a.tr("工作区布局", "Workspace layout"), layout, []string{layoutIslands, layoutClassic}},
 					{a.tr("界面缩放 %", "UI zoom %"), zoom, []string{"75", "90", "100", "110", "125", "150", "175", "200"}},
 				} {
 					formRow(item.label, func() { ui.Select(item.v, item.options).Style(formControl(), s.Width(s.Fill)) })
@@ -223,6 +230,9 @@ func (a *app) settings() {
 				formRuleLine()
 				formRow("", func() {
 					ui.Checkbox(restore, a.tr("启动时恢复窗口和布局", "Restore window and layout on startup"))
+				})
+				formRow("", func() {
+					ui.Checkbox(autoUpdates, a.tr("在此设备上自动检查 GitHub 更新", "Automatically check GitHub for updates on this device"))
 				})
 				ui.Dynamic(func() {
 					enabled := a.traySupported()
@@ -243,6 +253,10 @@ func (a *app) settings() {
 					ui.Text("pt").Style(s.TextColor(formHint))
 				})
 				a.terminalEditor(term, points)
+				a.historyField(history)
+				formRow("", func() {
+					ui.Checkbox(enterCopy, a.tr("按 Enter 或 Shift+Enter 复制选中文本", "Copy selection with Enter or Shift+Enter"))
+				})
 				formRow("", func() { ui.Checkbox(copySel, a.tr("选中即复制", "Copy on selection")) })
 				formRow("", func() { ui.Checkbox(right, a.tr("右键粘贴", "Right click to paste")) })
 			case 2:
@@ -322,6 +336,13 @@ func (a *app) settings() {
 					return
 				}
 				var ok bool
+				pref.HistoryMiB, ok = parseHistoryMiB(history.Peek())
+				if !ok {
+					page.Set(1)
+					problem.Set(a.tr("滚动历史须为 1–500 MiB 的整数", "Use a whole number from 1 to 500 MiB for scrollback"))
+					return
+				}
+				pref.EnterCopy = enterCopy.Peek()
 				pref.Terminal, ok = term.read()
 				if !ok {
 					problem.Set(a.tr("请检查行高", "Check line height"))
@@ -337,8 +358,16 @@ func (a *app) settings() {
 				pref.CopySelection, pref.RightPaste, pref.TerminalCtrlK = copySel.Peek(), right.Peek(), ctrlK.Peek()
 				pref.Language = map[bool]string{true: "zh", false: "en"}[lang.Peek() == "中文"]
 				pref.Theme = themeModes[max(0, slices.Index(themes, theme.Peek()))]
+				pref.WorkspaceLayout = layout.Peek()
 				pref.Zoom, _ = strconv.Atoi(zoom.Peek())
 				pref.Points, _ = strconv.Atoi(points.Peek())
+				if autoUpdates.Peek() != a.updates.client.Automatic() {
+					if err := a.updates.client.SetAutomatic(autoUpdates.Peek()); err != nil {
+						problem.Set(a.updateError(err))
+						return
+					}
+					a.refreshUpdateNotice()
+				}
 				for _, t := range a.tabs {
 					if pref.Points != a.data.Settings.Points && t.p.Terminal.Points == 0 {
 						t.points = pref.Points

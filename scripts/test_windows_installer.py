@@ -246,7 +246,7 @@ class InstallerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp, "synthetic payload")
             dist.mkdir()
-            for name in (*IMAGES, "LICENSES.txt", "SHA256SUMS"):
+            for name in (*IMAGES, "LICENSES.txt", "hoptern.package", "SHA256SUMS"):
                 (dist / name).write_bytes(name.encode("ascii"))
             compile_installer(dist, Path(tmp, "fixture.exe"), "0.0.0-smoke", "0.0.0.0")
             compile_failure_fixture(dist, Path(tmp, "faults.exe"), "0.0.1", "0.0.1.65535")

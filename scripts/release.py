@@ -38,6 +38,20 @@ def manifest(paths):
     return "".join(f"{checksum(p)}  {p.name}\n" for p in paths).encode("ascii")
 
 
+def payload(dist, target, platform, kind):
+    """Reuse the native bytes, binding each package marker to its own manifest."""
+    names = (("hoptern", "libghostty-vt.so") if platform == "linux"
+             else ("Hoptern.exe", "ghostty-vt.dll"))
+    target.mkdir(parents=True, exist_ok=True)
+    paths = [target / name for name in (*names, "LICENSES.txt")]
+    if target != dist:
+        for path in paths:
+            shutil.copyfile(dist / path.name, path)
+    marker = target / "hoptern.package"
+    marker.write_bytes((kind + "\n").encode("ascii"))
+    (target / "SHA256SUMS").write_bytes(manifest([*paths, marker]))
+
+
 def package(platform, version, dist):
     deb_version, numeric = versions(version)
     out = Path("artifacts", platform).resolve()

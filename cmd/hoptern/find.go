@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -70,60 +69,10 @@ func (a *app) closeMany(t *tab, right bool) {
 	}, nil)
 }
 
-// MyGo's native find folds ASCII. For exact case, inspect rendered rows in
-// viewport-sized pages. Keep the selected location, never terminal contents.
-func exactRows(term *terminal.Terminal, q string) []int {
-	var matches []int
-	v := term.Viewport()
-	if q == "" || v.Rows == 0 {
-		return nil
-	}
-	for base := 0; base < v.Total; base += v.Rows {
-		term.ScrollToRow(base)
-		top := term.Viewport().Top
-		for i := max(0, base-top); i < v.Rows && top+i < v.Total; i++ {
-			for range strings.Count(term.RowText(i), q) {
-				matches = append(matches, top+i)
-			}
-		}
-	}
-	term.ScrollToRow(v.Top)
-	return matches
-}
-
 func (a *app) findBar(t *tab) {
 	ui.Show(t.find, func() {
 		text, exact := ui.NewSignal(""), ui.NewSignal(false)
-		index := 0
-		var rows []int
-		move := func(step int) {
-			if !exact.Peek() {
-				if step > 0 {
-					t.term.SearchNext()
-				} else {
-					t.term.SearchPrevious()
-				}
-				return
-			}
-			if len(rows) > 0 {
-				index = (index + step + len(rows)) % len(rows)
-				t.term.ScrollToRow(max(0, rows[len(rows)-1-index]-t.term.Viewport().Rows/2))
-			}
-			t.matches.Set(fmt.Sprintf("%d / %d", min(index+1, len(rows)), len(rows)))
-		}
-		ui.Effect(func() {
-			q := text.Get()
-			t.exactFind = exact.Get()
-			if t.exactFind {
-				t.term.EndSearch()
-				rows = exactRows(t.term, q)
-				index = 0
-				move(0)
-			} else {
-				t.matches.Set("")
-				t.term.Search(q)
-			}
-		})
+		move, count := bindFindNavigation(t, text, exact)
 		closeFind := func() { t.find.Set(false); t.view.Focus() }
 		ui.OnCleanup(func() { t.exactFind = false; t.term.EndSearch(); t.find.Set(false) })
 		// Keep the existing 34 DIP slot above the terminal so the toolbar
@@ -158,7 +107,7 @@ func (a *app) findBar(t *tab) {
 					}
 					return true
 				}).Focus()
-				ui.Text(t.matches).Style(
+				ui.Text(count).Style(
 					s.Width(80), s.MaxWidth(s.Percent(21)), s.NoShrink(true), s.SingleLine(true),
 					s.TextAlign(s.Center), s.FontSize(12), s.TextColor(muted),
 				).TooltipTruncated()

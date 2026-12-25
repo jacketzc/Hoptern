@@ -42,6 +42,20 @@ func Open(name string, access, disposition, options uint32) (*os.File, error) {
 		return os.NewFile(uintptr(h), name), nil
 	}
 	defer windows.CloseHandle(h)
+	return openRelative(h, relative, name, access, disposition, options, share)
+}
+
+// CreateExclusiveAt creates a private partial under an already opened directory.
+// Keep writers and renames excluded until publication or disposal by handle.
+func CreateExclusiveAt(parent *os.File, base string) (*os.File, error) {
+	if !filepath.IsLocal(base) || filepath.Base(base) != base || base == "." {
+		return nil, os.ErrInvalid
+	}
+	return openRelative(windows.Handle(parent.Fd()), base, filepath.Join(parent.Name(), base),
+		windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE|windows.DELETE, windows.FILE_CREATE, windows.FILE_NON_DIRECTORY_FILE, 0)
+}
+
+func openRelative(h windows.Handle, relative, name string, access, disposition, options, sharing uint32) (*os.File, error) {
 	n, err := windows.NewNTUnicodeString(relative)
 	if err != nil {
 		return nil, err
@@ -61,7 +75,7 @@ func Open(name string, access, disposition, options uint32) (*os.File, error) {
 	}
 	var status windows.IO_STATUS_BLOCK
 	var f windows.Handle
-	err = windows.NtCreateFile(&f, access|windows.SYNCHRONIZE, &oa, &status, nil, 0, share, disposition, options|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	err = windows.NtCreateFile(&f, access|windows.SYNCHRONIZE, &oa, &status, nil, 0, sharing, disposition, options|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err.(windows.NTStatus).Errno()}
 	}
@@ -76,6 +90,20 @@ func Rename(f *os.File, to string, replace bool) error {
 		return err
 	}
 	defer parent.Close()
+	return renameAt(f, parent, to, replace)
+}
+
+// PublishSibling renames an exclusive partial within its own directory.
+// A bare component and null RootDirectory select the open file's parent,
+// without resolving a destination path or replacing an existing file.
+func PublishSibling(f *os.File, base string) error {
+	if !filepath.IsLocal(base) || filepath.Base(base) != base || base == "." {
+		return os.ErrInvalid
+	}
+	return renameAt(f, nil, base, false)
+}
+
+func renameAt(f, parent *os.File, to string, replace bool) error {
 	name, err := windows.UTF16FromString(filepath.Base(to))
 	if err != nil {
 		return err
@@ -91,7 +119,9 @@ func Rename(f *os.File, to string, replace bool) error {
 	if replace {
 		info.replace = 1
 	}
-	info.dir = windows.Handle(parent.Fd())
+	if parent != nil {
+		info.dir = windows.Handle(parent.Fd())
+	}
 	info.length = uint32(2 * (len(name) - 1))
 	copy(unsafe.Slice(&info.name[0], len(name)), name)
 	var status windows.IO_STATUS_BLOCK

@@ -33,18 +33,24 @@ type record struct {
 	Scanned             bool
 	PausedBy            string
 	Policy              string
-	RecheckLocal        bool `json:",omitempty"`
-	RescanLocal         bool `json:",omitempty"`
+	RecheckLocal        bool               `json:",omitempty"`
+	RescanLocal         bool               `json:",omitempty"`
+	Replacement         *replacementIntent `json:",omitempty"`
+	ReviewRequired      bool               `json:",omitempty"` // denies batch grants, including after restart
+	reviewing           bool
+	review, approved    *uploadApproval
 	createdHere         bool // only true on the exclusive creator attempt
 }
 
 type job struct {
 	record
-	cancel   context.CancelFunc
-	retry    *time.Timer
-	failures int
-	mismatch bool
-	discard  bool
+	cancel     context.CancelFunc
+	retry      *time.Timer
+	failures   int
+	mismatch   bool
+	discard    bool
+	reviewDone chan Task
+	batchGrant *uploadGrant
 }
 
 // Manager owns all mutable queue state. Workers operate on private copies,
@@ -124,11 +130,13 @@ func (m *Manager) enqueue(requests []Request) (string, error) {
 	}
 	batch := newID()
 	var id string
+	jobs := make([]*job, 0, len(requests))
 	for _, r := range requests {
 		j := newJob(r, batch, "", fingerprint(r.Target))
-		m.jobs = append(m.jobs, j)
+		jobs = append(jobs, j)
 		id = j.ID
 	}
+	m.appendJobs(jobs, batch)
 	m.schedule()
 	return id, nil
 }
@@ -138,7 +146,10 @@ func (m *Manager) Snapshot() []Task {
 	out := make([]Task, len(m.jobs))
 	for i, j := range m.jobs {
 		out[i] = j.Task
+		out[i].ReviewID = ""
 		out[i].InCommit = j.Committing || j.Published
+		out[i].ReplacementPending = j.Replacement != nil && j.Replacement.Attempted && !j.Replacement.Verified
+		out[i].ReplacementDone = j.Replacement != nil && j.Replacement.Verified
 		out[i].CanClean = j.canClean() && !m.blocked[j.Target.ID] && !m.closing
 	}
 	m.mu.Unlock()
@@ -146,13 +157,109 @@ func (m *Manager) Snapshot() []Task {
 	return out
 }
 
+// TakeUploadConflict consumes a single prompt, never the conflict itself.
+// The UI may hold an older snapshot while another dialog or batch is active.
+func (m *Manager) TakeUploadConflict(task Task) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, j := range m.jobs {
+		if j.ID != task.ID {
+			continue
+		}
+		if m.closing || j.mismatch || m.blocked[j.Target.ID] || !j.PromptUpload ||
+			j.State != Conflict || task.State != Conflict || j.Request != task.Request ||
+			j.Reason != task.Reason || j.ExistingSize != task.ExistingSize || !j.ExistingModified.Equal(task.ExistingModified) {
+			return false
+		}
+		j.PromptUpload = false
+		return true
+	}
+	return false
+}
+
+var errNameConflict = errors.Join(errConflict, errors.New("文件名无效或重名，请改名或跳过 / Invalid or duplicate name, rename or skip"))
+
+// Queued names are reserved even while paused. Completed uploads only
+// reserve their names for later work in the same batch.
+func (j *job) reservesUpload(batch string) bool {
+	return j.Upload && j.State != Canceled && (j.State != Completed || j.Batch == batch)
+}
+
+// Enqueue and directory scans check reservations under the same lock as
+// rename and worker checkpoints. Only loading a multi-batch manifest into
+// an empty queue passes an empty batch ID.
+func (m *Manager) appendJobs(incoming []*job, batch string) {
+	type uploadName struct{ batch, host, path string }
+	names := make(map[uploadName]*job)
+	for _, j := range incoming {
+		if !j.Upload || j.State == Canceled {
+			continue
+		}
+		key := uploadName{j.Batch, j.Target.ID, j.Destination}
+		if prior := names[key]; prior != nil {
+			prior.blockDuplicate()
+			j.blockDuplicate()
+		}
+		names[key] = j
+	}
+	if batch != "" && len(names) != 0 {
+		for _, prior := range m.jobs {
+			if !prior.reservesUpload(batch) {
+				continue
+			}
+			if j := names[uploadName{batch, prior.Target.ID, prior.Destination}]; j != nil {
+				// Don't interrupt a separate batch which got here first.
+				if prior.Batch == batch {
+					prior.blockDuplicate()
+				}
+				j.blockDuplicate()
+			}
+		}
+	}
+	m.jobs = append(m.jobs, incoming...)
+}
+
+func (j *job) blockDuplicate() {
+	// Never interrupt a commit or discard its reconciliation evidence.
+	// A directory which already has children also keeps its original name.
+	if terminal(j.State) || j.Committing || j.Directory {
+		return
+	}
+	j.NameConflict, j.CanOverwrite, j.UploadUnavailable = true, false, false
+	refreshOnly := j.RecheckUpload
+	j.RecheckUpload = false
+	j.clearReview()
+	j.approved, j.batchGrant = nil, nil
+	if j.State == Conflict || active(j.State) && (j.cancel != nil || j.reviewDone != nil) {
+		// Cancel the worker's private snapshot before it can publish its
+		// next checkpoint. Other names may still use the batch grant.
+		if j.State != Conflict {
+			j.PromptUpload = !refreshOnly && j.needsUploadPrompt()
+		}
+		j.stop(Conflict, errNameConflict.Error())
+	}
+}
+
+// ReviewUpload owns its follow-up dialog. Edited copies use their own flow.
+func (j *job) needsUploadPrompt() bool {
+	return j.Upload && j.reviewDone == nil && j.ExpectedDigest == "" && j.EditOriginal == ""
+}
+
 // A directory may be canceled while a child is crossing the commit
 // barrier. Both clearing and persistence must retain that child's ancestry.
 func (m *Manager) retainedTrees() map[string]bool {
+	// A late directory scan can still discover a second source for a
+	// completed upload. Keep its name reserved across Clear and restart.
+	scanning := make(map[string]bool)
+	for _, j := range m.jobs {
+		if j.Upload && j.SourceDir && !j.Scanned && !terminal(j.State) {
+			scanning[j.Batch] = true
+		}
+	}
 	retained := make(map[string]bool)
 	for i := len(m.jobs) - 1; i >= 0; i-- {
 		j := m.jobs[i]
-		if !terminal(j.State) || j.cancel != nil || retained[j.ID] {
+		if !terminal(j.State) || j.cancel != nil || retained[j.ID] || j.Upload && j.State == Completed && scanning[j.Batch] {
 			retained[j.ID] = true
 			if j.Parent != "" {
 				retained[j.Parent] = true
@@ -237,6 +344,7 @@ func (j *job) stop(state, why string) {
 		j.retry = nil
 	}
 	j.State, j.Reason, j.Speed = state, why, 0
+	j.finishReview()
 	if j.cancel != nil {
 		j.cancel()
 	}
@@ -264,11 +372,15 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 	if selected == nil {
 		return os.ErrNotExist
 	}
+	if action == "overwrite" && selected.Upload {
+		return m.approveUpload(selected, value, batch)
+	}
 	if action == "cancel-clean" {
 		if batch || !selected.canClean() || m.blocked[selected.Target.ID] {
 			return errors.New("cleanup unavailable, keep temporary files instead")
 		}
 		selected.discard = true
+		selected.revokeUpload()
 		selected.State, selected.Reason, selected.Speed = Canceled, CancelChecking, 0
 		m.changed()
 		return nil
@@ -295,6 +407,9 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			return errors.New("choose a different destination outside the staging directory")
 		}
 		for _, child := range m.jobs {
+			if selected.Upload && child.reservesUpload(selected.Batch) && child.Target.ID == selected.Target.ID && child.Destination == dest {
+				return errors.New("已有上传使用此目标，请选择其他名称 / Destination reserved by another upload, choose another name")
+			}
 			if child.Parent == id {
 				return errors.New("cannot rename a directory with queued children, cancel and select a new destination")
 			}
@@ -311,10 +426,17 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 		if terminal(j.State) || j.Committing && j.cancel != nil {
 			continue
 		}
-		// A lost overwrite acknowledgement may leave the old target pinned
-		// with a temporary timestamp. Retry must reconcile it before disposal.
-		if j.Upload && j.Committing && j.Replace && action != "resume" && action != "retry" && action != "pause" {
-			continue
+		// Preserve unresolved rename evidence and legacy pin probes.
+		if j.Upload && j.Committing && (j.Replace || j.Replacement != nil) {
+			switch action {
+			case "resume", "retry", "pause":
+			case "cancel":
+				if j.Replace || j.Replacement.Attempted {
+					continue
+				}
+			default:
+				continue
+			}
 		}
 		if action == "overwrite" && (j.Upload || j.Directory || j.NameConflict) {
 			continue
@@ -333,6 +455,7 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			if action == "skip" && j.State != Conflict {
 				continue
 			}
+			j.revokeUpload()
 			j.stop(Canceled, action+" (partial file retained if present)")
 		case "resume", "retry":
 			if m.blocked[j.Target.ID] || j.mismatch || fingerprint(j.Target) != j.Route || (j.State != Failed && j.State != Paused && j.State != Disconnected) {
@@ -357,6 +480,9 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 			j.Replace = action == "overwrite"
 			j.Policy = ""
 			if !j.Replace {
+				j.clearReview()
+				j.ReviewRequired = j.Upload
+				j.approved = nil
 				dest := j.renamed(value)
 
 				if j.State == Failed {
@@ -366,6 +492,7 @@ func (m *Manager) Action(id, action, value string, batch bool) error {
 				j.Existing = nil
 				j.Destination = dest
 				j.NameConflict = false
+				j.RecheckUpload = false
 				j.Policy = ""
 			}
 			j.State = Queued
@@ -390,6 +517,9 @@ func (m *Manager) Disconnect(id string) {
 	defer m.changed()
 	m.blocked[id] = true
 	for _, j := range m.jobs {
+		if j.Target.ID == id {
+			j.revokeUpload()
+		}
 		if j.Target.ID == id && j.discard {
 			j.cancel()
 		}
@@ -413,6 +543,7 @@ func (m *Manager) Reconnect(t remote.Target) {
 		}
 		j.mismatch = j.Route != route
 		if j.mismatch {
+			j.revokeUpload()
 			if j.discard {
 				j.cancel()
 			}
@@ -422,7 +553,7 @@ func (m *Manager) Reconnect(t remote.Target) {
 			continue
 		}
 		j.Target = t
-		if j.State == Disconnected || j.State == Waiting && j.retry != nil {
+		if j.State == Disconnected || j.State == Waiting && j.retry != nil || j.State == Conflict && j.RecheckUpload {
 			j.stop(Queued, j.Reason)
 			j.failures = 0
 		}
@@ -435,6 +566,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	if !m.closing {
 		m.closing = true
 		for _, j := range m.jobs {
+			j.revokeUpload()
 			if j.discard {
 				j.cancel()
 			}
@@ -498,6 +630,7 @@ func (m *Manager) schedule() {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		j.cancel = cancel
+		j.PromptUpload = false
 		j.createdHere = false
 		j.State, j.Reason = Waiting, ""
 		j.VerifiedOffset, j.FirstWriteOffset = -1, -1
@@ -511,6 +644,9 @@ func (m *Manager) schedule() {
 var errConflict = errors.New("destination exists")
 
 func (m *Manager) run(ctx context.Context, j *job, r record) {
+	// A reconnect can refresh a saved conflict and clear RecheckUpload.
+	// Remember the purpose of this attempt before its metadata changes.
+	refreshOnly := r.RecheckUpload
 	var last time.Time
 	publish := func() error {
 		m.mu.Lock()
@@ -559,12 +695,21 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 			j.State, j.Reason, j.PausedBy = Paused, err.Error(), j.ID
 		case errors.Is(err, errConflict):
 			j.State, j.Reason = Conflict, err.Error()
-			if j.Policy == "skip" {
+			if j.Policy == "skip" && j.Replacement == nil {
 				j.stop(Canceled, "skipped conflict, partial file retained")
 			}
-			if j.Policy == "overwrite" && err == errConflict && !j.Replace {
+			if !j.Upload && j.Policy == "overwrite" && err == errConflict && !j.Replace {
 				j.State, j.Replace, j.Policy = Queued, true, ""
 			}
+			j.tryBatchUpload()
+			j.PromptUpload = !refreshOnly && j.State == Conflict && j.needsUploadPrompt()
+		case errors.Is(err, errUploadIdentity):
+			for _, other := range m.jobs {
+				if other.Route == j.Route {
+					other.revokeUpload()
+				}
+			}
+			j.State, j.Reason = Failed, err.Error()
 		case networkError(err):
 			j.State, j.Reason = Disconnected, "connection lost, reconnect to resume"
 			if j.failures < 3 {
@@ -576,6 +721,13 @@ func (m *Manager) run(ctx context.Context, j *job, r record) {
 	}
 	j.Speed = 0
 	j.Phase = ""
+	if j.State != Queued && j.State != Paused {
+		j.approved = nil
+	}
+	if terminal(j.State) {
+		j.batchGrant = nil
+	}
+	j.finishReview()
 	j.cancel()
 	j.cancel = nil
 	m.schedule()
@@ -618,7 +770,7 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 		return errors.New("choose a local path for this platform")
 	}
 	if r.NameConflict {
-		return errors.Join(errConflict, errors.New("文件名无效或重名，请改名或跳过 / Invalid or duplicate name, rename or skip"))
+		return errNameConflict
 	}
 	l, err := m.acquire(ctx, r.Target)
 	if err != nil {
@@ -655,10 +807,10 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	}
 	if l.Client == nil || l.HostKey == "" || r.Target.Jump.ID != "" && l.JumpKey == "" ||
 		r.HostKey != "" && r.HostKey != l.HostKey || (r.HostKey != "" || r.JumpKey != "") && r.JumpKey != l.JumpKey {
-		return errors.New("file connection identity mismatch")
+		return errUploadIdentity
 	}
 	r.HostKey, r.JumpKey = l.HostKey, l.JumpKey
-	r.State, r.Phase, r.UploadUnavailable = Verifying, CheckPrefix, false
+	r.State, r.Phase, r.UploadUnavailable, r.CanOverwrite = Verifying, CheckPrefix, false, false
 	if r.Committing {
 		r.Phase = CheckRecovery
 	}
@@ -708,6 +860,14 @@ func (m *Manager) execute(ctx context.Context, r *record, publish func() error) 
 	}
 	if r.Directory {
 		return errors.New("source directory changed")
+	}
+	if r.RecheckUpload {
+		return r.refreshUpload(dst, info)
+	}
+	if r.reviewing || r.approved != nil {
+		if err := r.prepareOverwrite(ctx, src, dst, info, publish); err != nil {
+			return err
+		}
 	}
 	if r.Sealed {
 		if err := r.checkSource(info); err != nil {

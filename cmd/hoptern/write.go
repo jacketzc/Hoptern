@@ -97,33 +97,48 @@ func (a *app) save() {
 	a.saves <- writeRequest{data: a.data}
 }
 
-// Keep the editor open through a credential write. Recent successes are
+// Keep the editor open until the writer accepts the draft. Recent successes are
 // the only profile updates allowed while the modal transaction runs.
-func (a *app) remember(d profile.Data, p profile.Profile, input string, problem *ui.Signal[message], done func(profile.Profile)) {
+func (a *app) persistEditorProfile(d profile.Data, id, credential string, problem *ui.Signal[message], done func(profile.Profile)) {
 	if a.writing {
 		return
 	}
 	a.writing = true
-	problem.Set(message{text: a.tr("正在写入密钥环…", "Saving in keyring…")})
+	req := writeRequest{previous: a.data, data: d}
+	progress := a.tr("正在保存连接…", "Saving connection…")
+	rejected := a.tr("保存失败，请检查配置目录并重试", "Save failed. Check the configuration directory and retry.")
+	if credential != "" {
+		req.id, req.input = id, credential
+		progress = a.tr("正在写入密钥环…", "Saving in keyring…")
+		rejected = a.tr("保存失败，请检查密钥环与配置目录或取消勾选后仅本次输入", "Save failed. Check keyring and configuration directory or uncheck to use session input.")
+	}
+	problem.Set(message{text: progress})
 	owner := a.dialogs[0]
 	select {
 	case <-a.saves:
 	default:
 	}
-	a.saves <- writeRequest{previous: a.data, data: d, id: p.ID, input: input, complete: func(saved profile.Data, err error) {
+	req.complete = func(saved profile.Data, err error) {
 		a.writing = false
 		if err != nil {
 			a.data.Retired = saved.Retired
-			problem.Set(failure(a.tr("保存失败，请检查密钥环与配置目录或取消勾选后仅本次输入", "Save failed. Check keyring and configuration directory or uncheck to use session input.")))
+			problem.Set(failure(rejected))
+			a.save()
+			return
+		}
+		recentChanged := !slices.Equal(saved.Recent, a.data.Recent)
+		saved.Recent = a.data.Recent
+		a.data = saved
+		if len(a.dialogs) > 0 && a.dialogs[0] == owner {
+			q, _ := saved.Find(id)
+			done(q)
+		}
+		if recentChanged {
 			a.save()
 		} else {
-			saved.Recent = a.data.Recent
-			a.data = saved
-			a.save()
-			if len(a.dialogs) > 0 && a.dialogs[0] == owner {
-				q, _ := saved.Find(p.ID)
-				done(q)
-			}
+			a.refreshFileRoutes()
+			bump(a.treeRev)
 		}
-	}}
+	}
+	a.saves <- req
 }

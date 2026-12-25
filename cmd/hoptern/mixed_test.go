@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"io"
 	"net"
 	"os"
 	"testing"
@@ -15,6 +16,10 @@ import (
 
 // One temporary loopback server, with an ephemeral host key and no user data.
 func mixedPeer(t *testing.T) profile.Profile {
+	return mixedPeerInput(t, nil)
+}
+
+func mixedPeerInput(t *testing.T, input io.Writer) profile.Profile {
 	_, key, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +51,9 @@ func mixedPeer(t *testing.T) profile.Profile {
 			ch, reqs, err := channel.Accept()
 			if err != nil {
 				return
+			}
+			if input != nil {
+				go io.Copy(input, ch)
 			}
 			for r := range reqs {
 				r.Reply(r.Type == "pty-req" || r.Type == "shell" || r.Type == "window-change", nil)

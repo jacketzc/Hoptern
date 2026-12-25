@@ -35,9 +35,9 @@ func (a *app) menuOptions() ui.PopoverMenuButtonOptions {
 }
 
 func (a *app) menus() {
-	ui.Themed(a.menuTheme).Style(s.Direction(s.Horizontal), s.FontSize(13), s.TextColor(fg), s.Height(28), s.Align(s.Center), s.Width(s.Fill), s.Background(side), s.PaddingX(4)).Children(func() {
+	ui.Themed(a.menuTheme).KeepFocus().Style(s.Direction(s.Horizontal), s.FontSize(13), s.TextColor(fg), s.Height(28), s.Align(s.Center), s.Width(s.Fill), s.Background(side), s.When(a.islands.Get, s.Background(bar)), s.PaddingX(4)).Children(func() {
 		menu := func(name string, build func(*ui.Menu)) {
-			ui.Text(name).Style(s.Padding(4, 9), s.Radius(4), s.Hover(s.Background(selected))).PopoverMenuButton(build, a.menuOptions())
+			ui.Text(name).Style(s.Padding(4, 9), s.Radius(controlRadius), s.Hover(s.Background(selected))).PopoverMenuButton(build, a.menuOptions())
 		}
 		menu(a.tr("文件", "File"), func(m *ui.Menu) {
 			a.newMenu(m)

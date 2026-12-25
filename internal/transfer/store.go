@@ -53,11 +53,16 @@ func (r record) valid() bool {
 	default:
 		return false
 	}
-	if r.RecheckLocal && (r.Upload || r.SourceDir || r.Temp != "" || r.Digest != "" && !validHex(r.Digest, 64)) ||
+	if r.RecheckUpload && (!r.overwriteCandidate() || r.Committing || r.Replace || !r.ReviewRequired || r.CanOverwrite || r.UploadUnavailable) ||
+		r.RecheckLocal && (r.Upload || r.SourceDir || r.Temp != "" || r.Digest != "" && !validHex(r.Digest, 64)) ||
 		r.RescanLocal && (r.Upload || !r.SourceDir || r.Scanned) {
 		return false
 	}
 	if r.RenameStage && (!r.Upload || r.Nonce == "" || r.Witness != "") {
+		return false
+	}
+	if v := r.Replacement; v != nil && (!r.overwriteCandidate() || !r.Sealed || !r.Committing || r.Replace ||
+		!validHex(v.Before.Digest, 64) || v.Before.Size < 0 || v.Before.Mode != v.Before.Mode.Perm() || r.Published && !v.Attempted || v.Verified && !r.Published) {
 		return false
 	}
 	if r.LinkCommit && (!r.RenameStage || !r.Sealed || !r.Committing || r.Replace || r.ExpectedDigest == "" || r.ExpectedDigest != r.Digest) {
@@ -164,9 +169,20 @@ func (m *Manager) load() error {
 		data = backup
 	}
 	m.limit = data.Limit
+	jobs := make([]*job, 0, len(data.Records))
 	for _, r := range data.Records {
 		if r.State == Canceled && r.Reason == CancelChecking {
 			r.Reason = CancelIncomplete
+		}
+		if r.Upload && r.Policy == "overwrite" {
+			r.Policy = ""
+		}
+		// v0.1.1 did not classify remote conflicts. Keep the conflict
+		// actionable offline and recheck metadata on a matching lease.
+		if r.State == Conflict && r.overwriteCandidate() && !r.Committing && !r.CanOverwrite && !r.UploadUnavailable {
+			r.RecheckUpload, r.ReviewRequired = true, true
+			r.Reason = "重新检查目标以确定能否覆盖 / Recheck the destination to see if overwrite is available"
+			r.Replace, r.Existing, r.Policy = false, nil, ""
 		}
 		if active(r.State) {
 			r.State, r.Reason = Disconnected, "reconnect to verify saved transfer"
@@ -175,13 +191,14 @@ func (m *Manager) load() error {
 			r.State, r.Reason = Paused, "请选择本机路径 / Choose a local path"
 		}
 		r.Speed = 0
-		m.jobs = append(m.jobs, &job{record: r})
+		jobs = append(jobs, &job{record: r})
 	}
+	m.appendJobs(jobs, "")
 	return nil
 }
 
-// Only retain terminal child records while their tree is unfinished.
-// They form the durable set of already scanned (and committed) names.
+// Retain terminal records needed by unfinished trees and pending scans.
+// They form the durable set of already scanned and committed names.
 func (m *Manager) snapshotForDisk() manifest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -193,6 +210,7 @@ func (m *Manager) snapshotForDisk() manifest {
 		}
 		keep[j.ID] = true
 		r := j.record
+		r.review, r.approved, r.ReviewID, r.reviewing = nil, nil, "", false
 		r.Target = redact(r.Target)
 		r.Speed = 0
 		d.Records = append(d.Records, r)

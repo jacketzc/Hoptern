@@ -20,7 +20,7 @@ func importFixture() profile.Data {
 func TestBackupForeignPaths(t *testing.T) {
 	dir := t.TempDir()
 	d := importFixture()
-	d.Settings = profile.Settings{Zoom: 100, Points: 12, GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch", LocalDir: filepath.Join(dir, "missing")}
+	d.Settings = profile.Settings{WorkspaceLayout: "Islands", HistoryMiB: 10, Zoom: 100, Points: 12, GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch", LocalDir: filepath.Join(dir, "missing")}
 	foreign := `C:\Keys\id`
 	if runtime.GOOS == "windows" {
 		foreign = "/keys/id"

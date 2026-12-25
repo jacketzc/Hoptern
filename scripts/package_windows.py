@@ -3,7 +3,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
+
+import release
 
 
 def compile_installer(dist: Path, setup: Path, version: str, numeric_version: str):
@@ -24,8 +27,11 @@ def compile_installer(dist: Path, setup: Path, version: str, numeric_version: st
 def package(dist: Path, out: Path, version: str, numeric_version: str,
             setup: Path, archive: Path):
     out.mkdir(parents=True, exist_ok=True)
-    compile_installer(dist, setup, version, numeric_version)
-    files = ("Hoptern.exe", "ghostty-vt.dll", "LICENSES.txt", "SHA256SUMS")
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        installed = Path(tmp).resolve()
+        release.payload(dist, installed, "windows", "installed")
+        compile_installer(installed, setup, version, numeric_version)
+    files = ("Hoptern.exe", "ghostty-vt.dll", "LICENSES.txt", "hoptern.package", "SHA256SUMS")
     with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=9) as bundle:
         for name in files:
             bundle.write(dist / name, name)

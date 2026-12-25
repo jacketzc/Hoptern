@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,9 +34,19 @@ func (a *app) queueStatus(t transfer.Task) string {
 			return a.tr("核对并清理", "Verifying cleanup")
 		case transfer.CheckRecovery:
 			return a.tr("核对上次提交", "Checking publication")
+		case transfer.CheckOverwrite:
+			return a.tr("核对覆盖依据", "Checking overwrite")
+		case transfer.Replacing:
+			return a.tr("正在原子替换", "Replacing atomically")
 		case transfer.CheckPrefix:
 			return a.tr("核对断点", "Checking checkpoint")
 		}
+	}
+	if t.ReplacementPending {
+		return a.tr("覆盖结果待确认", "Replacement unconfirmed")
+	}
+	if t.ReplacementDone && t.State != transfer.Completed {
+		return a.tr("已覆盖 · 待清理", "Replaced · cleanup pending")
 	}
 	if t.State == transfer.Paused && t.Reason == transfer.MissingLocal {
 		return a.tr("新位置缺失 · 继续以补传", "Missing · resume to download")
@@ -135,7 +146,7 @@ func queueCan(task transfer.Task, action string) bool {
 	case "retry":
 		return task.State == transfer.Failed
 	case "cancel":
-		return task.State != transfer.Completed && task.State != transfer.Canceled
+		return task.State != transfer.Completed && task.State != transfer.Canceled && !task.ReplacementPending && !task.ReplacementDone
 	}
 	return false
 }
@@ -336,11 +347,65 @@ func queueTimestamp(t time.Time) string {
 	return t.Local().Format("2006-01-02 15:04:05 MST")
 }
 
+type uploadReview struct {
+	task  transfer.Task
+	batch bool
+}
+
+// Offer one decision at a time. Revisit pending uploads on the next queue
+// tick, including when a dialog closed without any transfer state change.
+func (a *app) promptUploadConflict(tasks []transfer.Task) {
+	if a.closing || a.uploadReviews != 0 || len(a.dialogs) != 0 || a.modal.Peek() || a.openMenus != 0 {
+		return
+	}
+	t := a.current.Peek()
+	if t == nil || t.queueView == nil || a.w != nil && (!a.w.IsVisible() || a.w.IsMinimized()) {
+		return // Never interrupt terminal input or bring a hidden window forward.
+	}
+	// Deliver an explicit review before prompting for another file. The user
+	// may have changed tabs, canceled the job or disconnected in the meantime.
+	for i := 0; i < len(a.readyReviews); {
+		r := a.readyReviews[i]
+		if !a.queue.UploadReviewCurrent(r.task) {
+			a.readyReviews = slices.Delete(a.readyReviews, i, i+1)
+			continue
+		}
+		if t.files != nil && t.actual != r.task.Target {
+			i++
+			continue
+		}
+		a.readyReviews = slices.Delete(a.readyReviews, i, i+1)
+		if r.task.ReviewID != "" {
+			a.confirmUpload(r.task, r.batch)
+		} else {
+			a.queueDetails(r.task.ID)
+		}
+		return
+	}
+	for _, task := range tasks {
+		if task.State != transfer.Conflict || !task.PromptUpload || t.files != nil && t.actual != task.Target {
+			continue
+		}
+		if a.queue.TakeUploadConflict(task) {
+			a.showQueueDetails(task)
+			return
+		}
+	}
+}
+
 func (a *app) queueDetails(id string) {
 	task, ok := a.queueFind(id)
 	if !ok {
 		return
 	}
+	if task.PromptUpload {
+		a.queue.TakeUploadConflict(task)
+	}
+	a.showQueueDetails(task)
+}
+
+func (a *app) showQueueDetails(task transfer.Task) {
+	id := task.ID
 	conflict := task.State == transfer.Conflict
 	restart := task.State == transfer.Failed && !task.Directory && !task.InCommit
 	title := a.tr("传输详情", "Transfer details")
@@ -375,6 +440,26 @@ func (a *app) queueDetails(id string) {
 					return
 				}
 			}
+			if action == "overwrite" && task.Upload {
+				review, err := a.queue.ReviewUpload(task.ID)
+				if err != nil {
+					problem.Set(err.Error())
+					return
+				}
+				a.uploadReviews++
+				a.finish()
+				a.jobs.Go(func() {
+					checked := <-review
+					a.post(func() {
+						a.uploadReviews--
+						if checked.State == transfer.Conflict || checked.State == transfer.Failed {
+							a.readyReviews = append(a.readyReviews, uploadReview{checked, batch})
+						}
+						a.promptUploadConflict(nil)
+					})
+				})
+				return
+			}
 			if err := a.queue.Action(task.ID, action, value, batch); err != nil {
 				problem.Set(err.Error())
 				return
@@ -404,7 +489,9 @@ func (a *app) queueDetails(id string) {
 				}
 				ui.Text(destinationInfo).Style(s.TextColor(muted))
 			}
-			if task.Reason != "" {
+			if conflict && task.UploadUnavailable {
+				ui.Text(a.tr("服务器不支持 posix-rename@openssh.com，请重命名或跳过。", "Server lacks posix-rename@openssh.com. Rename or skip this file.")).Style(s.TextColor(danger))
+			} else if task.Reason != "" {
 				ui.Text(fileText(task.Reason)).Style(s.TextColor(danger))
 			}
 		})
@@ -436,7 +523,49 @@ func (a *app) queueDetails(id string) {
 				if !task.Upload && !task.Directory && !task.NameConflict {
 					ui.Button(a.tr("覆盖", "Overwrite")).OnClick(func() { resolve("overwrite") })
 				}
+				if task.Upload && task.RecheckUpload {
+					ui.Button(a.tr("重新检查目标", "Recheck destination")).OnClick(func() { resolve("overwrite") })
+				} else if task.Upload && (task.CanOverwrite || task.UploadUnavailable) {
+					ui.Button(a.tr("覆盖文件", "Overwrite file")).Disabled(func() bool { return !task.CanOverwrite }).OnClick(func() { resolve("overwrite") })
+				}
 			}
+		})
+	}})
+}
+
+func (a *app) confirmUpload(t transfer.Task, batch bool) {
+	dismiss := func() { a.queue.DismissUploadReview(t.ID, t.ReviewID) }
+	scope := a.tr("仅覆盖此文件。", "Overwrite only this file.")
+	if batch {
+		scope = a.tr("覆盖本批次内同一主机和跳板路由下符合条件的同名普通文件，包括后续扫描的子项。", "Overwrite eligible regular files in this batch on this host and jump route, including files found later.")
+	}
+	problem := ui.NewSignal("")
+	a.show(&dialog{cancel: dismiss, build: func() {
+		ui.Text(a.tr("确认覆盖文件", "Confirm overwrite")).Style(s.FontWeight(s.Bold), s.FontSize(15))
+		ui.Column().Style(s.Width(s.Fill), s.MaxHeight(s.Percent(60)), s.Shrink(1), s.Overflow(s.Scroll), s.Gap(6)).Children(func() {
+			ui.Text(a.queueHost(t.Target))
+			ui.Text(a.tr("来源", "Source") + " · " + fileText(t.Source))
+			ui.Text(queueBytes(t.Size) + " · " + queueTimestamp(t.Modified))
+			ui.Text(a.tr("目标", "Destination") + " · " + fileText(t.Destination))
+			ui.Text(queueBytes(t.ExistingSize) + " · " + queueTimestamp(t.ExistingModified))
+			ui.Text(scope).Style(s.FontWeight(s.Bold))
+			ui.Text(a.tr("原内容将丢失。保留普通权限位，属主、组、ACL、扩展属性及硬链接关系可能变化。", "Original contents will be lost. Ordinary permissions are retained. Owner, group, ACLs, extended attributes and hard links may change.")).Style(s.TextColor(danger))
+			ui.Text(problem).Style(s.TextColor(danger))
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Justify(s.End)).Children(func() {
+			ui.Button(a.tr("返回", "Back")).OnClick(func() { dismiss(); a.finish(); a.queueDetails(t.ID) })
+			ui.PrimaryButton(a.tr("确认覆盖", "Confirm and overwrite")).OnClick(func() {
+				if err := a.authorizeTask(t); err != nil {
+					problem.Set(err.Error())
+					return
+				}
+				if err := a.queue.Action(t.ID, "overwrite", t.ReviewID, batch); err != nil {
+					problem.Set(err.Error())
+					return
+				}
+				bump(a.fileRev)
+				a.finish()
+			})
 		})
 	}})
 }

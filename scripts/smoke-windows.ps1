@@ -27,6 +27,7 @@ if ($LASTEXITCODE -ne 0 -or $info.ProductVersion.TrimEnd(' ') -cne $version -or 
 $root = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))).FullName
 $portable = Join-Path $root 'Portable'
 $installed = Join-Path $root 'Installed Hoptern'
+$payload = Join-Path $root 'Installed payload'
 $stores = @{ APPDATA = "$root\Roaming"; LOCALAPPDATA = "$root\Local" }
 
 Add-Type -Name IconCheck -Namespace HopternSmoke -MemberDefinition @'
@@ -35,8 +36,11 @@ public static extern System.IntPtr GetClassLongPtr(System.IntPtr hwnd, int index
 '@
 
 function Test-HopternLaunch([string]$Directory, [scriptblock]$WhileRunning) {
-    foreach ($name in 'SHA256SUMS', 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt') {
-        if ((Get-FileHash "$Directory/$name").Hash -ne (Get-FileHash "dist/$name").Hash) {
+    $source = if ($Directory -eq $portable) { 'dist' } else { $payload }
+    $kind = if ($Directory -eq $portable) { 'portable' } else { 'installed' }
+    if ((Get-Content "$Directory/hoptern.package" -Raw).Trim() -cne $kind) { throw 'Bad package marker' }
+    foreach ($name in 'SHA256SUMS', 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'hoptern.package') {
+        if ((Get-FileHash "$Directory/$name").Hash -ne (Get-FileHash "$source/$name").Hash) {
             throw "Unexpected packaged bytes for $name"
         }
     }
@@ -50,6 +54,9 @@ function Test-HopternLaunch([string]$Directory, [scriptblock]$WhileRunning) {
     # CloseMainWindow must exit even when the runner has a working tray.
     $config = Join-Path $environment.APPDATA 'Hoptern'
     New-Item -ItemType Directory -Path $config -Force | Out-Null
+    $dataDir = Join-Path $environment.LOCALAPPDATA 'Hoptern'
+    New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+    Set-Content -LiteralPath "$dataDir\updates.json" -Encoding utf8NoBOM -Value '{"automatic":false}'
     Set-Content -LiteralPath "$config\profiles.json" -Encoding utf8NoBOM -Value '{"Version":2,"Settings":{"Zoom":100,"Points":12,"Tray":true,"HideOnClose":false}}'
     $app = Start-Process "$Directory\Hoptern.exe" -WorkingDirectory $homeDir -Environment $environment -PassThru
     try {
@@ -112,7 +119,7 @@ function Invoke-HopternInstaller([string]$Path, [string]$Options, [string]$Mode,
 }
 
 function Test-BlockedUpgrade([string[]]$Reason, [Diagnostics.Process]$RunningApp, [string]$Fault) {
-    $files = 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'SHA256SUMS'
+    $files = 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'SHA256SUMS', 'hoptern.package'
     $before = @{}
     foreach ($name in $files) {
         $before[$name] = (Get-Item -LiteralPath "$installed\$name").LastWriteTimeUtc
@@ -143,7 +150,7 @@ function Test-BlockedUpgrade([string[]]$Reason, [Diagnostics.Process]$RunningApp
             throw "Blocked $mode upgrade left unexpected files"
         }
         foreach ($name in $files) {
-            if ((Get-FileHash "$installed\$name").Hash -ne (Get-FileHash "dist\$name").Hash -or
+            if ((Get-FileHash "$installed\$name").Hash -ne (Get-FileHash "$payload\$name").Hash -or
                 (Get-Item -LiteralPath "$installed\$name").LastWriteTimeUtc -ne $before[$name]) {
                 throw "Blocked $mode upgrade modified $name"
             }
@@ -171,9 +178,12 @@ from pathlib import Path
 sys.path.insert(0, "scripts")
 from package_windows import compile_installer
 from test_windows_installer import compile_failure_fixture
-compile_installer(Path("dist").resolve(), Path(sys.argv[1]), "0.0.0-smoke", "0.0.0.0")
-compile_failure_fixture(Path("dist").resolve(), Path(sys.argv[2]), sys.argv[3], sys.argv[4])
-'@ $fixture $faultSetup $version $expected
+from release import payload
+installed = Path(sys.argv[5])
+payload(Path("dist").resolve(), installed, "windows", "installed")
+compile_installer(installed, Path(sys.argv[1]), "0.0.0-smoke", "0.0.0.0")
+compile_failure_fixture(installed, Path(sys.argv[2]), sys.argv[3], sys.argv[4])
+'@ $fixture $faultSetup $version $expected $payload
 if ($LASTEXITCODE -ne 0) { throw 'Installer fixture build failed' }
 
 New-Item -ItemType Directory -Path $installed | Out-Null
@@ -184,7 +194,7 @@ if ((Get-ItemProperty $key).DisplayVersion -ne '0.0.0-smoke') { throw 'Fixture r
 Test-HopternData seed
 if (Test-Path $desktop) { throw 'Unexpected desktop shortcut by default' }
 # A rewrite from the same dist would normally preserve both bytes and timestamps.
-foreach ($name in 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'SHA256SUMS') {
+foreach ($name in 'Hoptern.exe', 'ghostty-vt.dll', 'LICENSES.txt', 'SHA256SUMS', 'hoptern.package') {
     [IO.File]::SetLastWriteTimeUtc("$installed\$name", [DateTime]::UnixEpoch.AddYears(40))
 }
 Test-HopternLaunch $installed {
@@ -229,5 +239,6 @@ $uninstall = Start-Process "$installed\unins000.exe" -ArgumentList '/VERYSILENT 
 if ($uninstall.ExitCode -ne 0) { throw "Uninstaller failed with code $($uninstall.ExitCode)" }
 if (!(Test-Path -LiteralPath $installed -PathType Container)) { throw 'Uninstall removed a pre-existing directory' }
 if ((Test-Path $key) -or (Test-Path $shortcut) -or (Test-Path $desktop) -or (Test-Path "$installed\Hoptern.exe") -or
-    (Test-Path "$installed\ghostty-vt.dll")) { throw 'Incomplete uninstall' }
+    (Test-Path "$installed\ghostty-vt.dll") -or (Test-Path "$installed\hoptern.package") -or
+    (Test-Path "$installed\SHA256SUMS")) { throw 'Incomplete uninstall' }
 Test-HopternData check

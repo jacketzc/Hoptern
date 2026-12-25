@@ -25,7 +25,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb xauth xfwm4 xdotool dbus-x11 desktop-file-utils fakeroot x11-utils gnome-keyring openssh-client openssh-sftp-server
       - run: python3 -m unittest discover -s scripts
       - run: bash scripts/build-linux.sh --package
-      - run: cd dist && sha256sum -c SHA256SUMS
+      - run: cd dist && grep -Fx portable hoptern.package && sha256sum --strict -c SHA256SUMS
       - run: go vet -tags mygo_noinspector ./...
       - run: go test -race -count=1 -tags mygo_noinspector ./...
         env:
@@ -55,6 +55,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - run: python -m unittest discover -s scripts
       - run: ./scripts/build-windows.ps1 --package
       - name: Prepare temporary loopback fixtures on the checkout drive
         run: |
@@ -64,6 +65,8 @@ jobs:
           "TMP=$temp" >> $env:GITHUB_ENV
       - working-directory: dist
         run: |
+          if ((Get-Content hoptern.package -Raw).Trim() -cne 'portable' -or
+              !(Select-String '  hoptern\.package$' SHA256SUMS)) { throw 'Bad portable marker' }
           Get-Content SHA256SUMS | ForEach-Object {
             $hash, $file = $_ -split '  '
             if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $hash) { throw $file }

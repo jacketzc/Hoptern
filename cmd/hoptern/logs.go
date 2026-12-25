@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -59,8 +60,9 @@ func (a *app) logLifecycle(start bool) error {
 // Stop recording on overflow, flush accepted blocks and report the failure.
 type loggedStream struct {
 	terminalStream
-	mu   sync.Mutex
-	sink *sessionLog
+	readCycle atomic.Uint64
+	mu        sync.Mutex
+	sink      *sessionLog
 }
 
 type sessionLog struct {
@@ -69,6 +71,9 @@ type sessionLog struct {
 }
 
 func (s *loggedStream) Read(p []byte) (int, error) {
+	// By the next read MyGo has applied the preceding bytes to its grid.
+	// Find can notice even a partial line without retaining stream data.
+	s.readCycle.Add(1)
 	n, err := s.terminalStream.Read(p)
 	if n > 0 {
 		s.mu.Lock()
@@ -185,6 +190,7 @@ func (a *app) helpMenu(m *ui.Menu) {
 	m.Separator()
 	m.Item(a.tr("项目主页", "Project home")).OnClick(open(projectHome, true))
 	m.Item(a.tr("反馈问题", "Report an issue")).OnClick(open(projectHome+"/issues/new", true))
+	m.Item(a.tr("检查更新…", "Check for updates…")).OnClick(a.checkForUpdates)
 	m.Item(a.tr("关于 Hoptern", "About Hoptern")).OnClick(func() {
 		a.show(&dialog{build: func() {
 			icon("hoptern", 40)

@@ -299,6 +299,9 @@ func (fs filesystem) publishRemote(ctx context.Context, r *record, persist, prog
 	if r.Replace {
 		return errRemoteReplace
 	}
+	if r.approved != nil {
+		return fs.replaceUpload(ctx, r, persist, progress)
+	}
 	if err := fs.conflict(ctx, r); err != nil {
 		if errors.Is(err, errConflict) {
 			r.Committing = false
@@ -379,14 +382,19 @@ func (fs filesystem) cleanStage(ctx context.Context, r *record) (err error) {
 		return err
 	}
 	var names []string
-	if !r.Replace && (!r.RenameStage || r.LinkCommit) {
+	if r.Replacement == nil && !r.Replace && (!r.RenameStage || r.LinkCommit) {
 		names = append(names, r.Temp)
 	}
 	if r.Witness != "" {
 		names = append(names, path.Join(dir, r.Witness))
 	}
 	for _, name := range names {
-		if err := fs.verify(ctx, name, r, false); errors.Is(err, os.ErrNotExist) {
+		if r.Replacement != nil {
+			err = fs.verifyReplacement(ctx, r, name)
+		} else {
+			err = fs.verify(ctx, name, r, false)
+		}
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
 			return err

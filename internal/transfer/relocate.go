@@ -110,6 +110,10 @@ func (m *Manager) Relocate(id, name string) error {
 	}
 	for _, j := range m.jobs {
 		if r, ok := updated[j.ID]; ok {
+			if r.Upload {
+				j.revokeUpload()
+				r.approved, r.review, r.ReviewID = nil, nil, ""
+			}
 			j.record = r
 		}
 	}

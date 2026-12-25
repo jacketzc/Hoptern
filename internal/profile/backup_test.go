@@ -44,7 +44,7 @@ func TestBackupRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, word := range []string{"PRIVATE-BYTES", "SECRET-ID", "SECRET-BINDING", "HISTORY", "RETIRED-ID", "CredentialRef", "Binding", "Retired", "Recent", "Layout"} {
+	for _, word := range []string{"PRIVATE-BYTES", "SECRET-ID", "SECRET-BINDING", "HISTORY", "RETIRED-ID", "CredentialRef", "Binding", "Retired", "Recent", `"Layout"`, "SidebarHidden", "SidebarWidth", "FileSplit"} {
 		if bytes.Contains(raw, []byte(word)) {
 			t.Fatalf("unexpected %s", word)
 		}
@@ -151,6 +151,9 @@ func TestBackupRejectsBrokenInput(t *testing.T) {
 		func(b *Backup) { b.Mappings = append(b.Mappings, b.Mappings[0]) },
 		func(b *Backup) { b.Profiles[0].KeyPath = "relative" },
 		func(b *Backup) { b.Preferences.Zoom = 0 },
+		func(b *Backup) { b.Preferences.HistoryMiB = new(501) },
+		func(b *Backup) { b.Preferences.HistoryMiB = new(0) },
+		func(b *Backup) { b.Preferences.WorkspaceLayout = new("other") },
 		func(b *Backup) { b.Preferences.GlobalTransfers = -1 },
 	} {
 		b := d.Backup(BackupParts{true, true, true, true})
@@ -251,6 +254,9 @@ func TestBackupSubsetPlacement(t *testing.T) {
 		t.Fatal("prefix, filtering or empty group", err)
 	}
 	sub.Preferences.Keys["new"] = "changed"
+	*sub.Preferences.EnterCopy = false
+	*sub.Preferences.HistoryMiB = 500
+	*sub.Preferences.WorkspaceLayout = "Classic"
 	sub.Profiles[0].Name = "changed"
 	sub.Mappings[0].Name = "changed"
 	for _, prefix := range []string{"", "Imported"} {
@@ -389,5 +395,98 @@ func TestBackupReservedNamesAndLocalFolds(t *testing.T) {
 	plan, err = b.Plan(Data{Groups: []Group{{Path: "Lab", Folded: true}}}, Overwrite)
 	if err != nil || !plan.Data.Groups[0].Folded {
 		t.Fatal("reset local fold", err)
+	}
+}
+
+func TestBackupWorkspacePreferences(t *testing.T) {
+	source := portableFixture(t)
+	local := portableFixture(t)
+	local.Profiles[0].Binding = local.Binding(local.Profiles[0])
+	local.Settings.EnterCopy, local.Settings.WorkspaceLayout, local.Settings.HistoryMiB = false, "Classic", 101
+	local.Layout = Layout{SidebarHidden: true, SidebarWidth: 300}
+	for _, tc := range []struct {
+		name    string
+		edit    func(*BackupSettings)
+		copy    bool
+		layout  string
+		history int
+	}{
+		{"legacy", func(s *BackupSettings) { s.EnterCopy, s.WorkspaceLayout, s.HistoryMiB = nil, nil, nil }, false, "Classic", 101},
+		{"partial", func(s *BackupSettings) { s.WorkspaceLayout = nil }, true, "Classic", 10},
+		{"current", func(s *BackupSettings) {}, true, "Islands", 10},
+		{"explicit", func(s *BackupSettings) { s.EnterCopy = new(false); s.HistoryMiB = new(500) }, false, "Islands", 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := source.Backup(BackupParts{Profiles: true, Preferences: true})
+			tc.edit(b.Preferences)
+			raw, err := json.Marshal(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err = DecodeBackup(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			part, _, err := b.Subset(map[string]bool{"target": true}, "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := part.Plan(local, Skip)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := plan.Data
+			if d.Settings.EnterCopy != tc.copy || d.Settings.WorkspaceLayout != tc.layout || d.Settings.HistoryMiB != tc.history || d.Layout != local.Layout || d.Profiles[0].CredentialRef != "SECRET-ID" || d.Profiles[0].ID != "target" {
+				t.Fatal("incorrect settings or changed local identity")
+			}
+			part.Preferences = nil
+			plan, err = part.Plan(local, Skip)
+			if err != nil || !reflect.DeepEqual(plan.Data.Settings, local.Settings) {
+				t.Fatal("connections changed preferences", err)
+			}
+		})
+	}
+}
+
+func TestNullWorkspacePreferences(t *testing.T) {
+	d := portableFixture(t)
+	for _, name := range []string{"EnterCopy", "HistoryMiB", "WorkspaceLayout"} {
+		for _, backup := range []bool{false, true} {
+			var value any = d
+			section := "Settings"
+			if backup {
+				value = d.Backup(BackupParts{Preferences: true})
+				section = "Preferences"
+			}
+			raw, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc map[string]any
+			if err = json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc[section].(map[string]any)[name] = nil
+			raw, err = json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if backup {
+				_, err = DecodeBackup(raw)
+			} else {
+				dir := t.TempDir()
+				if err = os.WriteFile(filepath.Join(dir, "profiles.json"), raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+				var lock *os.File
+				_, lock, err = Load(dir)
+				if lock != nil {
+					lock.Close()
+				}
+			}
+			if err == nil {
+				t.Error("accepted null", section, name)
+			}
+		}
 	}
 }

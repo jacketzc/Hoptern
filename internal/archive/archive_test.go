@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/jacketzc/Hoptern/internal/profile"
 )
 
 const testPassword = " " + "中文测试备份密码" + "e\u0301" + " "
@@ -76,6 +77,40 @@ func TestArchiveIntegrity(t *testing.T) {
 			t.Fatal(err)
 		}
 		return out.Bytes()
+	}
+	local, lock, err := profile.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Close()
+	prefs := local.Backup(profile.BackupParts{Preferences: true})
+	prefs.Preferences.EnterCopy = new(false)
+	prefs.Preferences.HistoryMiB = new(500)
+	prefs.Preferences.WorkspaceLayout = new("Classic")
+	current, err := marshalPayload(Payload{Backup: prefs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := bytes.Replace(current, []byte(`,"EnterCopy":false,"HistoryMiB":500,"WorkspaceLayout":"Classic"`), nil, 1)
+	if bytes.Equal(current, legacy) {
+		t.Fatal("missing v0.1.2 fields")
+	}
+	for _, wire := range [][]byte{current, legacy} {
+		decoded, err := Decode(seal(wire), testPassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := decoded.Backup.Plan(local, profile.Skip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := local.Settings
+		if bytes.Equal(wire, current) {
+			want.EnterCopy, want.HistoryMiB, want.WorkspaceLayout = false, 500, "Classic"
+		}
+		if !reflect.DeepEqual(plan.Data.Settings, want) {
+			t.Fatal("encrypted preferences changed")
+		}
 	}
 	raw := seal(plain)
 	got, err := Decode(raw, testPassword)

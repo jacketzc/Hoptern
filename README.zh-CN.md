@@ -4,18 +4,18 @@
 
 Hoptern 是一款轻量级桌面 SSH 工作台，使用 Go、MyGo Native UI 和 libghostty-vt。它支持连接分组与搜索、密码、私钥、SSH Agent 和交互认证、主机指纹确认、多标签终端、断线重连、TCP 端口映射、SFTP 传输、主题和缩放。
 
-## 安装 0.1.1
+## 安装 0.1.2
 
-Hoptern 0.1.1 面向 Ubuntu 24.04 LTS 和 26.04 amd64（GTK 4.14 及以上）及 Windows 11 x64。
+Hoptern 0.1.2 面向 Ubuntu 24.04 LTS 和 26.04 amd64（GTK 4.14 及以上）及 Windows 11 x64。
 
-0.1.1 发布后，请从 [GitHub Releases](https://github.com/jacketzc/Hoptern/releases) 的同一版本下载下表四个包和 `SHA256SUMS`。发布前验证构建时，请登录 GitHub 并核对提交 SHA。检查正式构建时，从 [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) 的成功运行记录下载并解压 **Hoptern-packages**。测试 PR 时，从 [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) 的同一次运行下载 **packages-linux** 和 **packages-windows**，分别解压到不同目录。每份清单校验的是对应 Actions 压缩包内的安装包和便携包。
+0.1.2 发布后，请从 [GitHub Releases](https://github.com/jacketzc/Hoptern/releases) 的同一版本下载下表四个包和 `SHA256SUMS`。发布前验证构建时，请登录 GitHub 并核对提交 SHA。检查正式构建时，从 [Package Hoptern](https://github.com/jacketzc/Hoptern/actions/workflows/package.yml) 的成功运行记录下载并解压 **Hoptern-packages**。测试 PR 时，从 [Native candidates](https://github.com/jacketzc/Hoptern/actions/workflows/ci.yml) 的同一次运行下载 **packages-linux** 和 **packages-windows**，分别解压到不同目录。每份清单校验的是对应 Actions 压缩包内的安装包和便携包。
 
 | 文件 | 用法 |
 | --- | --- |
-| `hoptern_0.1.1_amd64.deb` | 运行 `sudo apt install ./hoptern_0.1.1_amd64.deb`，从应用菜单或用 `hoptern` 命令启动。 |
-| `hoptern-0.1.1-linux-amd64.tar.gz` | 运行 `tar -xzf hoptern-0.1.1-linux-amd64.tar.gz`，进入解压目录后运行 `./hoptern`。 |
-| `Hoptern-0.1.1-x64-Setup.exe` | 为当前用户安装，默认无需管理员权限。安装器创建开始菜单入口，可选桌面快捷方式。完成页默认勾选**启动 Hoptern**，点击**完成**即可打开应用。静默安装不会启动应用。 |
-| `Hoptern-0.1.1-windows-x64.zip` | 完整解压至新目录，运行 `Hoptern.exe`。 |
+| `hoptern_0.1.2_amd64.deb` | 运行 `sudo apt install ./hoptern_0.1.2_amd64.deb`，从应用菜单或用 `hoptern` 命令启动。 |
+| `hoptern-0.1.2-linux-amd64.tar.gz` | 运行 `tar -xzf hoptern-0.1.2-linux-amd64.tar.gz`，进入解压目录后运行 `./hoptern`。 |
+| `Hoptern-0.1.2-x64-Setup.exe` | 为当前用户安装，默认无需管理员权限。安装器创建开始菜单入口，可选桌面快捷方式。完成页默认勾选**启动 Hoptern**，点击**完成**即可打开应用。静默安装不会启动应用。 |
+| `Hoptern-0.1.2-windows-x64.zip` | 完整解压至新目录，运行 `Hoptern.exe`。 |
 
 **安装或解压内层包前先校验**。在清单所在目录，Linux 运行 `sha256sum -c SHA256SUMS`，Windows 在 PowerShell 中运行以下命令。
 
@@ -26,13 +26,19 @@ Get-Content SHA256SUMS | ForEach-Object {
 }
 ```
 
-程序须与 `libghostty-vt.so` 或 `ghostty-vt.dll` 放在同一目录。内层 `SHA256SUMS` 核验程序、原生库和 `LICENSES.txt`。启动时程序会校验原生库。源码构建和第三方许可见[构建指南](docs/DEVELOPMENT.md#build)。当前无自动更新或代码签名步骤。
+程序须与 `libghostty-vt.so` 或 `ghostty-vt.dll` 放在同一目录。内层 `SHA256SUMS` 核验程序、原生库、`hoptern.package` 和 `LICENSES.txt`。启动时程序会校验原生库。源码构建和第三方许可见[构建指南](docs/DEVELOPMENT.md#build)。
 
 Windows 安装器会检查所选安装目录。若出现占用提示，请保存工作，从通知区域退出 Hoptern，单击“重试”，也可取消后再安装。
 
 **升级与卸载**。先完整退出（包括托盘），再安装新版或切换便携目录。各版本共用[用户目录](docs/DEVELOPMENT.md#local-data)，请先备份。DEB 用 `sudo apt remove hoptern` 卸载，Windows 在设置 → 应用 → 已安装的应用中卸载，便携版只移除解压出的程序文件。卸载保留档案、主机信任、系统凭据、断点、日志和编辑副本。需要彻底清理时，请先另存 `edits` 中未上传的文件、处理未完成任务，在档案编辑器中清除保存的凭据。退出后核对上述目录，只手动移除确认不再需要的 Hoptern 文件。仅导出 JSON 无法恢复这些数据。
 
 [工作台](docs/images/workspace-linux.png) · [端口映射](docs/images/mappings-linux.png)（Linux 候选版虚拟桌面截图，使用合成档案）
+
+## 检查更新
+
+从 0.1.1 首次升级需手动安装。自 0.1.2 起，正式包默认在启动约 5 秒后匿名查询 GitHub 最新正式版，驻留托盘时也会检查，每 24 小时最多自动查询一次。可在**设置 → 常规**关闭，或通过**帮助 → 检查更新**手动查询。有新版时点击状态栏版本号查看详情，可延后 24 小时或跳过该版。
+
+请确认安装版或便携版选择正确。下载需明确确认，关闭详情或隐藏到托盘不会中断下载。应用核对大小和 SHA-256，同源摘要只能检查完整性，不能替代独立签名。校验失败或 Linux 缓存文件系统不支持匿名临时文件、文件创建时间时，请查看官方发布页。下载完成后打开下载目录，保存工作并完整退出 Hoptern，自行安装或解压到新目录。应用不会运行下载的文件。
 
 ## 第一次连接
 
@@ -49,11 +55,16 @@ Windows 安装器会检查所选安装目录。若出现占用提示，请保存
 - 测试连接使用编辑器当前内容新建 SSH 连接。跳板与目标分别核对主机密钥，测试不会启动 Shell。在“基本”页选择“直连”，或选择“通过跳板机”并指定一个已保存的直连档案。“高级”页的超时和保活按秒设置，留空或填 0 继承全局值，初始超时 15 秒，保活关闭。“终端”页可预览字体与配色。
 - Agent 可按 SHA256 指纹选择已有身份，不转发 Agent。交互认证按提示逐轮填写。密码和私钥口令默认仅供本次使用。保存档案时可明确选择记住，需 Windows 凭据管理器可用或 Linux Secret Service 已解锁。Windows 默认使用本机 OpenSSH Agent 命名管道。读取凭据失败可仅本次输入，Agent 不可用时需手动选择其他认证方式。在编辑器中清除或替换已保存的值，不提供明文回退。
 - 设置 → SSH 可调整算法顺序，档案可以分组覆盖。遗留算法需要逐档案明确启用。标签菜单可查看实际协商结果，现有会话保留原连接设置。
-- Ctrl+Shift+F 搜索当前屏幕和已加载的滚动历史（容量预算 10 MiB）。Enter 和 Shift+Enter 前后查找，Aa 在单个渲染行内区分大小写，Esc 回到终端。拖动标签排序，右键可重命名或关闭多页。设置中可调整快捷键、Ctrl+K 行为、字体、行高、配色、选中复制和右键粘贴。
+- 在**设置 → 常规**切换 Islands（新装和升级默认）或 Classic。切换保留当前会话。右键普通分组，选择**新建连接**，可修改预填的完整路径。保存后定位到新连接，连接需另行发起。
+- 本地和 SSH 终端中，选中文字后按 Enter 或 Shift+Enter 复制，主键盘和小键盘均可。默认开启，可在**设置 → 终端**关闭。鼠标被 tmux 捕获时，按住 Shift 拖选可在本地选中文字。没有本地选区时，两种按键都会发给终端。系统剪贴板写入失败并非总能检测。
+- 每个终端的滚动历史默认 10 MiB，可在终端设置中输入 1–500 的整数。大容量会增加内存开销，仅新建或重连的终端使用新值。
+- Ctrl+Shift+F 搜索当前屏幕和已加载的滚动历史。Enter 和 Shift+Enter 前后查找，Aa 在单个渲染行内区分大小写，Esc 回到终端。拖动标签排序，右键可重命名或关闭多页。设置中可调整快捷键、Ctrl+K 行为、字体、行高、配色、选中复制和右键粘贴。
 
 读取 M1 配置保留 ID 和偏好。写入版本 2 后，旧版程序试用请使用单独配置目录。
 
 ## 配置备份与桌面偏好
+
+普通和加密备份均可携带布局样式、Enter 复制和历史容量。导入时选择替换偏好才会应用，旧备份缺少的字段保留本机值。窗口尺寸和更新设置留在本机。旧版客户端可能无法读取新版备份。
 
 选择**文件 → 导出配置**，或右键单击已保存的连接、批量选择或分组。可按名称、地址或用户名搜索，必要的跳板机会单独列出。偏好默认不导出。请将备份保存在当前配置和数据目录之外。
 
@@ -99,7 +110,9 @@ Hoptern 仅保存所选文件的路径，请保留原文件。首次打开时确
 
 取消时默认保留临时文件。取消单个正在传输的文件时，可在确认框中勾选核实归属后删除临时文件。请查看取消后的清理状态。归属不明或连接中断时停止清理。离线、暂停、批量取消或正在提交时不提供删除选项。重新打开的上传任务已失去最初创建文件的句柄，因此取消时也会保留临时文件。
 
-上传新文件和目录无需硬链接扩展。普通上传通过标准 SFTP 改名提交，依赖服务器遵守目标已存在时拒绝改名的协议要求。若服务器允许覆盖，最后一次检查与改名之间仍有竞争风险。无法可靠限定只替换获批的远程文件，上传冲突时请选择改名、跳过或取消。下载可确认覆盖已检查的普通文件。批量应用默认关闭。只有原任务通过身份、源文件、临时文件和双方前缀检查后才能续传。
+上传新文件和目录无需硬链接扩展。普通上传通过标准 SFTP 改名提交，依赖服务器遵守目标已存在时拒绝改名的协议要求。若服务器允许覆盖，最后一次检查与改名之间仍有竞争风险。下载可确认覆盖已检查的普通文件。批量应用默认关闭。只有原任务通过身份、源文件、临时文件和双方前缀检查后才能续传。
+
+上传遇到同名冲突时，Hoptern 会在对应的 SFTP 标签或传输页自动弹出冲突窗口。可重命名、跳过或取消，也可关闭窗口，稍后双击传输记录再处理。仅当双方均为普通文件且服务器支持 `posix-rename@openssh.com` 时，才可选择**覆盖文件**。请核对主机和路径后再次确认。批量授权仅限本批次的同一路由，重启失效。目标变化后需重新确认。原内容会丢失，只继承普通读写执行位，不保留特殊位，属主、组、ACL、扩展属性及硬链接关系可能改变。最终检查和按路径替换之间仍有竞争窗口。断线后先核实结果，结果未明时请保留临时文件。
 
 文件列表获得焦点时，Enter 打开当前项，Backspace 返回上级，Alt+左右方向键切换历史位置。Ctrl+A 全选可见项，Ctrl+L 编辑地址，Ctrl+Shift+N 新建文件夹，F2 重命名，Delete 请求删除确认。Esc 退出地址或筛选编辑。其他工作区仍用 Ctrl+Shift+N 新建连接。
 

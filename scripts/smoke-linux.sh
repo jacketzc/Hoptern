@@ -37,7 +37,11 @@ install_deb "$deb"
 fixture check
 desktop-file-validate "$root/usr/share/applications/hoptern.desktop"
 tar -xzf "$packages/$folder.tar.gz" -C "$work"
+test "$(<"$work/$folder/hoptern.package")" = portable
+test "$(<"$root/usr/lib/hoptern/hoptern.package")" = installed
+cmp "$work/$folder/hoptern" "$root/usr/lib/hoptern/hoptern"
 for path in "$work/$folder" "$root/usr/lib/hoptern"; do
+    grep -Eq '^[0-9a-f]{64}  hoptern\.package$' "$path/SHA256SUMS"
     (cd "$path" && sha256sum -c SHA256SUMS)
 done
 # Use fresh profiles for window-close checks (pending work prompts on exit).
@@ -50,6 +54,8 @@ timeout 10 bash -c 'until xdotool getactivewindow >/dev/null 2>&1 || xprop -root
 for exe in "$1/system/usr/bin/hoptern" "$1/$2/hoptern"; do
     user=$(mktemp -d "$1/launch.XXXXXXXX")
     export HOME="$user" XDG_CONFIG_HOME="$user/config" XDG_DATA_HOME="$user/data" XDG_CACHE_HOME="$user/cache"
+    mkdir -p "$XDG_DATA_HOME/hoptern"
+    echo '{"automatic":false}' > "$XDG_DATA_HOME/hoptern/updates.json"
     "$exe" &
     pid=$!
     window=$(timeout 25 xdotool search --sync --all --onlyvisible --pid "$pid" --name '^Hoptern$' | head -1)

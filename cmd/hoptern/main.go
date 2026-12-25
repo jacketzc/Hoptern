@@ -20,8 +20,12 @@ import (
 )
 
 type app struct {
+	updates                          updateState
+	terminalEnter                    enterKeys
 	desktop                          desktopState
 	sidebarWidth, fileSplit          *ui.Signal[float32]
+	islands                          *ui.Signal[bool]
+	revealProfileID                  string
 	saveErr                          error
 	edits                            *editManager
 	runs                             map[string]*mappingRun
@@ -39,6 +43,8 @@ type app struct {
 	queue                            *transfer.Manager
 	fileRev                          *ui.Signal[int]
 	stopQueueUI                      context.CancelFunc
+	uploadReviews                    int
+	readyReviews                     []uploadReview
 	fileErr                          error
 	shutdownDone                     chan struct{}
 	shutdownErr                      error
@@ -141,6 +147,7 @@ func run() error {
 		}
 	}
 	a := newApp(dir, dataDir, data)
+	a.updates.cache = cache
 	if err := a.restore.resume(dir, &a.data); err != nil {
 		return fmt.Errorf("cannot read restore journal: %w", err)
 	}
@@ -155,6 +162,7 @@ func run() error {
 	mygo.App.SetWindowStateStore(a)
 	mygo.App.WhenReady(func() {
 		a.w = mygo.NewWindow(mygo.WindowOptions{StateKey: "main", Title: "Hoptern", Width: 1280, Height: 800, MinWidth: 800, MinHeight: 520, Content: ui.View(a.mount)})
+		a.watchNativeEnter()
 		a.w.OnClose(func(e *mygo.CloseEvent) {
 			e.PreventDefault()
 			a.closeWindow()
@@ -182,6 +190,9 @@ func (a *app) shutdown() {
 		a.save()
 	}
 	a.closing = true
+	if a.updates.stop != nil {
+		a.updates.stop()
+	}
 	a.stopTray()
 	for id := range a.runs {
 		a.stopMapping(id)

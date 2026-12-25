@@ -7,10 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 )
 
 func TestOpenSSHCopyData(t *testing.T) {
-	const server = "/usr/lib/openssh/sftp-server"
+	server := sftptest.OpenSSHServer()
 	if _, err := os.Stat(server); err != nil {
 		t.Skip("OpenSSH SFTP server not installed")
 	}
