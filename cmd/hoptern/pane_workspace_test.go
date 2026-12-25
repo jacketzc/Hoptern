@@ -136,6 +136,165 @@ func TestPaneWorkspaceDrag(t *testing.T) {
 	}
 }
 
+func TestPaneNarrowDoubleClick(t *testing.T) {
+	for _, layout := range []string{layoutIslands, layoutClassic} {
+		t.Run(layout, func(t *testing.T) { testNarrowDoubleClick(t, layout) })
+	}
+}
+
+func testNarrowDoubleClick(t *testing.T, layout string) {
+	a, w, tabs := paneFixture(t, 8)
+	first, second := tabs[0], tabs[1]
+	a.joinPane(first, second, paneRight)
+	a.selectTab(first)
+	a.islands.Set(layout == layoutIslands)
+	a.sidebar.Set(false)
+	// 422 DIP strip including All tabs, plus the toolbar and workspace tools.
+	extra := float32(toolbarWidth + 69)
+	if layout == layoutIslands {
+		extra += islandGap
+	}
+	w.Resize(422+extra, 520)
+	w.Frame()
+	w.Frame()
+	title, ok := w.Find(second.title())
+	if !ok || title.W >= 48 {
+		t.Fatal("missing narrow member", title)
+	}
+	start := a.canvas.Bounds().X
+	overflow, ok := w.Find("All tabs")
+	if !ok || overflow.X+overflow.W-start != 422 {
+		t.Fatal("unexpected strip width", overflow.X+overflow.W-start)
+	}
+	at := title.Center()
+	if layout == layoutIslands {
+		at.X = start + 203
+	}
+	if !title.Contains(at) {
+		t.Fatal("review point missed the inactive title")
+	}
+	w.ClickAt(at)
+	w.Frame()
+	if a.current.Peek() != second || second.group.maximized != nil {
+		t.Fatal("first click did not select member")
+	}
+	w.PressButton(at, 0, 2)
+	w.ReleaseButton(at, 0)
+	w.Frame()
+	if !slices.Equal(a.tabs, tabs) || second.group == nil || second.group.maximized != second || first.view.Valid() {
+		t.Fatalf("narrow double-click should maximize without closing any of the eight tabs, got %d", len(a.tabs))
+	}
+
+	// A single click must still allow normal close once the pointer moves.
+	title, ok = w.Find(first.title())
+	if !ok {
+		t.Fatal("missing hidden member")
+	}
+	w.ClickAt(title.Center())
+	if layout == layoutClassic {
+		w.MoveTo(first.view.Bounds().Center())
+	} else {
+		w.MoveTo(ui.Point{X: title.Center().X + 6, Y: title.Center().Y})
+	}
+	w.Frame()
+	closeButton, ok := w.Find("Close tab")
+	if !ok || a.current.Peek() != first {
+		t.Fatal("active close button did not return")
+	}
+	w.ClickAt(closeButton.Center())
+	if !slices.Equal(a.tabs, tabs[1:]) {
+		t.Fatal("deliberate close did not remove only the selected tab")
+	}
+}
+
+func TestPaneCloseKeyModifiers(t *testing.T) {
+	a, w, tabs := paneFixture(t, 2)
+	a.joinPane(tabs[0], tabs[1], paneRight)
+	w.Frame()
+	if err := w.Focus("Close tab"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(ui.Ctrl|ui.Shift, ui.KeyEnter)
+	w.Frame()
+	if !slices.Equal(a.tabs, tabs) || tabs[1].group == nil || tabs[1].group.maximized != tabs[1] {
+		t.Fatal("focused close button intercepted maximize")
+	}
+	if err := w.Focus("Close tab"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(ui.Shift, ui.KeySpace)
+	w.Key(ui.Shift, ui.KeyEnter)
+	if len(a.tabs) != 2 {
+		t.Fatal("modified activation closed a tab")
+	}
+	w.Key(0, ui.KeySpace)
+	if len(a.tabs) != 1 {
+		t.Fatal("plain Space did not close one tab")
+	}
+	w.Frame()
+	if err := w.Focus("Close tab"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(0, ui.KeyEnter)
+	if len(a.tabs) != 0 {
+		t.Fatal("plain Enter did not close the last tab")
+	}
+}
+
+func TestPaneDragCancelFocus(t *testing.T) {
+	for _, kind := range []string{"escape", "center", "outside", "group", "find"} {
+		t.Run(kind, func(t *testing.T) {
+			a, w := terminalFixture(t)
+			one, two := attachProbe(t, a, w, false, nil), attachProbe(t, a, w, true, nil)
+			a.joinPane(one.tab, two.tab, paneRight)
+			w.Frame()
+			w.Frame()
+			label := one.title()
+			if kind == "group" {
+				label = a.groupTitle(one.group)
+			}
+			from, ok := w.Find(label)
+			if !ok || !two.view.FocusWithin() {
+				t.Fatal("missing drag source or terminal focus")
+			}
+			if kind == "find" {
+				w.Key(ui.Ctrl|ui.Shift, ui.KeyF)
+				w.Frame()
+				if !w.Focused("Find in terminal") {
+					t.Fatal("find field did not take focus")
+				}
+			}
+			to := two.view.Bounds().Center()
+			escape := kind == "escape" || kind == "find"
+			if escape {
+				to.Y = two.view.Bounds().Y + 10
+			}
+			if kind == "outside" {
+				to.X = 10
+			}
+			root := one.group.root
+			w.PressButton(from.Center(), 0, 1)
+			w.MoveTo(to)
+			if escape {
+				w.Key(0, ui.KeyEscape)
+			}
+			w.ReleaseButton(to, 0)
+			w.Frame()
+			if a.current.Peek() != two.tab || two.group.root != root {
+				t.Fatal("canceled drag changed selection or layout")
+			}
+			w.Type("x")
+			if kind == "find" {
+				if !w.Focused("Find in terminal") || two.findState.text.Peek() != "x" || one.delta(t) != "" || two.delta(t) != "" {
+					t.Fatal("canceled drag lost find focus or leaked input")
+				}
+			} else if !two.view.FocusWithin() || one.delta(t) != "" || two.delta(t) != "x" {
+				t.Fatal("input did not reach the original terminal alone")
+			}
+		})
+	}
+}
+
 func TestPaneWorkspaceLifecycle(t *testing.T) {
 	a, w, tabs := paneFixture(t, 5)
 	one, two, three, four, five := tabs[0], tabs[1], tabs[2], tabs[3], tabs[4]

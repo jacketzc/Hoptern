@@ -14,6 +14,18 @@ type stripItem struct {
 	header   *paneGroup
 }
 
+// While the pointer rests on a newly selected title, keep the old width
+// allocation. Otherwise a second press can land on a different control.
+type stripClick struct {
+	target, previous *tab
+	at               ui.Point
+}
+
+const (
+	stripClickSlop = 4 // DIP of pointer motion between presses
+	tabCloseSize   = 24
+)
+
 func (item stripItem) active(t *tab) bool {
 	if item.header != nil {
 		return item.header.folded && t != nil && t.group == item.header
@@ -68,9 +80,13 @@ func (a *app) tabStrip() {
 			}
 			// A first click can change focus. Keep the title node mounted
 			// so MyGo recognizes the next press on it as a double-click.
+			click := ui.NewSignal(stripClick{})
 			widths := ui.NewMemoFunc(func() []float32 {
 				space := available()
 				active := a.current.Get()
+				if c := click.Get(); c.target != nil && c.target == active {
+					active = c.previous
+				}
 				index := slices.IndexFunc(items, func(item stripItem) bool { return item.active(active) })
 				if grouped || islands {
 					return stripWidths(space, headers, index, gap)
@@ -96,7 +112,7 @@ func (a *app) tabStrip() {
 						})
 					} else {
 						ui.Show(func() bool { return width() > 0 }, func() {
-							a.tabButton(item.t, item.position, width, i+1 < len(items))
+							a.tabButton(item.t, item.position, width, i+1 < len(items), click)
 						})
 					}
 				}
@@ -157,7 +173,7 @@ func (a *app) groupHeader(g *paneGroup, width float32, active, islands bool) {
 			g.folded = !g.folded
 			bump(a.revision)
 		}).Children(func() { icon(symbol, 14) })
-		ui.ButtonBase().Label(name).Tooltip(name).Drag(g).Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Justify(s.Center), s.Hover(s.Background(selected))).OnClick(func() {
+		ui.ButtonBase().Label(name).Tooltip(name).KeepFocus().Drag(g).Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Justify(s.Center), s.Hover(s.Background(selected))).OnClick(func() {
 			a.selectTab(g.focus)
 		}).Children(func() { ui.Text(name).Style(s.SingleLine(true)) })
 	})

@@ -306,7 +306,7 @@ func (a *app) menuTool(name, label string) ui.Element {
 	return ui.Themed(a.menuTheme).Style(s.Background(s.Transparent), s.TextColor(fg), s.Width(28), s.Height(28), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected))).Tooltip(label).Children(func() { icon(name, 16) })
 }
 
-func (a *app) tabButton(t *tab, position int, width func() float32, divider bool) {
+func (a *app) tabButton(t *tab, position int, width func() float32, divider bool, click *ui.Signal[stripClick]) {
 	islands := a.islands != nil && a.islands.Peek()
 	active := func() bool { return a.current.Get() == t }
 	row := ui.Row().Style(s.Width(width), s.Height(tabHeight), s.Align(s.Center), s.Overflow(s.Clip), s.NoShrink(true))
@@ -337,13 +337,29 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 	}
 	a.stripDrop(row, t)
 	a.groupLine(row, t.group)
-	row.OnPointer(middleClose).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).OnHover(hover.Set).Children(func() {
+	row.OnHover(func(in bool) {
+		hover.Set(in)
+		if !in && click.Peek().target == t {
+			click.Set(stripClick{})
+		}
+	}).OnPointerMove(func(x, y float32) {
+		if c := click.Peek(); c.target == t {
+			dx, dy := x-c.at.X, y-c.at.Y
+			if dx*dx+dy*dy > stripClickSlop*stripClickSlop {
+				click.Set(stripClick{})
+			}
+		}
+	})
+	row.OnPointer(middleClose).ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).Children(func() {
 		title := a.stripTitle(t)
 		double := false
-		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).Drag(t).OnPointer(middleClose).OnPointer(func(e ui.PointerEvent) {
+		var press ui.Point
+		ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Tooltip(title).KeepFocus().Drag(t).OnPointer(middleClose).OnPointer(func(e ui.PointerEvent) {
 			// A direct press can precede the first hover frame. Keep the
 			// switch target stable until release or drag cancellation.
 			if e.Kind == ui.PointerPress {
+				r := row.Bounds()
+				press = ui.Point{X: e.Window.X - r.X, Y: e.Window.Y - r.Y}
 				double = e.Button == 0 && e.Clicks == 2
 				held.Set(true)
 			}
@@ -360,6 +376,9 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 			if double && t.group != nil {
 				a.maximizePane(t)
 			} else {
+				if previous := a.current.Peek(); previous != t && row.Bounds().W < 96 {
+					click.Set(stripClick{target: t, previous: previous, at: press})
+				}
 				a.selectTab(t)
 			}
 		}).Children(func() {
@@ -386,6 +405,10 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 		})
 		// Below 48 DIP the whole inactive tab remains a switch target.
 		ui.Show(func() bool {
+			if c := click.Get(); c.target == t && active() {
+				// Don't introduce a close button under the first click.
+				return width() >= 48 && c.at.X+stripClickSlop < width()-tabCloseSize
+			}
 			return active() || width() >= 96 || width() >= 48 && !held.Get() && (hover.Get() || row.FocusWithin())
 		}, func() {
 			// MyGo may synthesize a click on primary release after
@@ -406,12 +429,12 @@ func (a *app) tabButton(t *tab, position int, width func() float32, divider bool
 				}
 				middleClose(e)
 			}
-			ui.Box().Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected))).Focusable().Label(a.tr("关闭标签", "Close tab")).OnPointer(closePointer).Tooltip(a.tr("关闭标签", "Close tab")).OnClick(func() {
+			ui.Box().Style(s.Width(tabCloseSize), s.Height(tabCloseSize), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected))).Focusable().Label(a.tr("关闭标签", "Close tab")).OnPointer(closePointer).Tooltip(a.tr("关闭标签", "Close tab")).OnClick(func() {
 				if !blockClick {
 					a.closeTab(t)
 				}
 			}).OnKey(func(e ui.KeyEvent) bool {
-				if e.Key == ui.KeyEnter || e.Key == ui.KeySpace {
+				if e.Mods == 0 && (e.Key == ui.KeyEnter || e.Key == ui.KeySpace) {
 					a.closeTab(t)
 					return true
 				}
