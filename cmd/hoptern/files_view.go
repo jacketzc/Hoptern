@@ -106,7 +106,7 @@ func (a *app) transferVerb(p *filePane) string {
 type filePaneSize struct{ ui.Reader[ui.Size] }
 
 func (p filePaneSize) width() int         { return int(p.Get().Width) - 2 }
-func (p filePaneSize) compact() bool      { return p.Get().Height < 150 }
+func (p filePaneSize) compact() bool      { return p.Get().Height < 180 }
 func (p filePaneSize) hideTools() bool    { return p.Get().Height < 88 }
 func (p filePaneSize) hideHeadings() bool { return p.Get().Height < 60 }
 

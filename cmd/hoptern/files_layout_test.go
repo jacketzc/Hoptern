@@ -244,6 +244,11 @@ func TestFileLayoutShortPreviewKeys(t *testing.T) {
 	f.upload.Set(preview)
 	w.Frame()
 	w.Frame()
+	for _, p := range []*filePane{f.local, f.remote} {
+		if r := p.table.Bounds(); r.H < 28 || r.Y+r.H > v.view.Bounds().H {
+			t.Fatalf("pending upload hid file rows: %v in %v", r, v.view.Bounds())
+		}
+	}
 	edit := func(t *testing.T, p *filePane, key ui.Key, value string, end ui.Key) {
 		t.Helper()
 		p.table.Focus()
