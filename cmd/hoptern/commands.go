@@ -43,7 +43,7 @@ func (a *app) menus() {
 			a.newMenu(m)
 			m.Separator()
 			m.Item(a.tr("导出配置…", "Export backup…")).OnClick(a.exportBackup)
-			m.Item(a.tr("导入配置…", "Import backup…")).OnClick(a.importBackup)
+			m.Item(a.tr("导入配置…", "Import configuration…")).OnClick(a.importBackup)
 			m.Separator()
 			if t := a.current.Peek(); t != nil {
 				m.Item(a.tr("关闭标签", "Close tab")).OnClick(func() { a.closeTab(t) })

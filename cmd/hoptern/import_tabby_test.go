@@ -1,0 +1,339 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/remote"
+)
+
+const tabbyFixture = `groups:
+  - {id: child, name: 开发, parent: root}
+  - {id: root, name: Lab}
+profiles:
+  - type: ssh
+    name: direct
+    group: child
+    options: {host: 127.0.0.1, user: tester, auth: password, password: discard-me}
+  - type: ssh
+    name: via
+    options:
+      host: 127.0.0.1
+      user: tester
+      port: 2022
+      auth: agent
+      jumpHost: discard-me
+      scripts: [discard-me]
+      forwardedPorts: [discard-me]
+  - type: local
+  - type: ssh
+    options: {port: 22}
+  - type: ssh
+    options: {host: 127.0.0.1, port: -1}
+ssh:
+  knownHosts: [discard-me]
+`
+
+func tabbyFile(t *testing.T, body string) string {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "合成.YML")
+	if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func awaitTabby(t *testing.T, w *ui.Tester, label string) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		w.Frame()
+		if w.HasText(label) {
+			return
+		}
+	}
+	t.Fatalf("expected %q", label)
+}
+
+func clickTabby(t *testing.T, w *ui.Tester, label string) {
+	t.Helper()
+	if err := w.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame()
+}
+
+func TestImportTabbySourcesAndCancel(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("APPDATA", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	if err := os.Mkdir(filepath.Join(root, "tabby"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "tabby", "config.yaml")
+	if err := os.WriteFile(path, []byte(tabbyFixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, w := fixtureWindow(t)
+	a.language.Set("zh")
+	a.chooseImportSource(func(mygo.OpenDialogOptions) ([]string, error) {
+		t.Error("unexpected native picker")
+		return nil, nil
+	})
+	w.Frame()
+	clickTabby(t, w, "打开本机 Tabby 配置")
+	awaitTabby(t, w, "Tabby 会话")
+	if !w.HasText("须复核路由") || !w.HasText("Tabby/Lab/开发/direct") || w.HasText("discard-me") {
+		t.Fatal("missing route warning, hierarchy or unsafe preview")
+	}
+	clickTabby(t, w, "取消")
+	a.language.Set("en")
+	a.chooseImportSource(func(o mygo.OpenDialogOptions) ([]string, error) {
+		if o.Multiple || o.Directory || len(o.Filters) != 1 || !slices.Equal(o.Filters[0].Extensions, []string{"yaml", "yml"}) {
+			t.Error("incorrect YAML filter")
+		}
+		return []string{path}, nil
+	})
+	w.Frame()
+	clickTabby(t, w, "Choose Tabby configuration (.yaml, .yml)…")
+	awaitTabby(t, w, "Tabby sessions")
+	clickTabby(t, w, "Clear all")
+	clickTabby(t, w, "Import")
+	if !w.HasText("Select at least one Tabby session") || a.writing {
+		t.Fatal("empty selection submitted")
+	}
+	clickTabby(t, w, "Cancel")
+	if a.modal.Peek() || len(a.data.Profiles)+len(a.data.Groups)+len(a.tabs) != 0 || a.writing {
+		t.Fatal("cancel changed configuration or workspace")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != tabbyFixture {
+		t.Fatal("source changed")
+	}
+}
+
+func TestImportTabbyTreeDropAndReview(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.data = a.data.AddGroup("Drop here")
+	bump(a.treeRev)
+	w.Frame()
+	r, ok := w.Find("Drop here")
+	if !ok || !w.DropFiles(r.Center(), tabbyFile(t, tabbyFixture)) {
+		t.Fatal("Connections did not accept YAML")
+	}
+	awaitTabby(t, w, "route review required")
+	if !w.HasText("Skipped non-SSH") || !w.HasText("Invalid port") || !w.HasText("Invalid address") ||
+		w.HasText("discard-me") || len(a.data.Profiles) != 0 {
+		t.Fatal("incorrect preview")
+	}
+	clickTabby(t, w, "Import")
+	awaitTabby(t, w, "Imported 2 · Skipped 1 · Failed 2")
+	if !w.HasText("Setup needed for 1") || !w.HasText("Invalid port") {
+		t.Fatal("incomplete result summary")
+	}
+	clickTabby(t, w, "Done")
+	if len(a.tabs) != 0 || len(a.data.Profiles) != 2 || len(a.data.Mappings) != 0 {
+		t.Fatal("unexpected import side effects")
+	}
+	p, via := a.data.Profiles[0], a.data.Profiles[1]
+	if p.Group != "Tabby/Lab/开发" || p.Port != 22 || p.Auth != "password" || p.RoutePending || p.CredentialRef != "" ||
+		via.AuthHint != "agent" || !via.RoutePending || via.JumpID != "" || remote.Validate(destination(a.data, via)) == nil {
+		t.Fatal("incorrect route or identity")
+	}
+	a.open(via, nil)
+	w.Frame()
+	if w.Checked("Direct") || w.Checked("Jump host") || !w.HasText("Choose Direct or Jump host") {
+		t.Fatal("route review bypassed")
+	}
+	clickTabby(t, w, "Save")
+	if !a.modal.Peek() || len(a.tabs) != 0 {
+		t.Fatal("unconfirmed route submitted")
+	}
+	clickTabby(t, w, "Direct")
+	clickTabby(t, w, "Save")
+	if got, ok := a.saved(via.ID); !ok || got.RoutePending || got.Auth != "agent" || got.JumpID != "" {
+		t.Fatal("explicit Direct not applied")
+	}
+	a.shutdown()
+	<-a.shutdownDone
+	raw, err := os.ReadFile(filepath.Join(a.dir, "profiles.json"))
+	if a.shutdownErr != nil || err != nil || bytes.Contains(raw, []byte("discard-me")) {
+		t.Fatal("invalid or unsafe persisted configuration")
+	}
+}
+
+func TestImportTabbyInvalidFiles(t *testing.T) {
+	a, w := fixtureWindow(t)
+	for _, tc := range []struct{ body, message string }{
+		{"", "configuration is empty"},
+		{tabbyFixture + "broken: [discard-me", "Invalid or unsupported Tabby YAML"},
+		{"encrypted: true\ndata: discard-me", "Encrypted Tabby configurations"},
+	} {
+		a.importFiles([]string{tabbyFile(t, tc.body)})
+		awaitTabby(t, w, tc.message)
+		if a.modal.Peek() || a.writing || len(a.data.Profiles)+len(a.data.Groups)+len(a.tabs) != 0 || w.HasText("discard-me") {
+			t.Fatal("broken file produced a partial import or exposed input")
+		}
+	}
+	a.importFiles([]string{tabbyFile(t, "profiles: [{type: local}, {type: ssh}]")})
+	awaitTabby(t, w, "Imported 0 · Skipped 1 · Failed 1")
+	if w.HasExactText("Import") || !w.HasText("No importable SSH sessions") {
+		t.Fatal("all-rejected preview offered a write")
+	}
+}
+
+func TestImportTabbyChooseLocalKey(t *testing.T) {
+	src, err := readTabby(tabbyFile(t, "profiles:\n  - type: ssh\n    options: {host: 127.0.0.1, user: tester, auth: publicKey, privateKeys: [/foreign/one, /foreign/two]}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := localImportKey(t, "one", false), localImportKey(t, "two", true)
+	a, w := fixtureWindow(t)
+	a.previewWithPicker(src, nil, func(opts mygo.OpenDialogOptions) ([]string, error) {
+		if !opts.Multiple || opts.Directory {
+			t.Error("expected local key multi-select")
+		}
+		return []string{one, two}, nil
+	})
+	w.Frame()
+	clickTabby(t, w, "Choose OpenSSH keys…")
+	awaitTabby(t, w, "Keys linked for 0 of 1")
+	if !w.HasText("2 source candidates") || w.HasText("/foreign/") || w.HasText("Xshell") {
+		t.Fatal("key candidates were not isolated")
+	}
+	if r, ok := w.Find("Select all"); ok {
+		w.Scroll(r.Center(), 0, 360)
+		w.Frame()
+	}
+	clickTabby(t, w, "Choose on first open")
+	clickTabby(t, w, "two")
+	awaitTabby(t, w, "Keys linked for 1 of 1")
+	clickTabby(t, w, "Import")
+	awaitTabby(t, w, "Imported 1 · Skipped 0 · Failed 0")
+	if len(a.data.Profiles) != 1 || a.data.Profiles[0].KeyPath != two || a.data.Profiles[0].AuthHint != "key" {
+		t.Fatal("wrong key persisted")
+	}
+}
+
+func TestImportTabbyLocalKeysAndDrafts(t *testing.T) {
+	src, err := readTabby(tabbyFile(t, `profiles:
+  - type: ssh
+    name: key
+    options:
+      host: 127.0.0.1
+      user: tester
+      auth: publicKey
+      privateKeys: [/foreign/one, /foreign/two]
+      passphrase: discard-me
+  - {type: ssh, name: missing, options: {host: 127.0.0.1}}
+  - {type: ssh, name: interactive, options: {host: 127.0.0.1, auth: keyboardInteractive}}
+  - {type: ssh, name: proxy, options: {host: 127.0.0.1, user: tester, auth: password, proxyCommand: discard-me}}
+`))
+	if err != nil || len(src.Backup.Profiles) != 4 || len(missingPaths(src.Backup)) != 0 || len(src.Auth)+len(src.Keys) != 0 {
+		t.Fatal("invalid projection")
+	}
+	rows := src.Backup.Profiles
+	if rows[0].KeyPath != "" || src.tabby.keyCounts[rows[0].ID] != 2 || rows[1].AuthHint != "" ||
+		rows[2].AuthHint != "interactive" || !rows[3].RoutePending || rows[3].AuthHint != "password" {
+		t.Fatal("incorrect pending setup")
+	}
+	one, two := localImportKey(t, "one", false), localImportKey(t, "two", true)
+	keys, failed := readXshellKeys([]string{one, two})
+	if keys == nil || failed != 0 {
+		t.Fatal("failed to validate synthetic local keys")
+	}
+	keys.match(src)
+	choice := keys.byID[rows[0].ID]
+	if choice == nil || choice.Peek() != "" || len(keys.byID) != 1 {
+		t.Fatal("unexpected automatic key selection")
+	}
+	v := newImportView(src)
+	v.localKeys.Set(keys)
+	choice.Set(one)
+	choice.Set(two)
+	b, err := v.snapshot().selection()
+	if err != nil || b.Profiles[0].KeyPath != two || rows[0].KeyPath != "" {
+		t.Fatal("relink did not select exactly one local path")
+	}
+	req := v.request()
+	plan, err := req.plan(b, profile.Data{Version: 2}, profile.Skip)
+	if err != nil || !req.localKeysUnchanged(b, plan) {
+		t.Fatal("confirmed link rejected")
+	}
+	for _, p := range plan.Data.Profiles {
+		if p.Auth != "pending" || remote.Validate(destination(plan.Data, p)) == nil {
+			t.Fatal("draft can connect")
+		}
+	}
+	if err := os.Remove(two); err != nil || req.localKeysUnchanged(b, plan) {
+		t.Fatal("missing local key accepted")
+	}
+}
+
+func TestImportTabbyDuplicatesAndBinding(t *testing.T) {
+	src, err := readTabby(tabbyFile(t, `profiles:
+  - {type: ssh, id: unrelated, name: same, options: {host: 127.0.0.1, user: tester, auth: password}}
+  - {type: ssh, name: same, options: {host: 127.0.0.1, user: other, auth: agent}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newImportView(src)
+	req := v.request()
+	b, err := v.snapshot().selection()
+	if err != nil || len(b.Profiles) != 2 {
+		t.Fatal("missing input profiles")
+	}
+	p := profile.Profile{ID: "local", Name: "same", Group: "Tabby", Host: "127.0.0.1", Port: 22, User: "tester", Auth: "password", CredentialRef: "fixture"}
+	base := profile.Data{Version: 2}
+	p.Binding = base.Binding(p)
+	base = base.With(p, false)
+	skip, err := req.plan(b, base, profile.Skip)
+	if err != nil || len(skip.Skipped) != 2 || len(skip.Data.Profiles) != 1 || skip.Data.Profiles[0] != p {
+		t.Fatal("default skip changed the existing profile")
+	}
+	rename, err := req.plan(b, base, profile.Rename)
+	if err != nil || len(rename.Data.Profiles) != 3 || rename.Data.Profiles[0] != p || rename.Data.Profiles[1].Name == rename.Data.Profiles[2].Name {
+		t.Fatal("duplicate copies not independently renamed")
+	}
+	if _, err := req.plan(b, base, profile.Overwrite); err == nil {
+		t.Fatal("ambiguous overwrite accepted")
+	}
+	b.Profiles = b.Profiles[:1]
+	for _, change := range []string{"none", "user", "route"} {
+		candidate := b
+		candidate.Profiles = slices.Clone(b.Profiles)
+		row := &candidate.Profiles[0]
+		switch change {
+		case "user":
+			row.User = "changed"
+		case "route":
+			row.RoutePending, row.Auth, row.AuthHint = true, "pending", "password"
+		}
+		plan, err := req.plan(candidate, base, profile.Overwrite)
+		got, ok := plan.Data.Find(p.ID)
+		if err != nil || !ok || got.RoutePending != row.RoutePending || (got.CredentialRef == p.CredentialRef) != (change == "none") ||
+			(len(plan.Data.Retired) == 1) != (change != "none") || base.Profiles[0] != p {
+			t.Fatalf("wrong binding for %s", change)
+		}
+	}
+}
+
+func TestImportTabbyOverwriteRequiresConfirmation(t *testing.T) {
+	a, w := fixtureWindow(t)
+	old := profile.Profile{ID: "original", Name: "node", Group: "Tabby", Host: "127.0.0.1", Port: 22, User: "tester", Auth: "agent"}
+	a.data = a.data.With(old, false)
+	a.importFiles([]string{tabbyFile(t, "profiles: [{type: ssh, name: node, options: {host: 127.0.0.1, user: tester, auth: agent, jumpHost: omitted}}]")})
+	awaitTabby(t, w, "Duplicates 1")
+	clickTabby(t, w, "Skip")
+	clickTabby(t, w, "Overwrite")
+	clickTabby(t, w, "Import")
+	if !w.HasText("remove saved jumps") || !w.HasText("Confirm the options above first") || a.writing || a.data.Profiles[0] != old {
+		t.Fatal("unconfirmed overwrite changed the existing profile")
+	}
+}

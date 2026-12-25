@@ -158,13 +158,17 @@ func (a *app) previewImport(src importSource, missing []backupPath) {
 
 func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys func(mygo.OpenDialogOptions) ([]string, error)) {
 	b := src.Backup
-	if src.xshell && len(b.Profiles) == 0 {
+	source := src.sessionSource()
+	if source != "" && len(b.Profiles) == 0 {
 		page := ui.NewSignal(0)
 		a.show(&dialog{form: true, compact: true, build: func() {
-			a.formHeader(a.tr("导入配置", "Import configuration"), "download", page, "Xshell")
+			a.formHeader(a.tr("导入配置", "Import configuration"), "download", page, source)
 			formPages(page, func(int) {
 				ui.Text(a.tr("没有可导入的 SSH 会话。请检查导出内容或改选其他会话文件。", "No importable SSH sessions. Check the export or select other session files.")).Style(s.Width(s.Fill))
 				a.importFailures(src.failed)
+				if src.tabby != nil {
+					ui.Text(a.tabbyReport(src.tabby, 0, 0, 0)).Style(s.Width(s.Fill))
+				}
 			})
 			formFooter(func() { formButton(a.tr("关闭", "Close"), a.cancelForm) })
 		}})
@@ -185,8 +189,8 @@ func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys
 	if len(missing) > 0 {
 		labels = append(labels, a.tr("重选路径", "Replace paths"))
 	}
-	if src.xshell {
-		labels[0] = a.tr("Xshell 会话", "Xshell sessions")
+	if source != "" {
+		labels[0] = source + a.tr(" 会话", " sessions")
 	}
 	a.show(&dialog{form: true, build: func() {
 		a.formHeader(a.tr("导入配置", "Import configuration"), "download", page, labels...)
@@ -206,7 +210,7 @@ func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys
 				return
 			}
 			a.importRows(view, policy, policies, pickKeys)
-			if !src.xshell {
+			if source == "" {
 				ui.Text(a.tr("导入后不会连接。导入的映射不自动启动。", "Import opens no connections. Imported mappings have automatic start disabled.")).Style(s.TextColor(formHint), s.Width(s.Fill))
 			}
 			formRow(a.tr("重复项", "Duplicates"), func() { ui.Select(policy, policies).Style(formControl(), s.Width(s.Fill)) })
@@ -216,6 +220,9 @@ func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys
 						ui.Checkbox(view.replaceSecrets, a.tr("同时覆盖已有连接的凭据和私钥", "Also replace credentials and keys on existing profiles"))
 					}
 					confirm := a.tr("确认覆盖重复项。身份变更将解除原凭据绑定。", "Overwrite duplicates and retire credentials if identity changes.")
+					if src.tabby != nil {
+						confirm = a.tr("确认覆盖重复项并移除原跳板。未标记复核的会话将直连。身份、路由或私钥路径变化（包括留空）将移除原凭据。", "Overwrite duplicates and remove saved jumps. Sessions without a route warning will use Direct. Changing identity, route or key path (including clearing it) removes saved credentials.")
+					}
 					if src.xshell {
 						confirm = a.tr("确认覆盖重复项并改为直连，移除原跳板设置。登录身份相同会保留已确认的认证设置。身份、路由或私钥路径变化（包括留空）将移除原凭据。", "Overwrite duplicates and switch to Direct, removing saved jump settings. Keep confirmed logins for identical identities. Changing the identity, route or key path (including clearing it) removes saved credentials.")
 					}
@@ -269,8 +276,8 @@ func (a *app) previewWithPicker(src importSource, missing []backupPath, pickKeys
 					return
 				}
 				candidate := view.snapshot()
-				if src.xshell && len(candidate.ids) == 0 {
-					problem.Set(failure(a.tr("请至少勾选一个 Xshell 会话", "Select at least one Xshell session")))
+				if source != "" && len(candidate.ids) == 0 {
+					problem.Set(failure(fmt.Sprintf(a.tr("请至少勾选一个 %s 会话", "Select at least one %s session"), source)))
 					return
 				}
 				if !usePrefs.Peek() {
@@ -430,7 +437,7 @@ func (a *app) applyBackup(sel importSelection, mode profile.DuplicatePolicy, pat
 				a.writing = false
 				a.save() // Flush any recent connections queued during validation.
 				text := a.tr("请检查路径、设置和引用，或选择重命名副本。", "Check paths, preferences and references, or rename copies.")
-				if req.xshell {
+				if req.xshell || req.tabby != nil {
 					text = a.tr("请检查分组和重复项，或选择重命名副本。", "Check the group and duplicates, or choose Rename copies.")
 				}
 				if changedKey {

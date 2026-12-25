@@ -25,6 +25,7 @@ type xshellPreview struct {
 type importSource struct {
 	archive.Payload
 	xshell      bool
+	tabby       *tabbyPreview
 	sourceName  string
 	xshellRows  map[string]xshellPreview
 	privateKeys int
@@ -72,7 +73,7 @@ func (a *app) chooseImportSource(open func(mygo.OpenDialogOptions) ([]string, er
 	a.show(&dialog{form: true, compact: true, build: func() {
 		a.formHeader(a.tr("导入", "Import"), "download", page, a.tr("选择来源", "Choose source"))
 		formPages(page, func(int) {
-			ui.Text(a.tr("可直接拖入连接树。Xshell 仅导入连接信息，不迁移密码、私钥、口令或脚本。", "You can also drop onto Connections. Xshell passwords, private keys, passphrases and scripts are not imported.")).Style(s.Width(s.Fill))
+			ui.Text(a.tr("也可拖入连接树。Xshell 和 Tabby 仅导入 SSH 连接信息。", "You can also drop files onto Connections. Xshell and Tabby import SSH settings only.")).Style(s.Width(s.Fill))
 			pick := func(opts mygo.OpenDialogOptions) {
 				opts.Parent = a.w
 				a.finish()
@@ -103,6 +104,7 @@ func (a *app) chooseImportSource(open func(mygo.OpenDialogOptions) ([]string, er
 			formButton(a.tr("选择 Xshell 会话目录…", "Choose Xshell Sessions folder…"), func() {
 				pick(mygo.OpenDialogOptions{Title: a.tr("选择 Xshell 会话目录", "Select an Xshell Sessions folder"), Directory: true})
 			})
+			a.tabbySources(pick)
 		})
 		formFooter(a.cancelButton)
 	}})
@@ -137,6 +139,12 @@ func (a *app) importFiles(paths []string) {
 			err = e
 		case len(names) == 1 && ext == ".json":
 			src.Backup, err = readBackup(names[0])
+		case len(names) == 1 && (ext == ".yaml" || ext == ".yml"):
+			src, err = readTabby(names[0])
+			if err != nil {
+				a.post(func() { a.tabbyError(err) })
+				return
+			}
 		default:
 			rows, count, e := xshell.ReadPreview(names)
 			src, err = fromXshell(rows), e
@@ -223,8 +231,11 @@ func (a *app) importResult(plan profile.ImportPlan, r importCredentials, secrets
 			pending++
 		}
 	}
-	if r.xshell {
+	if r.xshell || r.tabby != nil {
 		result := fmt.Sprintf(a.tr("已导入 %d 个会话 · 跳过 %d · 失败 %d", "Imported %d · Skipped %d · Failed %d"), r.total-skipped, skipped, r.failed)
+		if r.tabby != nil {
+			result = a.tabbyReport(r.tabby, r.total-skipped, r.total-len(plan.IDs), len(plan.Skipped))
+		}
 		if pending > 0 {
 			result += fmt.Sprintf(a.tr("\n%d 个会话待补充。双击连接或选择“编辑”，补齐信息后再连接。", "\nSetup needed for %d. Double-click a session or choose Edit to finish before connecting."), pending)
 		}

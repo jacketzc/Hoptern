@@ -74,6 +74,13 @@ func (k *xshellKeys) match(src importSource) {
 	uses := make(map[xshell.KeyLabel]int)
 	k.byID = make(map[string]*ui.Signal[string])
 	k.shared = make(map[*ui.Signal[string]]int)
+	if src.tabby != nil {
+		// Never match an untrusted Tabby path to a local key, even by name.
+		for id := range src.tabby.keyCounts {
+			k.byID[id] = ui.NewSignal("")
+		}
+		return
+	}
 	for _, p := range src.Backup.Profiles {
 		if p.Auth != "pending" || p.AuthHint != "key" {
 			continue
@@ -115,7 +122,7 @@ func (k *xshellKeys) match(src importSource) {
 
 // Recheck only files selected for sessions that will actually be written.
 func (r importCredentials) localKeysUnchanged(b profile.Backup, plan profile.ImportPlan) bool {
-	if !r.xshell {
+	if !r.xshell && r.tabby == nil {
 		return true
 	}
 	checked := map[string]bool{}
@@ -142,13 +149,13 @@ func (r importCredentials) localKeysUnchanged(b profile.Backup, plan profile.Imp
 func (a *app) xshellKeyPicker(v *importView, open func(mygo.OpenDialogOptions) ([]string, error)) {
 	for _, p := range v.src.Backup.Profiles {
 		if p.AuthHint == "key" {
-			a.renderXshellPicker(v, open)
+			a.renderLocalKeyPicker(v, open)
 			return
 		}
 	}
 }
 
-func (a *app) renderXshellPicker(v *importView, open func(mygo.OpenDialogOptions) ([]string, error)) {
+func (a *app) renderLocalKeyPicker(v *importView, open func(mygo.OpenDialogOptions) ([]string, error)) {
 	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
 		formButton(a.tr("选择 OpenSSH 私钥…", "Choose OpenSSH keys…"), func() {
 			if v.pickingKeys.Peek() || a.writing {
@@ -157,6 +164,9 @@ func (a *app) renderXshellPicker(v *importView, open func(mygo.OpenDialogOptions
 			owner := a.dialogs[0]
 			opts := mygo.OpenDialogOptions{Parent: a.w, Multiple: true, ShowHiddenFiles: true,
 				Title: a.tr("选择从 Xshell 导出的 OpenSSH 私钥（可多选）", "Choose OpenSSH private keys exported from Xshell")}
+			if v.src.tabby != nil {
+				opts.Title = a.tr("选择本机 OpenSSH 私钥（可多选）", "Choose local OpenSSH private keys")
+			}
 			v.pickingKeys.Set(true)
 			a.jobs.Go(func() {
 				paths, err := open(opts)
@@ -209,7 +219,13 @@ func (a *app) renderXshellPicker(v *importView, open func(mygo.OpenDialogOptions
 					}
 				}
 			}
+			if v.src.tabby != nil {
+				return fmt.Sprintf(a.tr("已关联 %d / %d 个私钥会话。每个会话请选择一个文件。仅保存路径。", "Keys linked for %d of %d key sessions. Select one per session. Only paths are saved."), linked, total)
+			}
 			return fmt.Sprintf(a.tr("已关联 %d / %d 个私钥会话。请核对文件名，共享引用会同步更改。仅保存路径，请保留原文件。", "Keys linked for %d of %d key sessions. Check the filenames. Shared selections change together. Keep the original files."), linked, total)
+		}
+		if v.src.tabby != nil {
+			return a.tr("不会读取 Tabby 中的私钥路径。请重新选择本机文件，再为每个会话指定一个，也可首次打开时补充。", "Tabby key paths are ignored. Reselect local files and assign one per session, or choose on first open.")
 		}
 		return a.tr("可多选，也可稍后补充。在 Xshell 的「工具 → 用户密钥管理器」中导出为 OpenSSH 格式。", "Optional. In Xshell, use Tools → User Key Manager to export OpenSSH keys. You can select several at once.")
 	}).Style(s.Width(s.Fill), s.TextColor(formHint))
