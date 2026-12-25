@@ -42,7 +42,7 @@ type app struct {
 	sshConfigFolded                  bool
 	recentExpanded                   *ui.Signal[bool]
 	queue                            *transfer.Manager
-	fileRev                          *ui.Signal[int]
+	fileRev, pendingTransfers        *ui.Signal[int]
 	stopQueueUI                      context.CancelFunc
 	uploadReviews                    int
 	readyReviews                     []uploadReview
@@ -71,6 +71,7 @@ type app struct {
 	theme                            *ui.Signal[*ui.Theme]
 	language, selected, query, quick *ui.Signal[string]
 	notice                           *ui.Signal[message]
+	warnings                         *ui.Signal[[]string]
 	openMenus                        int
 	sidebar, modal                   *ui.Signal[bool]
 	dialogs                          []*dialog

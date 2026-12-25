@@ -91,7 +91,7 @@ func (a *app) updateStatus() {
 	ui.Dynamic(func() {
 		u.revision.Get()
 		label := "v" + hoptern.Version()
-		if u.release == nil || a.modal.Get() || a.notice.Get().kind == failed || (!u.notify && u.cancelDownload == nil && u.path == "") {
+		if u.release == nil || a.modal.Get() || (!u.notify && u.cancelDownload == nil && u.path == "") {
 			ui.Text(label).Style(s.TextColor(muted))
 			return
 		}

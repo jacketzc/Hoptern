@@ -30,38 +30,86 @@ func (src importSource) sessionSource() string {
 	return ""
 }
 
-func (a *app) tabbySources(pick func(mygo.OpenDialogOptions)) {
-	formButton(a.tr("打开本机 Tabby 配置", "Open local Tabby configuration"), func() {
-		dir, err := os.UserConfigDir()
-		a.finish()
-		if err != nil || !filepath.IsAbs(dir) {
-			a.tabbyError(err)
+func (a *app) tabbySources(owner *dialog, open func(mygo.OpenDialogOptions) ([]string, error), initial string) {
+	problem := ui.NewSignal(initial)
+	busy := false
+	// Keep the chooser (and its focus owner) mounted until we have a
+	// valid preview. A cancelled native picker leaves the last error intact.
+	start := func(selectFile func() ([]string, error)) {
+		if busy || a.writing || a.closing {
 			return
 		}
-		a.importFiles([]string{filepath.Join(dir, "tabby", "config.yaml")})
+		busy = true
+		a.jobs.Go(func() {
+			names, err := selectFile()
+			var src importSource
+			var missing []backupPath
+			if err == nil && len(names) != 0 {
+				if len(names) != 1 || !filepath.IsAbs(names[0]) {
+					err = profile.Invalid
+				} else if ext := strings.ToLower(filepath.Ext(names[0])); ext != ".yaml" && ext != ".yml" {
+					err = tabby.ErrInvalid
+				} else {
+					src, err = readTabby(names[0])
+					missing = missingPaths(src.Backup)
+				}
+			}
+			a.post(func() {
+				busy = false
+				if !a.modal.Peek() || len(a.dialogs) == 0 || a.dialogs[0] != owner {
+					return
+				}
+				if err != nil {
+					problem.Set(a.tabbyError(err))
+					return
+				}
+				if len(names) == 0 {
+					return
+				}
+				a.finish()
+				a.previewImport(src, missing)
+			})
+		})
+	}
+	formButton(a.tr("打开本机 Tabby 配置", "Open local Tabby configuration"), func() {
+		start(func() ([]string, error) {
+			dir, err := os.UserConfigDir()
+			if err != nil || !filepath.IsAbs(dir) {
+				return nil, profile.Invalid
+			}
+			return []string{filepath.Join(dir, "tabby", "config.yaml")}, nil
+		})
 	})
-	formButton(a.tr("选择 Tabby 配置（.yaml、.yml）…", "Choose Tabby configuration (.yaml, .yml)…"), func() {
-		pick(mygo.OpenDialogOptions{
+	pick := func() {
+		opts := mygo.OpenDialogOptions{
+			Parent:          a.w,
 			Title:           a.tr("选择 Tabby 配置", "Select Tabby configuration"),
 			ShowHiddenFiles: true,
 			Filters:         []mygo.FileFilter{{Name: "Tabby YAML", Extensions: []string{"yaml", "yml"}}},
-		})
+		}
+		start(func() ([]string, error) { return open(opts) })
+	}
+	ui.DynamicOn(problem.Get, func(reason string) {
+		if reason == "" {
+			formButton(a.tr("选择 Tabby 配置（.yaml、.yml）…", "Choose Tabby configuration (.yaml, .yml)…"), pick)
+			return
+		}
+		ui.Text(reason).Role(ui.RoleAlert).Style(s.Width(s.Fill), s.NoShrink(true), s.TextColor(danger))
+		formButton(a.tr("选择配置文件…", "Choose configuration file…"), pick).ScrollIntoView(ui.ScrollIntoViewOptions{})
 	})
 }
 
-func (a *app) tabbyError(err error) {
-	var reason string
+func (a *app) tabbyError(err error) string {
 	switch err {
 	case tabby.ErrEmpty:
-		reason = a.tr("Tabby 配置为空。", "The Tabby configuration is empty.")
+		return a.tr("Tabby 配置为空。", "The Tabby configuration is empty.")
 	case tabby.ErrEncrypted:
-		reason = a.tr("无法导入加密的 Tabby 配置。请选择未加密的 YAML。", "Encrypted Tabby configurations are unsupported. Choose unencrypted YAML.")
+		return a.tr("无法导入加密的 Tabby 配置。请选择未加密的 YAML。", "Encrypted Tabby configurations are unsupported. Choose unencrypted YAML.")
 	case tabby.ErrInvalid:
-		reason = a.tr("Tabby YAML 格式错误或不受支持。请选择未加密的 config.yaml。", "Invalid or unsupported Tabby YAML. Choose an unencrypted config.yaml.")
+		return a.tr("Tabby YAML 格式错误或不受支持。请选择未加密的 config.yaml。", "Invalid or unsupported Tabby YAML. Choose an unencrypted config.yaml.")
 	default:
-		reason = a.tr("未找到或无法读取 Tabby 配置。请手动选择不超过 4 MiB 的 YAML 文件。", "Cannot find or read the Tabby configuration. Choose a YAML file up to 4 MiB manually.")
+		return a.tr("未找到或无法读取 Tabby 配置。请选择不超过 4 MiB 的 YAML 文件。", "Cannot find or read the Tabby configuration. Choose a YAML file up to 4 MiB.")
 	}
-	a.notice.Set(failure(reason))
 }
 
 func readTabby(path string) (importSource, error) {

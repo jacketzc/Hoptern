@@ -1,0 +1,251 @@
+package main
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern"
+	"github.com/jacketzc/Hoptern/internal/profile"
+	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/transfer"
+)
+
+func TestFeedbackLayoutAndFocus(t *testing.T) {
+	a, w := fixtureWindow(t)
+	rect := func(label string) ui.Rect {
+		t.Helper()
+		r, ok := w.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	for _, islands := range []bool{true, false} {
+		a.islands.Set(islands)
+		w.Frame()
+		if err := w.Focus("Find connections"); err != nil {
+			t.Fatal(err)
+		}
+		version := "v" + hoptern.Version()
+		before, zoom, canvas := rect(version), rect("UI  100%"), a.canvas.Bounds()
+		a.notice.Set(failure("Synthetic failure"))
+		w.Frame()
+		body, closeButton := rect("Synthetic failure"), rect("Dismiss notification")
+		if body.Y+body.H > 720-statusHeight || body.X < 550 || closeButton.X+closeButton.W > 1100 || !w.Focused("Find connections") {
+			t.Fatalf("misplaced notification or lost focus: %v %v", body, closeButton)
+		}
+		if _, ok := w.AccessByRole(ui.RoleButton, "Dismiss notification"); !ok {
+			t.Fatal("missing accessible dismiss button")
+		}
+		w.ClickAt(body.Center())
+		w.Frame()
+		if !w.HasText("Synthetic failure") || !w.Focused("Find connections") || rect(version) != before || rect("UI  100%") != zoom || a.canvas.Bounds() != canvas {
+			t.Fatal("body click dismissed feedback, moved the workspace or took focus")
+		}
+		jumpClick(t, w, "Dismiss notification")
+		if w.HasText("Synthetic failure") || !w.Focused("Find connections") || rect(version) != before || rect("UI  100%") != zoom {
+			t.Fatal("dismiss changed focus or status")
+		}
+	}
+	a.language.Set("zh")
+	w.Resize(310, 240)
+	long := strings.Repeat("文件路径/abc", 28)
+	a.notice.Set(message{text: long})
+	w.Frame()
+	body, button := rect(long), rect("关闭提示")
+	if body.X < 0 || body.Y < 0 || body.H < 28 || body.X+body.W > button.X || button.X+button.W > 310 || button.Y < 0 || button.Y+button.H > 240-statusHeight {
+		t.Fatalf("long message did not wrap within viewport: %v %v", body, button)
+	}
+	if _, ok := w.AccessByRole(ui.RoleButton, "关闭提示"); !ok {
+		t.Fatal("missing localized dismiss button")
+	}
+	jumpClick(t, w, "关闭提示")
+}
+
+func TestFeedbackLifetime(t *testing.T) {
+	a, w := fixtureWindow(t)
+	check := func(d time.Duration, want string) {
+		t.Helper()
+		w.Advance(d)
+		if a.notice.Peek().text != want || (want != "" && !w.HasText(want)) {
+			t.Fatalf("after %v want %q, got %q", d, want, a.notice.Peek().text)
+		}
+	}
+	a.notice.Set(message{text: "First"})
+	check(2*time.Second, "First")
+	a.notice.Set(failure("Replacement"))
+	check(7*time.Second, "Replacement")
+	check(time.Second, "")
+	for _, kind := range []messageKind{info, passed} {
+		a.notice.Set(message{"Repeated", kind})
+		check(2*time.Second, "Repeated")
+		a.notice.Set(message{"Repeated", kind})
+		check(2*time.Second, "Repeated")
+		check(time.Second, "")
+	}
+	a.notice.Set(message{text: "Pause"})
+	check(2*time.Second, "Pause")
+	r, ok := w.Find("Pause")
+	if !ok {
+		t.Fatal("notification missing")
+	}
+	w.MoveTo(r.Center())
+	check(4*time.Second, "Pause")
+	if err := w.Focus("Dismiss notification"); err != nil {
+		t.Fatal(err)
+	}
+	w.MoveTo(ui.Point{X: 10, Y: 10})
+	check(4*time.Second, "Pause")
+	if err := w.Focus("Find connections"); err != nil {
+		t.Fatal(err)
+	}
+	check(500*time.Millisecond, "Pause")
+	check(600*time.Millisecond, "")
+}
+
+func TestFeedbackPendingTransfers(t *testing.T) {
+	dir := t.TempDir()
+	d, lock, err := profile.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	d.Settings.Language = "en"
+	a := newApp(dir, "", d)
+	q, err := transfer.New(dir, func(ctx context.Context, _ remote.Target) (transfer.Lease, error) {
+		<-ctx.Done()
+		return transfer.Lease{}, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := transfer.Request{Target: remote.Target{ID: "offline"}, Source: "/fixture", Destination: filepath.Join(dir, "download")}
+	if err := q.Enqueue([]transfer.Request{req}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.initFiles(); err != nil {
+		t.Fatal(err)
+	}
+	w := ui.NewTester(a.mount, 1100, 720)
+	defer func() { a.shutdown(); a.jobs.Wait(); w.Close() }()
+	w.Frame()
+	a.notice.Set(message{text: "Transient"})
+	w.Advance(10 * time.Second)
+	if button, ok := w.AccessByRole(ui.RoleButton, "Transfers"); !ok || button.Description != "1 pending in Transfers" {
+		t.Fatal("missing pending count on the Transfers action")
+	}
+	jumpClick(t, w, "Transfers")
+	if !a.current.Peek().globalQueue() || a.pendingTasks("") != 1 {
+		t.Fatal("pending transfer lost")
+	}
+	if err := a.queue.Action(a.queue.Snapshot()[0].ID, "cancel", "", false); err != nil {
+		t.Fatal(err)
+	}
+	mappingWait(t, w, func() bool {
+		button, ok := w.AccessByRole(ui.RoleButton, "Transfers")
+		return ok && button.Description == "Transfers"
+	})
+}
+
+func TestFeedbackWarningAcknowledgement(t *testing.T) {
+	a, w := fixtureWindow(t)
+	a.warn("First warning")
+	a.warn("Second warning")
+	a.warn("Second warning")
+	w.Advance(time.Minute)
+	if !w.HasText("Second warning") || w.HasText("First warning") {
+		t.Fatal("expected the latest warning alone")
+	}
+	a.notice.Set(message{text: "Temporary"})
+	w.Frame()
+	jumpClick(t, w, "Dismiss notification")
+	if !w.HasText("Second warning") {
+		t.Fatal("dismissed a covered warning")
+	}
+	if err := w.Focus("Dismiss notification"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(0, ui.KeyEnter)
+	w.Frame()
+	if !w.HasText("First warning") || w.HasText("Second warning") {
+		t.Fatal("did not acknowledge exactly one warning")
+	}
+	jumpClick(t, w, "Dismiss notification")
+	if _, ok := w.Find("Dismiss notification"); ok {
+		t.Fatal("duplicate warning")
+	}
+}
+
+func TestFeedbackTerminalInput(t *testing.T) {
+	a, w := terminalFixture(t)
+	p := attachProbe(t, a, w, false, nil)
+	keys := func() string {
+		w.Key(0, ui.KeyEscape)
+		w.Key(0, ui.KeyEnter)
+		return p.delta(t)
+	}
+	control := keys()
+	before := p.view.Bounds()
+	a.notice.Set(message{text: "Synthetic feedback"})
+	w.Frame()
+	if !w.Focused("Terminal") || p.view.Bounds() != before || control == "" || keys() != control || !w.HasText("Synthetic feedback") {
+		t.Fatal("notification interrupted terminal input or changed the grid")
+	}
+	jumpClick(t, w, "Dismiss notification")
+	if !w.Focused("Terminal") || p.view.Bounds() != before || p.delta(t) != "" {
+		t.Fatal("dismissal affected terminal")
+	}
+}
+
+func TestFeedbackRecordingStatus(t *testing.T) {
+	a, w := fixtureWindow(t)
+	page, _ := a.newTab(profile.Profile{ID: "fixture", Host: "127.0.0.1", Port: 22}, nil)
+	page.size.Set("80 × 24")
+	page.points = 12
+	page.output = &loggedStream{}
+	page.recording = ui.NewSignal(true)
+	bump(a.revision)
+	w.Frame()
+	const stop = "● Logging · Stop"
+	const metrics = "UTF-8    80 × 24    12 pt"
+	button, ok := w.Find(stop)
+	size, found := w.Find(metrics)
+	if !ok || !found {
+		t.Fatal("missing recording or terminal status")
+	}
+	a.notice.Set(failure("Synthetic error"))
+	w.Frame()
+	if r, ok := w.Find(stop); !ok || r != button {
+		t.Fatal("recording control moved")
+	}
+	if r, ok := w.Find(metrics); !ok || r != size {
+		t.Fatal("terminal metrics moved")
+	}
+	jumpClick(t, w, stop)
+	if page.recording.Peek() || !w.HasText("Synthetic error") {
+		t.Fatal("recording action and notification interfered")
+	}
+}
+
+func TestFeedbackTimerCleanup(t *testing.T) {
+	a := &app{notice: ui.NewSignal(message{text: "Still pending"})}
+	mounted := ui.NewSignal(true)
+	w := ui.NewTester(func() {
+		a.c = ui.Current()
+		ui.Show(mounted, func() { a.feedbackTimer(func() bool { return false }) })
+	}, 320, 240)
+	defer w.Close()
+	w.Frame()
+	mounted.Set(false)
+	w.Advance(10 * time.Second)
+	if a.notice.Peek().text == "" {
+		t.Fatal("timer outlived its owner")
+	}
+}

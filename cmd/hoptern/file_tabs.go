@@ -76,12 +76,16 @@ func (a *app) refreshFileRoutes() {
 
 func (a *app) watchQueue() {
 	a.fileRev = ui.NewSignal(0)
+	if a.pendingTransfers == nil {
+		a.pendingTransfers = ui.NewSignal(0)
+	}
 	if a.queue == nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.stopQueueUI = cancel
 	last := a.queue.Snapshot()
+	a.pendingTransfers.Set(countPendingTasks(last, ""))
 	a.jobs.Go(func() {
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
@@ -97,6 +101,7 @@ func (a *app) watchQueue() {
 				last = next
 				a.post(func() {
 					if changed {
+						a.pendingTransfers.Set(countPendingTasks(next, ""))
 						a.notifyTransfers(previous, next)
 						bump(a.fileRev)
 					}
@@ -272,8 +277,12 @@ func (a *app) pendingTasks(id string) int {
 	if a.queue == nil {
 		return 0
 	}
+	return countPendingTasks(a.queue.Snapshot(), id)
+}
+
+func countPendingTasks(tasks []transfer.Task, id string) int {
 	count := 0
-	for _, j := range a.queue.Snapshot() {
+	for _, j := range tasks {
 		if (id == "" || j.Target.ID == id) && j.State != transfer.Completed && j.State != transfer.Canceled {
 			count++
 		}

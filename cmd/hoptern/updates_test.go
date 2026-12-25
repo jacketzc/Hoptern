@@ -79,10 +79,16 @@ func TestUpdateNoticeAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.notice.Set(failure("Keep this error"))
 	a.offerUpdate(r)
 	w.Frame()
-	if !w.HasText("Keep this error") || w.HasText("→") || a.modal.Peek() {
+	label := "v" + hoptern.Version() + " → v9.9.9"
+	before, ok := w.Find(label)
+	if !ok {
+		t.Fatal("missing update")
+	}
+	a.notice.Set(failure("Keep this error"))
+	w.Frame()
+	if after, ok := w.Find(label); !ok || before != after || !w.HasText("Keep this error") || a.modal.Peek() {
 		t.Fatal("covered error")
 	}
 	a.settings()

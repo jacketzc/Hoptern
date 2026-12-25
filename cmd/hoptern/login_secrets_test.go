@@ -219,7 +219,7 @@ func TestRememberRejectsChangesAndFailure(t *testing.T) {
 	req.complete(saved, err)
 	w.Frame()
 	current, _ := a.data.Find(p.ID)
-	if err == nil || current != p || a.notice.Peek().kind != failed || a.writing {
+	if err == nil || current != p || len(a.warnings.Peek()) != 1 || a.writing {
 		t.Fatal("vault failure lost prior credential or missing warning")
 	}
 }

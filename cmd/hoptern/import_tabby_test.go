@@ -225,9 +225,10 @@ func TestImportTabbyInvalidFiles(t *testing.T) {
 	} {
 		a.importFiles([]string{tabbyFile(t, tc.body)})
 		awaitTabby(t, w, tc.message)
-		if a.modal.Peek() || a.writing || len(a.data.Profiles)+len(a.data.Groups)+len(a.tabs) != 0 || w.HasText("discard-me") {
-			t.Fatal("broken file produced a partial import or exposed input")
+		if !a.modal.Peek() || a.notice.Peek().text != "" || a.writing || len(a.data.Profiles)+len(a.data.Groups)+len(a.tabs) != 0 || w.HasText("discard-me") {
+			t.Fatal("broken file escaped the chooser, produced a partial import or exposed input")
 		}
+		clickTabby(t, w, "Cancel")
 	}
 	a.importFiles([]string{tabbyFile(t, "profiles: [{type: local}, {type: ssh}]")})
 	awaitTabby(t, w, "Imported 0 · Skipped 1 · Failed 1")
@@ -419,5 +420,136 @@ func TestImportTabbyOverwriteRequiresConfirmation(t *testing.T) {
 	clickTabby(t, w, "Import")
 	if !w.HasText("remove saved jumps") || !w.HasText("Confirm the options above first") || a.writing || a.data.Profiles[0] != old {
 		t.Fatal("unconfirmed overwrite changed the existing profile")
+	}
+}
+
+func TestImportTabbyInlineRetry(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("APPDATA", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	a, w := fixtureWindow(t)
+	if err := w.Focus("Find connections"); err != nil {
+		t.Fatal(err)
+	}
+	path := tabbyFile(t, tabbyFixture)
+	empty := tabbyFile(t, "")
+	choices := make(chan []string, 2)
+	choices <- []string{empty}
+	choices <- []string{path}
+	open := func(o mygo.OpenDialogOptions) ([]string, error) {
+		if o.Multiple || o.Directory || len(o.Filters) != 1 || !slices.Equal(o.Filters[0].Extensions, []string{"yaml", "yml"}) {
+			t.Error("wrong picker")
+		}
+		select {
+		case choice := <-choices:
+			return choice, nil
+		default:
+			t.Error("duplicate picker")
+			return nil, nil
+		}
+	}
+	const local = "Open local Tabby configuration"
+	const choose = "Choose configuration file…"
+	a.chooseImportSource(open)
+	w.Frame()
+	owner := a.dialogs[0]
+	clickTabby(t, w, local)
+	awaitTabby(t, w, "4 MiB")
+	if !a.modal.Peek() || len(a.dialogs) != 1 || owner != a.dialogs[0] || a.notice.Peek().text != "" || !w.HasText(choose) {
+		t.Fatal("local failure escaped the source chooser")
+	}
+	clickTabby(t, w, choose)
+	awaitTabby(t, w, "configuration is empty")
+	if w.HasText("4 MiB") || a.notice.Peek().text != "" {
+		t.Fatal("picker error was not local")
+	}
+	clickTabby(t, w, choose)
+	awaitTabby(t, w, "Tabby sessions")
+	if len(a.dialogs) != 1 || w.HasText("configuration is empty") || a.writing {
+		t.Fatal("stale error or duplicate preview")
+	}
+	clickTabby(t, w, "Cancel")
+	w.Frame()
+	if !w.Focused("Find connections") || a.modal.Peek() {
+		t.Fatal("lost focus after preview")
+	}
+	a.chooseImportSource(open)
+	w.Frame()
+	clickTabby(t, w, local)
+	awaitTabby(t, w, "4 MiB")
+	clickTabby(t, w, "Cancel")
+	a.openMappings("")
+	w.Frame()
+	if w.HasText("4 MiB") || a.notice.Peek().text != "" {
+		t.Fatal("error followed the user to mappings")
+	}
+	a.chooseImportSource(open)
+	w.Frame()
+	if w.HasText("4 MiB") || !w.HasText(local) {
+		t.Fatal("error survived reopening")
+	}
+}
+
+func TestImportTabbyLatePicker(t *testing.T) {
+	a, w := jumpEditor(t)
+	release := make(chan struct{})
+	path := tabbyFile(t, tabbyFixture)
+	a.chooseImportSource(func(mygo.OpenDialogOptions) ([]string, error) {
+		<-release
+		return []string{path}, nil
+	})
+	w.Frame()
+	clickTabby(t, w, "Choose Tabby configuration (.yaml, .yml)…")
+	if !a.modal.Peek() {
+		close(release)
+		t.Fatal("source chooser closed before picker finished")
+	}
+	a.cancelForm()
+	w.Frame()
+	a.chooseImportSource(nil)
+	w.Frame()
+	owner := a.dialogs[0]
+	close(release)
+	a.jobs.Wait()
+	w.Frame()
+	if len(a.dialogs) != 1 || a.dialogs[0] != owner || w.HasText("Tabby sessions") {
+		t.Fatal("late picker changed the new dialog")
+	}
+}
+
+func TestImportTabbyCancelPickerAndRetryLocal(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("APPDATA", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	a, w := jumpEditor(t)
+	a.language.Set("zh")
+	w.Resize(480, 340)
+	calls := 0
+	a.chooseImportSource(func(mygo.OpenDialogOptions) ([]string, error) {
+		calls++
+		return nil, nil
+	})
+	w.Frame()
+	if err := w.Focus("打开本机 Tabby 配置"); err != nil {
+		t.Fatal(err)
+	}
+	w.Key(0, ui.KeyEnter)
+	awaitTabby(t, w, "4 MiB")
+	clickTabby(t, w, "选择配置文件…")
+	a.jobs.Wait()
+	w.Frame()
+	if calls != 1 || !w.HasText("4 MiB") || !w.HasText("打开本机 Tabby 配置") {
+		t.Fatal("picker cancel lost inline retry")
+	}
+	if err := os.Mkdir(filepath.Join(root, "tabby"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "tabby", "config.yaml"), []byte(tabbyFixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clickTabby(t, w, "打开本机 Tabby 配置")
+	awaitTabby(t, w, "Tabby 会话")
+	if w.HasText("4 MiB") || a.notice.Peek().text != "" {
+		t.Fatal("local retry retained an error")
 	}
 }

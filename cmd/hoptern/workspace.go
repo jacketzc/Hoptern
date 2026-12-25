@@ -93,7 +93,9 @@ func (a *app) mount() {
 	a.selected = ui.NewSignal("")
 	a.query = ui.NewSignal("")
 	a.quick = ui.NewSignal("")
-	a.notice = ui.NewSignal(message{})
+	// Repeating the same action renews its notification too.
+	a.notice = ui.NewSignalFunc(message{}, nil)
+	a.warnings = ui.NewSignalFunc([]string(nil), nil)
 	a.initUpdates()
 	a.revision = ui.NewSignal(0)
 	a.treeRev = ui.NewSignal(0)
@@ -106,8 +108,8 @@ func (a *app) mount() {
 	a.runs = map[string]*mappingRun{}
 	a.mappingRev = ui.NewSignal(0)
 	a.autoMappings("")
-	if n := a.pendingTasks(""); n > 0 {
-		a.notice.Set(message{text: fmt.Sprintf(a.tr("传输页有 %d 项待处理", "%d pending in Transfers"), n)})
+	if a.pendingTransfers.Peek() > 0 {
+		a.notice.Set(message{text: a.transferHint()})
 	}
 	ui.Themed(func() *ui.Theme {
 		if t := a.theme.Get(); t != nil {
@@ -124,7 +126,7 @@ func (a *app) mount() {
 					icon("hoptern", 28).Tooltip("Hoptern")
 					activeTool("server", a.tr("连接", "Connections"), 20, a.sidebar, func() { a.sidebar.Set(!a.sidebar.Peek()) })
 					tool("network", a.mappingTitle(), 20, func() { a.openMappings("") })
-					tool("arrow-up-down", a.tr("传输", "Transfers"), 20, a.openTransfers)
+					a.transferTool()
 					ui.Box().Style(s.Grow(1))
 					tool("settings", a.tr("设置", "Settings"), 20, a.settings)
 				})
@@ -132,6 +134,7 @@ func (a *app) mount() {
 			})
 			a.status()
 		})
+		a.feedback()
 		a.dialogHost()
 	})
 }
@@ -531,9 +534,6 @@ func (a *app) status() {
 			ui.Text(a.tr("● 记录中 · 停止", "● Logging · Stop")).Style(s.TextColor(danger), s.Cursor(s.CursorPointer)).OnClick(func() { a.current.Peek().stopRecording() })
 		})
 		a.updateStatus()
-		messageText(a.notice).Style(s.MaxWidth(s.Percent(55)), s.SingleLine(true)).OnClick(func() {
-			a.notice.Set(message{})
-		})
 		ui.Text(func() string {
 			a.treeRev.Get()
 			t := a.current.Get()

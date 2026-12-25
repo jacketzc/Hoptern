@@ -161,7 +161,7 @@ func (a *app) recordingMenu(m *ui.Menu, t *tab) {
 						if t.output.stopIf(sink) {
 							t.recording.Set(false)
 						}
-						a.notice.Set(failure(a.tr("会话日志写入失败，已停止", "Session log write failed. Recording stopped.")))
+						a.warn(a.tr("会话日志写入失败，已停止", "Session log write failed. Recording stopped."))
 					})
 				}
 			})

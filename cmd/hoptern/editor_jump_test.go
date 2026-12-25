@@ -25,7 +25,7 @@ func jumpEditor(t *testing.T) (*app, *ui.Tester) {
 	a := &app{
 		dir: dir, data: data, saves: make(chan writeRequest, 1),
 		current: ui.NewSignal[*tab](nil), modal: ui.NewSignal(false), language: ui.NewSignal("en"),
-		selected: ui.NewSignal(""), treeRev: ui.NewSignal(0), notice: ui.NewSignal(message{}), revision: ui.NewSignal(0),
+		selected: ui.NewSignal(""), treeRev: ui.NewSignal(0), notice: ui.NewSignal(message{}), warnings: ui.NewSignalFunc([]string(nil), nil), revision: ui.NewSignal(0),
 	}
 	w := ui.NewTester(func() { a.c = ui.Current(); a.dialogHost() }, 950, 680)
 	t.Cleanup(w.Close)

@@ -294,7 +294,7 @@ func (a *app) startLocal(cfg localConfig, old *tab) *tab {
 				<-ctx.Done()
 				if err := sh.Close(); err != nil {
 					a.post(func() {
-						a.notice.Set(failure(a.tr("无法确认本地作业已退出", "Could not confirm local job cleanup")))
+						a.warn(a.tr("无法确认本地作业已退出", "Could not confirm local job cleanup"))
 					})
 				}
 			})

@@ -69,8 +69,13 @@ func (a *app) importBackup() {
 }
 
 func (a *app) chooseImportSource(open func(mygo.OpenDialogOptions) ([]string, error)) {
+	a.showImportSource(open, "")
+}
+
+func (a *app) showImportSource(open func(mygo.OpenDialogOptions) ([]string, error), tabbyProblem string) {
 	page := ui.NewSignal(0)
-	a.show(&dialog{form: true, compact: true, build: func() {
+	owner := &dialog{form: true, compact: true}
+	owner.build = func() {
 		a.formHeader(a.tr("导入", "Import"), "download", page, a.tr("选择来源", "Choose source"))
 		formPages(page, func(int) {
 			ui.Text(a.tr("也可拖入连接树。Xshell 和 Tabby 仅导入 SSH 连接信息。", "You can also drop files onto Connections. Xshell and Tabby import SSH settings only.")).Style(s.Width(s.Fill))
@@ -104,10 +109,11 @@ func (a *app) chooseImportSource(open func(mygo.OpenDialogOptions) ([]string, er
 			formButton(a.tr("选择 Xshell 会话目录…", "Choose Xshell Sessions folder…"), func() {
 				pick(mygo.OpenDialogOptions{Title: a.tr("选择 Xshell 会话目录", "Select an Xshell Sessions folder"), Directory: true})
 			})
-			a.tabbySources(pick)
+			a.tabbySources(owner, open, tabbyProblem)
 		})
 		formFooter(a.cancelButton)
-	}})
+	}
+	a.show(owner)
 }
 
 func (a *app) badImport() {
@@ -142,7 +148,8 @@ func (a *app) importFiles(paths []string) {
 		case len(names) == 1 && (ext == ".yaml" || ext == ".yml"):
 			src, err = readTabby(names[0])
 			if err != nil {
-				a.post(func() { a.tabbyError(err) })
+				// A tree drop has no chooser to keep open.
+				a.post(func() { a.showImportSource(mygo.Dialog.Open, a.tabbyError(err)) })
 				return
 			}
 		default:

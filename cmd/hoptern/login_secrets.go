@@ -109,7 +109,7 @@ func (a *app) rememberLogin(ctx context.Context, l *loginSecrets) {
 			} else {
 				a.data.Retired = saved.Retired
 				if ctx.Err() == nil {
-					a.notice.Set(failure(a.tr("连接已建立，凭据保存失败。请检查系统密钥环和配置目录。", "Connected, but credentials were not saved. Check the system keyring and configuration directory.")))
+					a.warn(a.tr("连接已建立，凭据保存失败。请检查系统密钥环和配置目录。", "Connected, but credentials were not saved. Check the system keyring and configuration directory."))
 				}
 			}
 			a.finish()

@@ -563,9 +563,16 @@ func TestMappingDeletedBeforeCancelReply(t *testing.T) {
 	if err := w.Click("Delete"); err != nil {
 		t.Fatal(err)
 	}
-	mappingWait(t, w, func() bool { return a.notice.Peek().kind == failed })
-	if a.notice.Peek().text != "Remote cancellation unconfirmed. Check the server · Test" || a.runs[r.ID] != nil || len(a.data.Mappings) != 1 {
+	const warning = "Remote cancellation unconfirmed. Check the server · Test"
+	mappingWait(t, w, func() bool { return w.HasText(warning) })
+	a.notice.Set(message{text: "Queued"})
+	w.Advance(10 * time.Second)
+	if !w.HasText(warning) || a.runs[r.ID] != nil || len(a.data.Mappings) != 1 {
 		t.Fatal("missing deletion warning")
+	}
+	jumpClick(t, w, "Dismiss notification")
+	if w.HasText(warning) {
+		t.Fatal("acknowledged warning remained")
 	}
 	unblock()
 	mappingWait(t, w, func() bool { return peer.canceled.Load() == 1 })
