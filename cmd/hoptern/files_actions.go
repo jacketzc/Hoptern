@@ -232,7 +232,7 @@ func (a *app) fileProperties(t *tab, p *filePane, e fileEntry) {
 		if ctx.Err() != nil || rev != p.rev || a.current.Peek() != t {
 			return
 		}
-		a.show(&dialog{build: func() {
+		a.show(&dialog{buttonsOnly: true, build: func() {
 			ui.Text(text).Style(s.Shrink(1), s.Overflow(s.Scroll))
 			if target != "" {
 				ui.Text("→ "+fileText(target)).Style(s.Shrink(1), s.Overflow(s.Scroll))
@@ -243,7 +243,7 @@ func (a *app) fileProperties(t *tab, p *filePane, e fileEntry) {
 					}
 				})
 			}
-			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
+			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish).Focus()
 		}})
 	}
 	if !e.link() {

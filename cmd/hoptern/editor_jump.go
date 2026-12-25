@@ -66,7 +66,7 @@ func (a *app) jumpConfirmation(pending *ui.Signal[*jumpChange], confirm func(*ju
 		} else if change.connect {
 			ui.Text(a.tr("保存后将连接此跳板机。", "Hoptern will connect to this jump host after saving.")).Style(s.Width(s.Fill), s.NoShrink(true))
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.NoShrink(true)).Children(func() {
+		dialogButtons(ui.Row()).Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Justify(s.End), s.Gap(8), s.NoShrink(true)).Children(func() {
 			ui.Button(a.tr("取消", "Cancel")).OnClick(cancel).Focus()
 			ui.Button(a.tr("清除凭据并保存", "Clear credentials and save")).OnClick(func() {
 				if pending.Peek() != change {

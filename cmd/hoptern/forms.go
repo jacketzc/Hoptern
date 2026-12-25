@@ -154,7 +154,7 @@ func formFooter(body func()) {
 	inset := formInset()
 	size := ui.Current().Size()
 	formRuleLine()
-	ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.PaddingX(inset), s.PaddingY(func() float32 {
+	dialogButtons(ui.Row()).Style(s.Width(s.Fill), s.Wrap(true), s.PaddingX(inset), s.PaddingY(func() float32 {
 		if size.Get().Height < 470 || size.Get().Width < 680 {
 			return 5
 		}

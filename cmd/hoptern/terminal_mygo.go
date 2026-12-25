@@ -27,6 +27,9 @@ func (k *enterKeys) watchWindow(c *ui.Context) {
 	// Let MyGo update KeysDown before we consume a matching release.
 	ui.Untrack(c.KeysDown)
 	engine := reflect.ValueOf(c).Elem().FieldByName("e").Elem()
+	// Context menus have no Hoptern trigger signal like menuOptions.
+	menu := engine.FieldByName("menuOpen")
+	k.drawnMenu = func() bool { return !menu.IsNil() }
 	field := func(name string) reflect.Value {
 		v := engine.FieldByName(name)
 		return reflect.NewAt(v.Type(), v.Addr().UnsafePointer()).Elem()
@@ -46,16 +49,22 @@ func (k *enterKeys) watchWindow(c *ui.Context) {
 		return []reflect.Value{reflect.ValueOf(true)}
 	}))
 	watch := reflect.MakeFunc(watchers.Type().Elem(), func(args []reflect.Value) []reflect.Value {
-		if k.held|k.lifted == 0 {
+		if k.held|k.lifted == 0 && len(k.owned) == 0 && (k.modal == nil || !k.modal.Peek()) {
 			return nil
 		}
 		ev := args[0].Elem()
 		kind := ev.FieldByName("Kind")
 		switch kind.Uint() {
 		case enterDown, enterUp, enterRawDown, enterRawUp:
-			key := enterFor(ui.Key(ev.FieldByName("Key").Uint()), ui.KeyCode(ev.FieldByName("Code").Uint()))
+			logical := ev.FieldByName("Key")
+			key, code := ui.Key(logical.Uint()), ui.KeyCode(ev.FieldByName("Code").Uint())
 			down := kind.Uint() == enterDown || kind.Uint() == enterRawDown
-			if !k.takeKey(key, down, ev.FieldByName("Repeat").Bool()) {
+			if !k.captureKey(c, key, code, down, ev.FieldByName("Repeat").Bool()) {
+				// Code-only keypad events bypass MyGo's button activation.
+				if down && enterFor(key, code) != 0 && k.modal != nil && k.modal.Peek() {
+					logical.SetUint(uint64(ui.KeyEnter))
+					kind.SetUint(enterDown)
+				}
 				return nil
 			}
 			if handled := ev.FieldByName("Handled"); !handled.IsNil() {
@@ -63,6 +72,9 @@ func (k *enterKeys) watchWindow(c *ui.Context) {
 			}
 		case enterText:
 			s := ev.FieldByName("Text").String()
+			if k.owned[ui.KeySpace] && s == " " || k.owned[ui.KeyEscape] && s == "\x1b" || k.owned[ui.KeyW] && s == "\x17" {
+				break
+			}
 			if k.text == 0 || s != "\r" && s != "\n" && s != "\r\n" {
 				k.text = 0
 				return nil

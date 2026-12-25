@@ -311,7 +311,7 @@ func validateImport(d profile.Data) error {
 	if editor := d.Settings.Editor; editor != "" && !storage.ForeignPath(editor) && !validEditor(editor) {
 		return profile.Invalid
 	}
-	if err := validateKeys(d.Settings.Keys); err != nil {
+	if err := validateSettingsKeys(d.Settings); err != nil {
 		return err
 	}
 	for id, raw := range d.Settings.Keys {

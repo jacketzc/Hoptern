@@ -34,7 +34,7 @@ func (a *app) offerKeyRemoval(key managedkeys.Record) {
 	if usedKey(root, key, a.data) {
 		return
 	}
-	a.show(&dialog{build: func() {
+	a.show(&dialog{buttonsOnly: true, build: func() {
 		ui.Text(a.tr("已没有连接使用此托管私钥。要从本机删除它吗？", "No saved connection uses this managed private key. Delete it from this computer?"))
 		ui.Text(key.Path(root))
 		decide := func(remove bool) {

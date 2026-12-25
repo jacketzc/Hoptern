@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
@@ -339,10 +338,11 @@ func (a *app) trust(ctx context.Context, addr, fp string) bool {
 }
 
 func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
-	live := func() bool { return ctx.Err() == nil && !t.failed.Peek() }
 	t.output = &loggedStream{terminalStream: shell}
 	t.recording = ui.NewSignal(false)
-	term, err := terminal.New(terminal.Options{
+	var term *terminal.Terminal
+	var err error
+	term, err = terminal.New(terminal.Options{
 		Conn: t.output, NoExitMessage: true, Font: a.fontFor(t), Scrollback: a.data.Settings.HistoryMiB << 20,
 		NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny,
 		OnSearch: func(status terminal.SearchStatus) {
@@ -352,21 +352,7 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 			t.matches.Set(fmt.Sprintf("%d / %d", status.Selected, status.Total))
 		}, OnDrop: func([]string) bool { return true },
 		OnPaste: func(d transfer.Data) bool {
-			b, e := d.Read(transfer.Text)
-			if e != nil || !live() {
-				return true
-			}
-			text := string(b)
-			paste := func() {
-				if live() && a.current.Peek() == t {
-					t.term.Paste(text)
-				}
-			}
-			if strings.ContainsAny(text, "\r\n\x1b") {
-				a.ask(a.tr("粘贴可能执行命令的多行或控制文本？", "Paste multiple lines or controls that may execute commands?"), a.tr("粘贴", "Paste"), paste, nil)
-			} else {
-				paste()
-			}
+			a.terminalPaste(ctx, t, term, d)
 			return true
 		},
 		OnZoom: func(z terminal.Zoom) bool {

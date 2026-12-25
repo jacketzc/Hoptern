@@ -12,6 +12,7 @@ import (
 )
 
 type dialog struct {
+	buttonsOnly  bool
 	form         bool
 	compact      bool
 	restore      *tab
@@ -34,8 +35,12 @@ func (a *app) finish() {
 }
 
 func (a *app) dialogHost() {
+	a.terminalEnter.modal = a.modal
 	ui.Dialog(a.modal, func(panel ui.Element) {
 		d := a.dialogs[0]
+		if d.buttonsOnly {
+			dialogButtons(panel)
+		}
 		if d.form {
 			width, height := 672, 598
 			if d.compact {
@@ -63,7 +68,9 @@ func (a *app) dialogHost() {
 		if d.cancel != nil && len(a.dialogs) == 0 {
 			if t := d.restore; t != nil && t.term != nil {
 				a.post(func() {
-					if !a.modal.Peek() && a.current.Peek() == t {
+					// MyGo restores the previous input itself. Only fall back
+					// to the terminal when a menu left no editing focus.
+					if !a.modal.Peek() && a.current.Peek() == t && !a.c.FocusTakesText() {
 						t.view.Focus()
 					}
 				})
@@ -80,17 +87,19 @@ func (a *app) dialogHost() {
 	})
 }
 
-func (a *app) actions(fn func()) {
-	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-		ui.Button(a.tr("取消", "Cancel")).OnClick(func() { a.modal.Set(false) })
+func (a *app) actions(fn func()) ui.Element {
+	var cancel ui.Element
+	dialogButtons(ui.Row()).Style(s.Gap(6), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+		cancel = ui.Button(a.tr("取消", "Cancel")).OnClick(a.cancelForm)
 		fn()
 	})
+	return cancel
 }
 
 func (a *app) ask(message, verb string, yes, no func()) *dialog {
 	d := &dialog{cancel: no, build: func() {
 		ui.Text(message).Style(s.FontSize(14), s.Overflow(s.Scroll), s.Shrink(1))
-		a.actions(func() { ui.PrimaryButton(verb).OnClick(func() { a.finish(); yes() }) })
+		a.actions(func() { ui.PrimaryButton(verb).OnClick(func() { a.finish(); yes() }) }).Focus(ui.FocusOptions{FocusVisible: true})
 	}}
 	a.show(d)
 	return d

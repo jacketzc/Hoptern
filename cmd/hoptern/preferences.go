@@ -108,11 +108,19 @@ func (a *app) windowShortcuts() {
 			k := binding(a.data.Settings.Keys, cmd)
 			ui.Shortcut(k.Mods, k.Key, func() { a.shortcut(k.Mods, k.Key) })
 		}
+		if a.data.Settings.CloseWithCtrlW {
+			ui.Shortcut(ui.Ctrl, ui.KeyW, func() { a.shortcut(ui.Ctrl, ui.KeyW) })
+		}
 		ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyEqual, func() { a.shortcut(ui.Ctrl|ui.Shift, ui.KeyEqual) })
 	})
 }
 
 func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
+	return a.dispatchShortcut(ui.KeyEvent{Mods: mods, Key: key, Repeat: a.c.ShortcutRepeated()}, false)
+}
+
+func (a *app) dispatchShortcut(e ui.KeyEvent, composing bool) bool {
+	mods, key := e.Mods, e.Key
 	if a.openMenus > 0 || a.modal.Peek() || a.closing || a.sidebar.Peek() && a.search.FocusWithin() {
 		return false
 	}
@@ -134,6 +142,9 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 		a.zoom(1)
 		return true
 	}
+	if key == ui.KeyW && mods == ui.Ctrl && a.data.Settings.CloseWithCtrlW {
+		return a.closeShortcut(t, e, composing)
+	}
 	for _, cmd := range commands {
 		k := binding(a.data.Settings.Keys, cmd)
 		if k.Key != key || k.Mods != mods {
@@ -151,9 +162,7 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 				a.reopen(t, false)
 			}
 		case "close":
-			if t != nil {
-				a.closeTab(t)
-			}
+			return a.closeShortcut(t, e, composing)
 		case "find":
 			if t != nil && t.term != nil {
 				t.find.Set(true)
@@ -203,6 +212,7 @@ func (a *app) settings() {
 	shell, dir := ui.NewSignal(pref.LocalShell), ui.NewSignal(pref.LocalDir)
 	copySel, right, ctrlK := ui.NewSignal(pref.CopySelection), ui.NewSignal(pref.RightPaste), ui.NewSignal(pref.TerminalCtrlK)
 	enterCopy, history := ui.NewSignal(pref.EnterCopy), number(pref.HistoryMiB)
+	ctrlW := ui.NewSignal(pref.CloseWithCtrlW)
 	timeout, keepalive := optionalNumber(pref.Timeout), optionalNumber(pref.Keepalive)
 	term := terminalForm(pref.Terminal)
 	alg := algorithms(pref.Algorithms, false)
@@ -281,11 +291,13 @@ func (a *app) settings() {
 				ui.Text(a.tr("降低并发不会中止正在传输的文件。", "Lower limits let active transfers finish.")).Style(s.TextColor(formHint))
 			case 5:
 				formRow("", func() { ui.Checkbox(ctrlK, a.tr("终端优先接收 Ctrl+K", "Send Ctrl+K to focused terminal")) })
+				a.ctrlWPreference(ctrlW)
 				ui.Button(a.tr("恢复默认", "Restore defaults")).OnClick(func() {
 					for _, cmd := range allCommands {
 						keys[cmd.id].Set(binding(nil, cmd))
 					}
 					ctrlK.Set(false)
+					ctrlW.Set(false)
 				})
 				for _, cmd := range allCommands {
 					if cmd.id == "transfer" {
@@ -325,7 +337,8 @@ func (a *app) settings() {
 					}
 					pref.Keys[cmd.id] = key.Accelerator()
 				}
-				if validateKeys(pref.Keys) != nil {
+				pref.CloseWithCtrlW = ctrlW.Peek()
+				if validateSettingsKeys(pref) != nil {
 					problem.Set(a.tr("快捷键冲突或保留按键", "Shortcut conflict or reserved key"))
 					return
 				}

@@ -58,6 +58,7 @@ type BackupSettings struct {
 	EnterCopy       *bool   `json:",omitempty"`
 	HistoryMiB      *int    `json:",omitempty"`
 	WorkspaceLayout *string `json:",omitempty"`
+	CloseWithCtrlW  *bool   `json:",omitempty"`
 }
 
 func clonePreference[T any](v *T) *T {
@@ -69,6 +70,10 @@ func clonePreference[T any](v *T) *T {
 
 func (p BackupSettings) apply(local Settings) Settings {
 	s := portableSettings(p.Settings)
+	s.CloseWithCtrlW = local.CloseWithCtrlW
+	if p.CloseWithCtrlW != nil {
+		s.CloseWithCtrlW = *p.CloseWithCtrlW
+	}
 	s.EnterCopy, s.HistoryMiB, s.WorkspaceLayout = local.EnterCopy, local.HistoryMiB, local.WorkspaceLayout
 	if p.EnterCopy != nil {
 		s.EnterCopy = *p.EnterCopy
@@ -108,7 +113,8 @@ func (d Data) Backup(parts BackupParts) Backup {
 	if parts.Preferences {
 		s := d.Settings
 		b.Preferences = &BackupSettings{Settings: portableSettings(s),
-			EnterCopy: new(s.EnterCopy), HistoryMiB: new(s.HistoryMiB), WorkspaceLayout: new(s.WorkspaceLayout)}
+			CloseWithCtrlW: new(s.CloseWithCtrlW),
+			EnterCopy:      new(s.EnterCopy), HistoryMiB: new(s.HistoryMiB), WorkspaceLayout: new(s.WorkspaceLayout)}
 	}
 	if parts.Profiles {
 		b.Groups = slices.Clone(d.Groups)
@@ -264,6 +270,7 @@ func (b Backup) Subset(ids map[string]bool, prefix string, flatten bool) (Backup
 		s.EnterCopy = clonePreference(s.EnterCopy)
 		s.HistoryMiB = clonePreference(s.HistoryMiB)
 		s.WorkspaceLayout = clonePreference(s.WorkspaceLayout)
+		s.CloseWithCtrlW = clonePreference(s.CloseWithCtrlW)
 		out.Preferences = &s
 	}
 	if len(b.References) != 0 {

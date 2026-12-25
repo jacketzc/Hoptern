@@ -42,6 +42,7 @@ type Settings struct {
 	Notifications                            string
 	Terminal                                 Terminal
 	CopySelection, RightPaste, TerminalCtrlK bool
+	CloseWithCtrlW                           bool `json:",omitempty"`
 	Algorithms                               [5]string
 	Timeout, Keepalive                       int
 	Keys                                     map[string]string
@@ -52,7 +53,7 @@ type Settings struct {
 }
 
 // encoding/json otherwise treats null as absent for both seeded scalars
-// and optional pointers. Check only the three fields that default on absence.
+// and optional pointers. Check the fields that default on absence.
 type nonNullPreference struct{}
 
 func (*nonNullPreference) UnmarshalJSON(raw []byte) error {
@@ -64,6 +65,7 @@ func (*nonNullPreference) UnmarshalJSON(raw []byte) error {
 
 type preferenceCheck struct {
 	EnterCopy, HistoryMiB, WorkspaceLayout nonNullPreference
+	CloseWithCtrlW                         nonNullPreference
 }
 
 func validHistory(n int) bool      { return n >= 1 && n <= 500 }

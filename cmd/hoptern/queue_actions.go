@@ -312,7 +312,7 @@ func (a *app) queuePerform(ids []string, action string, batch bool) {
 				}
 				apply()
 			})
-		})
+		}).Focus()
 	}})
 }
 
@@ -505,8 +505,8 @@ func (a *app) showQueueDetails(task transfer.Task) {
 			}
 			ui.Text(problem).Style(s.TextColor(danger))
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true), s.NoShrink(true), s.Justify(s.End)).Children(func() {
-			ui.Button(a.tr("关闭", "Close")).OnClick(func() { a.finish() })
+		dialogButtons(ui.Row()).Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish).Focus()
 			if task.State == transfer.Paused && task.Reason == transfer.MissingLocal {
 				ui.Button(a.tr("重新下载", "Download again")).OnClick(func() { a.finish(); a.queuePerform([]string{id}, "resume", false) })
 			}
@@ -552,7 +552,7 @@ func (a *app) confirmUpload(t transfer.Task, batch bool) {
 			ui.Text(a.tr("原内容将丢失。保留普通权限位，属主、组、ACL、扩展属性及硬链接关系可能变化。", "Original contents will be lost. Ordinary permissions are retained. Owner, group, ACLs, extended attributes and hard links may change.")).Style(s.TextColor(danger))
 			ui.Text(problem).Style(s.TextColor(danger))
 		})
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Justify(s.End)).Children(func() {
+		dialogButtons(ui.Row()).Style(s.Width(s.Fill), s.Gap(6), s.Justify(s.End)).Children(func() {
 			ui.Button(a.tr("返回", "Back")).OnClick(func() { dismiss(); a.finish(); a.queueDetails(t.ID) })
 			ui.PrimaryButton(a.tr("确认覆盖", "Confirm and overwrite")).OnClick(func() {
 				if err := a.authorizeTask(t); err != nil {

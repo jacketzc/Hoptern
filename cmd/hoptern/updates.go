@@ -149,7 +149,7 @@ func (a *app) updateError(err error) string {
 
 func (a *app) updateDetails() {
 	u := &a.updates
-	a.show(&dialog{build: func() {
+	a.show(&dialog{buttonsOnly: true, build: func() {
 		ui.Text("Hoptern v" + hoptern.Version() + "   ·   " + runtime.GOOS + " / " + runtime.GOARCH).Style(s.FontSize(15))
 		ui.Dynamic(func() {
 			u.revision.Get()
@@ -181,7 +181,7 @@ func (a *app) updateDetails() {
 				})
 			})
 			ui.Box().Style(s.Grow(1))
-			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
+			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish).Focus()
 		})
 	}})
 }
