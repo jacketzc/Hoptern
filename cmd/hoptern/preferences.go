@@ -348,6 +348,10 @@ func (a *app) settings() {
 					return
 				}
 				pref.Keys = map[string]string{}
+				// Keep an imported Windows binding when this platform has no recorder for it.
+				if raw, ok := a.data.Settings.Keys["gitBash"]; ok && keys["gitBash"] == nil {
+					pref.Keys["gitBash"] = raw
+				}
 				for _, cmd := range allCommands {
 					key := keys[cmd.id].Peek()
 					if key.IsZero() && !paneCommand(cmd.id) && cmd.key != "" {

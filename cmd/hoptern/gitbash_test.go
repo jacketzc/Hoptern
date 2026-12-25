@@ -3,9 +3,11 @@ package main
 import (
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/profile"
 )
 
 func TestGitBashEntries(t *testing.T) {
@@ -51,5 +53,61 @@ func TestGitBashEntries(t *testing.T) {
 	a.data.Settings.Keys = d.Settings.Keys
 	if !windows && (a.keyText("gitBash") != "" || a.shortcut(ui.Ctrl|ui.Shift, ui.KeyG)) {
 		t.Fatal("Windows shortcut active on Linux")
+	}
+}
+
+func TestGitBashInactiveShortcutRoundTrip(t *testing.T) {
+	// Exercise the Linux command set on Windows builders too.
+	if runtime.GOOS == "windows" {
+		original, all := commands, allCommands
+		t.Cleanup(func() { commands, allCommands = original, all })
+		commands = slices.DeleteFunc(slices.Clone(commands), func(c command) bool { return c.id == "gitBash" })
+		allCommands = slices.Concat(commands, fileCommands)
+	}
+	a, w := fixtureWindow(t)
+	click := func(label string) {
+		t.Helper()
+		if err := w.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		w.Frame()
+	}
+	const binding = "Ctrl+Shift+G"
+	parts := profile.BackupParts{Preferences: true}
+	b := a.data.Backup(parts)
+	b.Preferences.Keys = map[string]string{"gitBash": binding}
+	a.reviewBackup(b, profile.BackupSummary{}, nil)
+	w.Frame()
+	click("I trust the programs, arguments and settings in this backup")
+	click("Import")
+	mappingWait(t, w, func() bool { return !a.writing && !a.modal.Peek() })
+	if a.data.Settings.Keys["gitBash"] != binding {
+		t.Fatal("import dropped the Windows binding")
+	}
+
+	a.settings()
+	w.Frame()
+	click("Shortcuts")
+	if w.HasExactText("Git Bash") {
+		t.Fatal("inactive shortcut visible")
+	}
+	click("Send Ctrl+K to focused terminal")
+	click("Apply")
+	if a.modal.Peek() || !a.data.Settings.TerminalCtrlK {
+		t.Fatal("unrelated preference was not applied")
+	}
+	if a.keyText("gitBash") != "" || a.shortcut(ui.Ctrl|ui.Shift, ui.KeyG) {
+		t.Fatal("inactive shortcut became active")
+	}
+	file := filepath.Join(t.TempDir(), "preferences.json")
+	if err := saveBackup(file, a.data.Backup(parts)); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := readBackup(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exported.Preferences.Keys["gitBash"] != binding {
+		t.Fatal("applying preferences dropped the Windows binding from the export")
 	}
 }
