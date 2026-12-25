@@ -105,7 +105,7 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 		m.Item(a.tr("后退", "Back") + "    " + a.keyText("back")).Disabled(p.index < 1).OnClick(func() { a.fileHistory(t, p, -1) })
 		m.Item(a.tr("前进", "Forward") + "    " + a.keyText("forward")).Disabled(p.index+1 >= len(p.history)).OnClick(func() { a.fileHistory(t, p, 1) })
 		m.Item(a.parentLabel() + "    " + a.keyText("parent")).Disabled(p.parentDir() == "").OnClick(func() {
-			if active() {
+			if p.rev == rev {
 				a.fileParent(t, p)
 			}
 		})

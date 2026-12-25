@@ -462,7 +462,10 @@ func TestFilesStaleParent(t *testing.T) {
 	p := f.remote
 	f.lease.Client = browserSFTP(t, root)
 	f.upload.Set(&sshUpload{paths: []string{"pending"}, revision: ui.NewSignal(0)})
-	for _, mouse := range []bool{true, false} {
+	if err := os.WriteFile(filepath.Join(dir, "child.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, via := range []string{"menu", "row", "key"} {
 		a.readFiles(v, p, sftptest.Path(dir))
 		awaitFiles(t, w, p)
 		a.readFiles(v, p, sftptest.Path(filepath.Join(dir, "missing")))
@@ -470,15 +473,21 @@ func TestFilesStaleParent(t *testing.T) {
 		if !p.stale || p.ready() {
 			t.Fatal("failed listing should remain stale")
 		}
-		if mouse {
+		switch via {
+		case "menu":
+			w.RightClickAt(filePoint(t, w, "child.txt"))
+			if err := w.ChooseMenuItem("Go", a.parentLabel()+"    "+a.keyText("parent")); err != nil {
+				t.Fatal(err)
+			}
+		case "row":
 			w.ClickAt(filePoint(t, w, ".."))
-		} else {
+		case "key":
 			p.table.Focus()
 			w.Key(0, ui.KeyBackspace)
 		}
 		awaitFiles(t, w, p)
 		if !p.ready() || p.dir != sftptest.Path(root) || f.upload.Peek().target.path != p.dir {
-			t.Fatal("could not navigate out of stale preview", mouse)
+			t.Fatal("could not navigate out of stale preview", via)
 		}
 	}
 }

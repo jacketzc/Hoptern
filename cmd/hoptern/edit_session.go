@@ -84,7 +84,11 @@ func (a *app) countPendingEdits(fresh map[string]string) int {
 
 func (a *app) editError(c *editCopy, err error) {
 	c.autoName = ""
-	a.warn(a.tr("编辑副本已保留，打开编辑副本菜单重试", "Edit copy kept. Retry from Editing copies") + " · " + fileText(c.record.Remote) + " · " + fileText(err.Error()))
+	name := fileText(c.record.Remote)
+	if c.target.Host != "" {
+		name = fileText(a.queueHost(c.target)) + " · " + name
+	}
+	a.addWarning(warning{editDir: c.dir, text: a.tr("编辑副本已保留，打开编辑副本菜单重试", "Edit copy kept. Retry from Editing copies") + " · " + name + " · " + fileText(err.Error())})
 }
 
 // An observed digest must survive a quiet interval. The snapshot is hashed

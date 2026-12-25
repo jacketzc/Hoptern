@@ -11,6 +11,8 @@ import (
 
 type warning struct {
 	mappingID string
+	taskID    string
+	editDir   string
 	text      string
 }
 

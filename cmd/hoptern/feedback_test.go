@@ -329,3 +329,29 @@ func TestFeedbackEnterRepeat(t *testing.T) {
 		t.Fatal("new Enter did not acknowledge warning")
 	}
 }
+
+func TestFeedbackFileWarnings(t *testing.T) {
+	a, w := fixtureWindow(t)
+	for _, id := range []string{"one", "two", "two"} {
+		target := remote.Target{ID: id, Host: id + ".invalid", Port: 22, User: "tester"}
+		task := transfer.Task{ID: id}
+		task.Target, task.Destination = target, "/same.txt"
+		a.comparisonResult(task, false, nil)
+		c := &editCopy{target: target, dir: id}
+		c.record.Remote = task.Destination
+		a.editError(c, context.Canceled)
+	}
+	w.Advance(time.Minute)
+	for _, host := range []string{"two.invalid", "one.invalid"} {
+		for _, reason := range []string{"Edit copy kept", "SHA-256 differs"} {
+			if !w.HasText(host) || !w.HasText(reason) {
+				t.Fatal("missing warning", host, reason)
+			}
+			jumpClick(t, w, "Dismiss notification")
+			w.Frame()
+		}
+	}
+	if len(a.warnings.Peek()) != 0 {
+		t.Fatal("duplicate warnings")
+	}
+}

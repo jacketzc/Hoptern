@@ -607,18 +607,20 @@ func (a *app) compareTask(task transfer.Task) {
 				same, err = transfer.CompareSHA256(ctx, lease.Client, local, remoteName)
 			}
 		}
-		a.post(func() {
-			name := fileText(task.Destination)
-			switch {
-			case err != nil:
-				a.warn(a.tr("SHA-256 比对失败", "SHA-256 comparison failed") + " · " + name + " · " + fileText(err.Error()))
-			case !same:
-				a.warn(a.tr("SHA-256 不同", "SHA-256 differs") + " · " + name)
-			default:
-				a.notice.Set(message{text: a.tr("SHA-256 相同", "SHA-256 matches") + " · " + name})
-			}
-		})
+		a.post(func() { a.comparisonResult(task, same, err) })
 	})
+}
+
+func (a *app) comparisonResult(task transfer.Task, same bool, err error) {
+	name := fileText(a.queueHost(task.Target)) + " · " + fileText(task.Destination)
+	switch {
+	case err != nil:
+		a.addWarning(warning{taskID: task.ID, text: a.tr("SHA-256 比对失败", "SHA-256 comparison failed") + " · " + name + " · " + fileText(err.Error())})
+	case !same:
+		a.addWarning(warning{taskID: task.ID, text: a.tr("SHA-256 不同", "SHA-256 differs") + " · " + name})
+	default:
+		a.notice.Set(message{text: a.tr("SHA-256 相同", "SHA-256 matches") + " · " + name})
+	}
 }
 
 func (a *app) clearFinished() {
