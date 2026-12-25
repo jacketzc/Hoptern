@@ -68,7 +68,7 @@ func (a *app) mappingPage(t *tab) ui.Element {
 	}
 	page := ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(4), s.When(a.islands.Get, s.Gap(islandGap)))
 	size := page.Size()
-	compact := func() bool { return size.Get().Width < 400 }
+	compact := func() bool { w := size.Get().Width; return w > 0 && w < 400 }
 	return page.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.NoShrink(true), s.PaddingX(10), s.PaddingY(4), s.Gap(8), s.Align(s.Center), s.When(a.islands.Get, s.Background(side), s.Radius(islandRadius))).Children(func() {
 			ui.Dynamic(func() {
