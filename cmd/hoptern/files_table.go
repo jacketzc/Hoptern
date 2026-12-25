@@ -217,7 +217,8 @@ func (a *app) fileCell(e fileEntry, id string) string {
 	return ""
 }
 
-func (a *app) fileTable(t *tab, p *filePane, width func() int) {
+func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
+	width := pane.width
 	cols := a.fileColumns(p)
 	// Row and header widths share one calculation, including at narrow zooms.
 	layout := ui.NewMemo(func() [7]int {
@@ -245,7 +246,8 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 		}
 		return float64(w)
 	}
-	header := ui.Row().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Background(bar), s.Overflow(s.Clip)).ContextMenu(func(m *ui.Menu) { a.columnMenu(m, p, width()) })
+	header := ui.Row().Hidden(pane.hideHeadings).Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Background(bar), s.Overflow(s.Clip),
+		s.When(pane.compact, s.Height(16), s.FontSize(11))).ContextMenu(func(m *ui.Menu) { a.columnMenu(m, p, width()) })
 	header.Children(func() {
 		for i, col := range cols {
 			ui.Show(func() bool { return layout.Get()[i] > 0 }, func() {
@@ -259,7 +261,7 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 							return col.label + " ↓"
 						}
 						return col.label + " ↑"
-					}).Style(s.Grow(1), s.SingleLine(true), s.Padding(4, 6), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer)).OnClick(func() {
+					}).Style(s.Grow(1), s.SingleLine(true), s.Padding(4, 6), s.When(pane.compact, s.PaddingY(0)), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer)).OnClick(func() {
 						o := p.sort.Peek()
 						p.sort.Set(ui.SortOrder{Column: col.id, Descending: o.Column == col.id && !o.Descending})
 						a.projectFiles(t, p)
@@ -313,7 +315,7 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 			}
 		})
 	}).SelectMany(p.selected).RowHeight(28).RowWidth(total).ScrollWith(header).RowLabel(func(e fileEntry) string { return fileText(e.Name()) }).OnActivate(func(e fileEntry) { a.activateFile(t, p, e) }).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
-	p.table = list.Element
+	p.table = list.Element.Style(s.Background(bg))
 	p.list = list
 	scroll := ui.NewScrollState()
 	p.table.TrackScroll(scroll)
