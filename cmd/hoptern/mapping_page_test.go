@@ -42,6 +42,10 @@ func TestMappingPageScroll(t *testing.T) {
 	a.preferences()
 	w.Resize(1253, 725)
 	w.Frame()
+	w.Frame()
+	if offset := tab.view.Bounds().X + tab.view.Bounds().W - find("Actions").X; offset < 70 || offset > 90 {
+		t.Fatal("actions misaligned at wide width", offset)
+	}
 	if !tab.mappingMarks["Rule 05"].Peek() || find("Rule 05").X != find("Name").X {
 		t.Fatal("layout switch lost selection or column alignment")
 	}

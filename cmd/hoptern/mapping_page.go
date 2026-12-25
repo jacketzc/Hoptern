@@ -99,14 +99,15 @@ func (a *app) mappingPage(t *tab) ui.Element {
 		})
 		// Keep the header and body in one horizontal viewport, with a
 		// separate vertical viewport for the rules.
-		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(bg), s.Overflow(s.ScrollX),
-			s.When(a.islands.Get, s.Radius(islandRadius))).Children(func() {
-			a.mappingTable(t)
+		viewport := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(bg), s.Overflow(s.ScrollX),
+			s.When(a.islands.Get, s.Radius(islandRadius)))
+		viewport.Children(func() {
+			a.mappingTable(t, viewport.Size())
 		})
 	})
 }
 
-func (a *app) mappingTable(t *tab) {
+func (a *app) mappingTable(t *tab, size ui.Reader[ui.Size]) {
 	filter, checked := t.mappingFilter, t.mappingMarks
 	const inset, selection, actions = 10, 32, 74
 	widths := [...]int{128, 110, 86, 148, 148, 160}
@@ -114,9 +115,9 @@ func (a *app) mappingTable(t *tab) {
 	for _, width := range widths {
 		minWidth += width
 	}
-	ui.Column().Style(s.Grow(1), s.MinWidth(minWidth), s.Height(s.Fill)).Children(func() {
+	ui.Column().Style(s.Width(func() float32 { return max(float32(minWidth), size.Get().Width) }), s.Height(s.Fill)).Children(func() {
 		cell := func(i int, str string) ui.Element {
-			return ui.Text(str).Tooltip(str).Style(s.Width(widths[i]), s.NoShrink(true), s.SingleLine(true))
+			return ui.Text(str).Tooltip(str).Style(s.Width(widths[i]), s.Grow(1), s.NoShrink(true), s.SingleLine(true))
 		}
 		row := func() ui.Element {
 			return ui.Row().Style(s.Width(s.Fill), s.Height(42), s.NoShrink(true), s.Align(s.Center), s.PaddingX(inset))
@@ -126,7 +127,7 @@ func (a *app) mappingTable(t *tab) {
 			for i, title := range []string{a.tr("名称", "Name"), a.tr("连接", "Profile"), a.tr("类型", "Type"), a.tr("监听地址", "Listen"), a.tr("目标", "Target"), a.tr("状态", "Status")} {
 				cell(i, title)
 			}
-			ui.Text(a.tr("操作", "Actions"))
+			ui.Text(a.tr("操作", "Actions")).Style(s.Width(actions))
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Scroll)).Children(func() {
 			ui.Dynamic(func() {
@@ -166,12 +167,14 @@ func (a *app) mappingTable(t *tab) {
 						} else if run != nil && (run.err != nil || run.live != nil && run.live.TargetFailed.Load()) {
 							status.Style(s.TextColor(danger))
 						}
-						if run.running() {
-							tool("square", a.tr("停止", "Stop"), 16, func() { a.stopMapping(r.ID) })
-						} else {
-							tool("play", a.tr("启动", "Start"), 16, func() { a.startMapping(r) })
-						}
-						a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.mappingMenu(m, r) }, a.menuOptions())
+						ui.Row().Style(s.Width(actions), s.Align(s.Center)).Children(func() {
+							if run.running() {
+								tool("square", a.tr("停止", "Stop"), 16, func() { a.stopMapping(r.ID) })
+							} else {
+								tool("play", a.tr("启动", "Start"), 16, func() { a.startMapping(r) })
+							}
+							a.menuTool("ellipsis", a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.mappingMenu(m, r) }, a.menuOptions())
+						})
 					})
 				}
 				if count == 0 {
