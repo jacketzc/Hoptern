@@ -173,7 +173,21 @@ func (r importCredentials) plan(b profile.Backup, base profile.Data, mode profil
 			}
 		}
 	}
-	return b.Plan(base, mode)
+	plan, err := b.Plan(base, mode)
+	if err == nil && r.tabby != nil && mode == profile.Overwrite {
+		// Tabby supplies paths only. Groups synthesized by Plan have no
+		// fold state to restore over the local connection tree.
+		folded := make(map[string]bool, len(base.Groups))
+		for _, g := range base.Groups {
+			folded[g.Path] = g.Folded
+		}
+		for i, g := range plan.Data.Groups {
+			if state, exists := folded[g.Path]; exists {
+				plan.Data.Groups[i].Folded = state
+			}
+		}
+	}
+	return plan, err
 }
 
 func (r importCredentials) resolve(plan profile.ImportPlan, base profile.Data) (map[string]string, map[string][]byte) {

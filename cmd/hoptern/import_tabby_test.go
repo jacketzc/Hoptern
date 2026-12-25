@@ -324,6 +324,41 @@ func TestImportTabbyDuplicatesAndBinding(t *testing.T) {
 	}
 }
 
+func TestImportTabbyOverwritePreservesNestedGroupFolds(t *testing.T) {
+	src, err := readTabby(tabbyFile(t, tabbyFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newImportView(src)
+	b, err := v.snapshot().selection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := profile.Profile{ID: "local", Group: "Tabby/Lab/开发", Name: "direct", Host: "127.0.0.1", Port: 2022, User: "tester", Auth: "password"}
+	base := profile.Data{Version: 2, Profiles: []profile.Profile{old}, Groups: []profile.Group{
+		{Path: "Tabby"}, {Path: "Tabby/Lab", Folded: true}, {Path: old.Group, Folded: true},
+	}}
+	want := slices.Clone(base.Groups)
+	plan, err := v.request().plan(b, base, profile.Overwrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := plan.Data.Find(old.ID); !ok || got.Port != 22 {
+		t.Fatal("expected the nested session to be overwritten in place")
+	}
+	if !slices.Equal(plan.Data.Groups, want) || !slices.Equal(base.Groups, want) {
+		t.Fatalf("Tabby overwrite changed group folds: %+v", plan.Data.Groups)
+	}
+
+	// Hoptern backups carry their own fold state and must still restore it.
+	backup := base.Backup(profile.BackupParts{Profiles: true})
+	backup.Groups[2].Folded = false
+	restored, err := (importCredentials{}).plan(backup, base, profile.Overwrite)
+	if err != nil || !restored.Data.Groups[1].Folded || restored.Data.Groups[2].Folded {
+		t.Fatal("backup overwrite ignored the saved group folds", err)
+	}
+}
+
 func TestImportTabbyOverwriteRequiresConfirmation(t *testing.T) {
 	a, w := fixtureWindow(t)
 	old := profile.Profile{ID: "original", Name: "node", Group: "Tabby", Host: "127.0.0.1", Port: 22, User: "tester", Auth: "agent"}
