@@ -17,6 +17,7 @@ func TestMappingPageScroll(t *testing.T) {
 	}
 	a.openMappings("")
 	w.Frame()
+	w.Frame()
 	find := func(label string) ui.Rect {
 		t.Helper()
 		r, ok := w.Find(label)
@@ -48,5 +49,29 @@ func TestMappingPageScroll(t *testing.T) {
 	}
 	if !tab.mappingMarks["Rule 05"].Peek() || find("Rule 05").X != find("Name").X {
 		t.Fatal("layout switch lost selection or column alignment")
+	}
+}
+
+func TestMappingPageNarrowEmpty(t *testing.T) {
+	a, w := fixtureWindow(t)
+	w.Resize(800, 520)
+	a.openMappings("")
+	w.Frame()
+	for _, layout := range []string{"Islands", "Classic"} {
+		for _, zoom := range []int{100, 125, 150, 200} {
+			a.data.Settings.WorkspaceLayout = layout
+			a.data.Settings.Zoom = zoom
+			a.preferences()
+			w.Frame()
+			w.Frame()
+			page := a.current.Peek().view.Bounds()
+			for _, label := range []string{"New mapping", "Stop selected", "Start selected", "Name", "Create and save an SSH profile first."} {
+				r, ok := w.Find(label)
+				scale := float32(zoom) / 100
+				if !ok || r.Empty() || r.X < page.X*scale-1 || r.X+r.W > (page.X+page.W)*scale+1 || r.Y+r.H > (page.Y+page.H)*scale+1 {
+					t.Errorf("%s %d%% %q outside page: %v %v", layout, zoom, label, r, page)
+				}
+			}
+		}
 	}
 }

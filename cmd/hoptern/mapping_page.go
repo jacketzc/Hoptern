@@ -66,8 +66,11 @@ func (a *app) mappingPage(t *tab) ui.Element {
 			}
 		}
 	}
-	return ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(4), s.When(a.islands.Get, s.Gap(islandGap))).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.NoShrink(true), s.PaddingX(10), s.PaddingY(6), s.Gap(8), s.Align(s.Center), s.When(a.islands.Get, s.Background(side), s.Radius(islandRadius))).Children(func() {
+	page := ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(4), s.When(a.islands.Get, s.Gap(islandGap)))
+	size := page.Size()
+	compact := func() bool { return size.Get().Width < 400 }
+	return page.Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.NoShrink(true), s.PaddingX(10), s.PaddingY(4), s.Gap(8), s.Align(s.Center), s.When(a.islands.Get, s.Background(side), s.Radius(islandRadius))).Children(func() {
 			ui.Dynamic(func() {
 				a.treeRev.Get()
 				ids := []string{""}
@@ -84,30 +87,42 @@ func (a *app) mappingPage(t *tab) ui.Element {
 						ids = append(ids, r.ProfileID)
 					}
 				}
-				ui.SelectNamed(filter, ids, a.mappingProfile).Style(s.Width(210), s.MaxWidth(s.Percent(100)))
+				ui.SelectNamed(filter, ids, a.mappingProfile).Style(s.Width(210), s.When(compact, s.Width(0), s.MinWidth(0), s.Grow(1)))
 			})
-			formButton(a.tr("启动所选", "Start selected"), func() { batch(true) })
-			formButton(a.tr("停止所选", "Stop selected"), func() { batch(false) })
-			ui.Box().Style(s.Grow(1))
-			primaryAction(a.tr("新建映射", "New mapping")).OnClick(func() {
+			start, stop, create := a.tr("启动所选", "Start selected"), a.tr("停止所选", "Stop selected"), a.tr("新建映射", "New mapping")
+			add := func() {
 				if len(a.data.Profiles) == 0 {
 					a.editor(profile.Profile{})
 					return
 				}
 				a.mappingEditor(profile.Mapping{ProfileID: filter.Peek()})
+			}
+			ui.Show(compact, func() {
+				action := func(name, label string, click func()) {
+					ui.ButtonBase().Label(label).Tooltip(label).Style(s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.Radius(controlRadius), s.Hover(s.Background(selected)), s.Focused(s.Background(selected))).OnClick(click).Children(func() { icon(name, 16) })
+				}
+				action("play", start, func() { batch(true) })
+				action("square", stop, func() { batch(false) })
+				action("plus", create, add)
+			}, func() {
+				formButton(start, func() { batch(true) })
+				formButton(stop, func() { batch(false) })
+				ui.Box().Style(s.Grow(1))
+				primaryAction(create).OnClick(add)
 			})
 		})
 		// Keep the header and body in one horizontal viewport, with a
 		// separate vertical viewport for the rules.
 		viewport := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(bg), s.Overflow(s.ScrollX),
 			s.When(a.islands.Get, s.Radius(islandRadius)))
-		viewport.Children(func() {
-			a.mappingTable(t, viewport.Size())
+		scroll := ui.NewScrollState()
+		viewport.TrackScroll(scroll).Children(func() {
+			a.mappingTable(t, viewport.Size(), scroll)
 		})
 	})
 }
 
-func (a *app) mappingTable(t *tab, size ui.Reader[ui.Size]) {
+func (a *app) mappingTable(t *tab, size ui.Reader[ui.Size], scroll *ui.ScrollState) {
 	filter, checked := t.mappingFilter, t.mappingMarks
 	const inset, selection, actions = 10, 32, 74
 	widths := [...]int{128, 110, 86, 148, 148, 160}
@@ -182,7 +197,7 @@ func (a *app) mappingTable(t *tab, size ui.Reader[ui.Size]) {
 					if len(a.data.Profiles) == 0 {
 						msg = a.tr("请先新建并保存 SSH 连接。", "Create and save an SSH profile first.")
 					}
-					ui.Text(msg).Style(s.Padding(10), s.TextColor(muted))
+					ui.Text(msg).Style(s.Width(func() float32 { return size.Get().Width }), s.MarginLeft(scroll.X), s.Padding(10), s.TextColor(muted))
 				}
 			})
 		})
