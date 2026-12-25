@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
@@ -10,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jacketzc/Hoptern/internal/remote"
+	"github.com/jacketzc/Hoptern/internal/sftptest"
 	"github.com/jacketzc/Hoptern/internal/transfer"
 )
 
@@ -44,6 +46,7 @@ func fileLayoutWindow(t *testing.T) (*app, *tab, *ui.Tester) {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.FontSize(13)).Children(func() {
 			v.view = a.fileView(v)
 		})
+		a.dialogHost()
 	}, 1000, 600)
 	t.Cleanup(w.Close)
 	w.Frame()
@@ -213,6 +216,78 @@ func TestFileLayoutShortPreview(t *testing.T) {
 	w.Frame()
 	if w.HasExactText("No transfers") {
 		t.Fatal("manual collapse lost")
+	}
+}
+
+func TestFileLayoutShortPreviewKeys(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"target", "other"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, v, w := fileLayoutWindow(t)
+	f := v.files
+	f.ctx, f.online = t.Context(), true
+	f.lease.Client = browserSFTP(t, dir)
+	t.Cleanup(a.jobs.Wait)
+	a.readFiles(v, f.local, dir)
+	a.readFiles(v, f.remote, sftptest.Path(dir))
+	awaitFiles(t, w, f.local)
+	awaitFiles(t, w, f.remote)
+
+	// Keep both panes wide enough for inline filters while the pending
+	// upload leaves too little height for either toolbar.
+	w.Resize(1200, 312)
+	w.SetZoom(2)
+	preview := &sshUpload{paths: []string{"pending"}, revision: ui.NewSignal(0)}
+	f.upload.Set(preview)
+	w.Frame()
+	w.Frame()
+	edit := func(t *testing.T, p *filePane, key ui.Key, value string, end ui.Key) {
+		t.Helper()
+		p.table.Focus()
+		w.Key(ui.Ctrl, key)
+		w.Frame()
+		field, ok := w.AccessByRole(ui.RoleTextField, "")
+		if !ok || !field.Focused || field.Bounds.Empty() {
+			t.Fatal("shortcut did not focus a visible input")
+		}
+		w.Type(value)
+		w.Key(0, end)
+		awaitFiles(t, w, p)
+		if !p.table.FocusWithin() || f.upload.Peek() != preview || len(a.queue.Snapshot()) != 0 {
+			t.Fatal("lost pane focus or changed pending upload")
+		}
+	}
+	t.Run("address", func(t *testing.T) {
+		edit(t, f.remote, ui.KeyL, "other", ui.KeyEscape)
+		if f.remote.address.Peek() != sftptest.Path(dir) {
+			t.Fatal("cancel changed address")
+		}
+		edit(t, f.remote, ui.KeyL, "target", ui.KeyEnter)
+		want := sftptest.Path(filepath.Join(dir, "target"))
+		if preview.target.path != want || f.remote.dir != want {
+			t.Fatal("address did not update the pending destination")
+		}
+	})
+	t.Run("filter", func(t *testing.T) {
+		edit(t, f.local, ui.KeyF, "other", ui.KeyEnter)
+		edit(t, f.local, ui.KeyF, "target", ui.KeyEscape)
+		rows := f.local.rows.Peek()
+		if len(rows) != 1 || rows[0].Name() != "other" || f.local.filter.Peek() != "other" || f.remote.filter.Peek() != "" {
+			t.Fatal("filter did not apply to the focused pane")
+		}
+	})
+
+	w.Resize(1200, 900)
+	w.Frame()
+	w.Frame()
+	f.local.table.Focus()
+	w.Key(ui.Ctrl, ui.KeyF)
+	w.Frame()
+	if !f.local.filterBox.FocusWithin() || a.modal.Peek() || f.upload.Peek() != preview {
+		t.Fatal("inline filter did not regain focus when the toolbar returned")
 	}
 }
 

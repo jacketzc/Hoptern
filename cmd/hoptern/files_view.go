@@ -158,7 +158,8 @@ func (a *app) filePaneView(t *tab, p *filePane) {
 				p.table.Focus()
 			}).Style(s.Width(0), s.MinWidth(0), s.Grow(1))
 			p.addressBox.OnShortcut(0, ui.KeyEscape, func() { p.address.Set(p.dir); p.table.Focus() })
-			ui.Show(func() bool { return size.width() >= 240 }, func() {
+			// fileFilter uses the dialog when there is no mounted input.
+			ui.Show(func() bool { return !size.hideTools() && size.width() >= 240 }, func() {
 				p.filterBox = ui.TextInput(p.filter).Placeholder(a.tr("筛选", "Filter")).Search().OnChange(func() { a.projectFiles(t, p) }).OnSubmit(func() { p.table.Focus() }).Style(s.Width(s.Percent(35)), s.MinWidth(0))
 				p.filterBox.OnShortcut(0, ui.KeyEscape, func() { p.filter.Set(""); a.projectFiles(t, p); p.table.Focus() })
 			})
@@ -231,6 +232,12 @@ func (a *app) fileKeys(t *tab, e *ui.KeyEvent) bool {
 			a.toggleHidden(t, p)
 		case "address":
 			p.addressBox.Focus()
+			// A hidden toolbar keeps its address input mounted but cannot take focus.
+			if !p.addressBox.FocusWithin() {
+				a.fileInput(a.tr("地址栏", "Address"), p.address.Peek(), func(dir string) {
+					a.readFiles(t, p, dir)
+				})
+			}
 		case "filter":
 			a.fileFilter(t, p)
 		case "delete", "rename", "properties", "mkdir", "move":
