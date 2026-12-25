@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"github.com/jacketzc/Hoptern/internal/winfile"
@@ -60,11 +62,59 @@ func privateEditDir(dir string) error {
 	return nil
 }
 
-// Use the system text editor by absolute path, never the file's shell verb.
+var assocQueryString = windows.NewLazySystemDLL("shlwapi.dll").NewProc("AssocQueryStringW")
+
+// Query only the executable for the user's plain-text Open verb. Never
+// interpret a registry command line or invoke the target file's association.
+func associatedExecutable(ext string) (string, error) {
+	const (
+		assocfNoTruncate   = 0x20
+		assocfVerify       = 0x40
+		assocfNoFixups     = 0x100
+		assocstrExecutable = 2
+	)
+	if err := assocQueryString.Find(); err != nil {
+		return "", err
+	}
+	extension, err := windows.UTF16PtrFromString(ext)
+	if err != nil {
+		return "", err
+	}
+	open, _ := windows.UTF16PtrFromString("open")
+	buf := make([]uint16, 32768)
+	n := uint32(len(buf))
+	hr, _, _ := assocQueryString.Call(assocfNoTruncate|assocfVerify|assocfNoFixups, assocstrExecutable,
+		uintptr(unsafe.Pointer(extension)), uintptr(unsafe.Pointer(open)),
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)))
+	if hr != 0 || n < 2 || n > uint32(len(buf)) || buf[n-1] != 0 {
+		return "", os.ErrNotExist
+	}
+	return windows.UTF16ToString(buf[:n]), nil
+}
+
+func defaultTextEditor(query func(string) (string, error)) (string, error) {
+	exe, err := query(".txt")
+	if err != nil {
+		return "", err
+	}
+	if !validEditor(exe) || len(filepath.VolumeName(exe)) != 2 || !filepath.IsLocal(exe[3:]) {
+		return "", os.ErrInvalid
+	}
+	// The association can name a script host, shell or broker. Accept only
+	// recognized editors that take a single document path directly.
+	switch strings.ToLower(filepath.Base(exe)) {
+	case "notepad.exe", "notepad++.exe", "notepad2.exe", "notepad3.exe",
+		"code.exe", "code - insiders.exe", "vscodium.exe", "codium.exe",
+		"sublime_text.exe", "gvim.exe", "emacs.exe", "kate.exe":
+		return exe, nil
+	}
+	return "", os.ErrInvalid
+}
+
 func systemTextEditor(name string) error {
-	system, err := windows.GetSystemDirectory()
+	exe, err := defaultTextEditor(associatedExecutable)
 	if err != nil {
 		return err
 	}
-	return runTextEditor(filepath.Join(system, "notepad.exe"), name)
+	return runTextEditor(exe, name)
 }

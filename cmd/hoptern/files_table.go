@@ -274,14 +274,18 @@ type fileClick struct {
 	destination             string
 	foldersReady            bool
 	pending                 *sshUpload
+	client                  *sftp.Client
+	done                    <-chan struct{}
+	hostKey, jumpKey        string
 }
 
 func (p *filePane) clickTarget(f *filePage, e fileEntry) fileClick {
 	other := f.other(p)
 	return fileClick{
 		path: e.path, rev: p.rev, viewRev: p.viewRev, targetRev: other.rev, destination: other.dir,
-		foldersReady: f.online && other.ready() && p.address.Peek() == p.dir && other.address.Peek() == other.dir,
-		pending:      f.upload.Peek(),
+		foldersReady: f.online && f.lease.Client != nil && other.ready() && p.address.Peek() == p.dir && other.address.Peek() == other.dir,
+		pending:      f.upload.Peek(), client: f.lease.Client, done: f.lease.Done,
+		hostKey: f.lease.HostKey, jumpKey: f.lease.JumpKey,
 	}
 }
 
@@ -399,9 +403,13 @@ func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 		})
 	}).SelectMany(p.selected).RowHeight(28).RowWidth(total).ScrollWith(header).RowLabel(func(e fileEntry) string { return fileText(e.Name()) }).OnActivate(func(e fileEntry) {
 		if keyboard {
-			a.activateFile(t, p, e)
+			// MyGo keeps a keyboard cursor even after an orphan press
+			// is removed from the selection below.
+			if p.selected.PeekHas(e.path) {
+				a.activateFile(t, p, e)
+			}
 		} else if first == p.clickTarget(t.files, e) {
-			a.doubleClickFile(t, p, e, first.foldersReady)
+			a.doubleClickFile(t, p, e, first)
 		} else if first.rev != p.rev || first.path == "" {
 			// MyGo selects before activation. Undo an orphan second press
 			// when the parent row has disappeared at the root.

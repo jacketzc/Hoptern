@@ -126,18 +126,24 @@ func TestFilesRootBoundary(t *testing.T) {
 		if p.loading || p.selected.PeekLen() != 0 {
 			t.Fatal("second click landed on newly exposed root item")
 		}
+		rev := p.rev
+		w.Key(0, ui.KeyEnter)
+		if p.rev != rev || p.loading {
+			t.Fatal("Enter activated a root item without a visible selection")
+		}
 		p.applyRows(nil, nil)
 		w.Frame()
 	}
 }
 
-func TestFilesActivation(t *testing.T) {
+func activationWindow(t *testing.T) (*app, *tab, *ui.Tester) {
+	t.Helper()
 	a, v, w := browserWindow(t)
 	d, l, err := profile.Load(a.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	t.Cleanup(func() { l.Close() })
 	a.tabs = []*tab{v}
 	a.fileRev = ui.NewSignal(0)
 	v.p = profile.Profile{ID: "fixture"}
@@ -150,7 +156,7 @@ func TestFilesActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.queue = q
-	defer q.Close(context.Background())
+	t.Cleanup(func() { q.Close(context.Background()) })
 	f := v.files
 	src, dst := t.TempDir(), t.TempDir()
 	for _, name := range []string{filepath.Join(src, "local.bin"), filepath.Join(src, "second.bin"), filepath.Join(dst, "remote.bin")} {
@@ -164,6 +170,13 @@ func TestFilesActivation(t *testing.T) {
 	a.readFiles(v, f.remote, dst)
 	awaitFiles(t, w, f.local)
 	awaitFiles(t, w, f.remote)
+	return a, v, w
+}
+
+func TestFilesActivation(t *testing.T) {
+	a, v, w := activationWindow(t)
+	f, q := v.files, a.queue
+	src, dst := f.local.dir, f.remote.dir
 	local, other := filePoint(t, w, "local.bin"), filePoint(t, w, "remote.bin")
 	// The parent row must not inherit the pane's background drop action.
 	w.DropFiles(ui.Point{X: other.X, Y: other.Y - 28}, filepath.Join(src, "local.bin"))
@@ -194,6 +207,8 @@ func TestFilesActivation(t *testing.T) {
 	f.online = true
 	f.upload.Set(&sshUpload{})
 	double(local)
+	a.jobs.Wait()
+	w.Frame()
 	f.upload.Set(nil)
 	if len(q.Snapshot()) != 0 {
 		t.Fatal("unsafe upload")
@@ -201,6 +216,8 @@ func TestFilesActivation(t *testing.T) {
 	w.ClickCount(local, 1)
 	f.local.selected.Add(filepath.Join(src, "second.bin"))
 	w.ClickCount(local, 2)
+	a.jobs.Wait()
+	w.Frame()
 	tasks := q.Snapshot()
 	if len(tasks) != 1 || !tasks[0].Upload || tasks[0].Destination != path.Join(dst, "local.bin") {
 		t.Fatalf("expected one upload, got %d", len(tasks))
@@ -237,6 +254,94 @@ func TestFilesActivation(t *testing.T) {
 	w.Key(ui.Ctrl, ui.KeyEnter)
 	if len(q.Snapshot()) != 4 {
 		t.Fatal("transfer shortcut lost")
+	}
+}
+
+func TestFilesClosedLease(t *testing.T) {
+	a, v, w := activationWindow(t)
+	done := make(chan struct{})
+	v.files.lease.Done = done
+	close(done) // The UI has not yet received stopBrowser.
+	for _, name := range []string{"local.bin", "remote.bin"} {
+		before := len(a.queue.Snapshot())
+		pt := filePoint(t, w, name)
+		w.ClickCount(pt, 1)
+		w.ClickCount(pt, 2)
+		a.jobs.Wait()
+		w.Frame()
+		if len(a.queue.Snapshot()) != before {
+			t.Errorf("admitted %s on a closed lease", name)
+		}
+	}
+}
+
+func TestFilesDoubleClickReplacedSource(t *testing.T) {
+	a, v, w := activationWindow(t)
+	p := v.files.local
+	name := filepath.Join(p.dir, "local.bin")
+	old := p.visible[name]
+	if err := os.Rename(name, name+".old"); err != nil {
+		t.Fatal(err)
+	}
+	// Even matching metadata cannot substitute for the listed identity.
+	if err := os.WriteFile(name, []byte{1}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(name, old.ModTime(), old.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	pt := filePoint(t, w, "local.bin")
+	w.ClickCount(pt, 1)
+	w.ClickCount(pt, 2)
+	a.jobs.Wait()
+	w.Frame()
+	if len(a.queue.Snapshot()) != 0 {
+		t.Fatal("uploaded a same-name replacement")
+	}
+	if a.notice.Peek().text == "" {
+		t.Fatal("missing refresh guidance")
+	}
+}
+
+func TestFilesDoubleClickPendingCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*app, *filePage)
+	}{
+		{"tab", func(a *app, f *filePage) { a.current.Set(nil) }},
+		{"source", func(a *app, f *filePage) { f.local.rev++ }},
+		{"filter", func(a *app, f *filePage) { f.local.viewRev++ }},
+		{"destination", func(a *app, f *filePage) { f.remote.rev++ }},
+		{"address", func(a *app, f *filePage) { f.remote.address.Set("/draft") }},
+		{"loading", func(a *app, f *filePage) { f.remote.loading = true }},
+		{"pending drop", func(a *app, f *filePage) { f.upload.Set(&sshUpload{}) }},
+		{"offline", func(a *app, f *filePage) { f.online = false }},
+		{"host key", func(a *app, f *filePage) { f.lease.HostKey = "other" }},
+		{"new lease", func(a *app, f *filePage) { f.lease.Done = make(chan struct{}) }},
+		{"preference", func(a *app, f *filePage) { a.data.Settings.DoubleClickUpload = false }},
+		{"listing", func(a *app, f *filePage) { f.local.applyRows(nil, nil) }},
+		{"canceled", func(a *app, f *filePage) { f.cancel() }},
+		{"closed", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, v, w := activationWindow(t)
+			f := v.files
+			done := make(chan struct{})
+			f.lease.Done = done
+			e := f.local.visible[filepath.Join(f.local.dir, "local.bin")]
+			a.doubleClickFile(v, f.local, e, f.local.clickTarget(f, e))
+			// Let the worker finish, then change UI state before draining Post.
+			a.jobs.Wait()
+			if tc.change == nil {
+				close(done)
+			} else {
+				tc.change(a, f)
+			}
+			w.Frame()
+			if len(a.queue.Snapshot()) != 0 {
+				t.Fatal("stale upload admitted")
+			}
+		})
 	}
 }
 

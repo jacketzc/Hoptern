@@ -298,7 +298,7 @@ func (a *app) currentEntry(t *tab, p *filePane, e fileEntry) bool {
 	return ok && sameFileEntry(e, current.FileInfo, p.remote)
 }
 
-func (a *app) doubleClickFile(t *tab, p *filePane, e fileEntry, foldersReady bool) {
+func (a *app) doubleClickFile(t *tab, p *filePane, e fileEntry, click fileClick) {
 	if !e.Mode().IsRegular() {
 		a.activateFile(t, p, e)
 		return
@@ -311,11 +311,53 @@ func (a *app) doubleClickFile(t *tab, p *filePane, e fileEntry, foldersReady boo
 		a.startEdit(t, e, false)
 	case !p.remote && !a.data.Settings.DoubleClickUpload:
 		a.openLocalText(t, e)
-	case !foldersReady:
+	case !click.foldersReady:
 		a.notice.Set(failure(a.tr("请先确认两侧目录", "Confirm both folders first")))
-	default:
+	case !a.clickLeaseOpen(click):
+		return
+	case p.remote || click.pending != nil:
+		// transferEntries also owns the pending-upload rejection and prompt.
 		a.transferEntries(t, p, []fileEntry{e})
+	default:
+		a.checkClickedUpload(t, p, e, click)
 	}
+}
+
+// A closed lease can precede the UI's stopBrowser callback. The queue can
+// acquire a separate connection, so check the browser lease at admission.
+func (a *app) clickLeaseOpen(click fileClick) bool {
+	select {
+	case <-click.done:
+		a.notice.Set(failure(a.tr("连接已断开，请重新连接", "Disconnected. Reconnect before transferring.")))
+		return false
+	default:
+		return true
+	}
+}
+
+func (a *app) checkClickedUpload(t *tab, p *filePane, e fileEntry, click fileClick) {
+	// Local mounts can block. Compare the actual source with the listing,
+	// then revalidate both panes and the original connection on the UI thread.
+	f, ctx, route := t.files, t.files.ctx, t.actual
+	a.jobs.Go(func() {
+		err := checkFileDir(nil, filepath.Dir(e.path))
+		if err == nil {
+			err = checkFileEntry(nil, e)
+		}
+		a.post(func() {
+			if ctx.Err() != nil || t.files != f || t.actual != route || !a.data.Settings.DoubleClickUpload ||
+				!a.currentEntry(t, p, e) || p.clickTarget(f, e) != click {
+				return
+			}
+			if err != nil {
+				a.notice.Set(failure(a.tr("来源文件已更改或不可用，请刷新后重新选择", "Source changed or unavailable. Refresh and select again.")))
+				return
+			}
+			if a.clickLeaseOpen(click) {
+				a.transferEntries(t, p, []fileEntry{e})
+			}
+		})
+	})
 }
 
 // A server-side operation has no local payload. Publish only after copy-data closes both handles and the size agrees.
