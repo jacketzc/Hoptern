@@ -406,7 +406,15 @@ func (a *app) downloadTo(t *tab, e fileEntry) {
 				a.notice.Set(failure(a.tr("请重新选择源文件", "Select the source file again")))
 				return
 			}
-			a.enqueueBatch(t, []transfer.Request{{Target: t.actual, Source: e.path, Destination: dest, HostKey: f.lease.HostKey, JumpKey: f.lease.JumpKey}})
+			a.enqueueDownloadTo(t, e.path, dest)
 		})
 	})
+}
+
+func (a *app) enqueueDownloadTo(t *tab, source, dest string) {
+	lease := t.files.lease
+	a.enqueueBatch(t, []transfer.Request{{
+		Target: a.liveRoute(t.actual), Source: source, Destination: dest,
+		HostKey: lease.HostKey, JumpKey: lease.JumpKey,
+	}})
 }

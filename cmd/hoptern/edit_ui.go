@@ -13,23 +13,41 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/remote"
 )
+
+// An existing copy keeps the route hashed into its record and upload tasks.
+// Only a successful Remember can link it to a newer browser in this session.
+func (a *app) editForPath(t *tab, name string) (editIdentity, remote.Target) {
+	current := a.liveRoute(t.actual)
+	key := editKey(current, t.files.lease, name)
+	if a.edits.copies[key] != nil {
+		return key, current
+	}
+	for _, old := range a.previousRoutes(current) {
+		previous := editKey(old, t.files.lease, name)
+		if a.edits.copies[previous] != nil {
+			return previous, old
+		}
+	}
+	return key, current
+}
 
 func (a *app) startEdit(t *tab, e fileEntry, other bool) {
 	if a.edits == nil || !t.files.online || !a.currentRoute(t.actual) || !e.Mode().IsRegular() || !filePaths(true).ValidName(e.Name()) || e.path != path.Join(t.files.remote.dir, e.Name()) {
 		return
 	}
-	key := editKey(t.actual, t.files.lease, e.path)
+	key, target := a.editForPath(t, e.path)
 	if c := a.edits.copies[key]; c != nil {
 		if c.record.Uploaded != "" {
-			c.activate(t.actual)
+			c.activate(target)
 			a.launchEdit(c, other)
 		}
 		return
 	}
 	dir := filepath.Join(a.edits.root, editHash(key))
 	c := &editCopy{dir: dir, busy: true}
-	c.activate(t.actual)
+	c.activate(target)
 	a.edits.copies[key] = c
 	ctx, client := t.files.ctx, t.files.lease.Client
 	a.jobs.Go(func() {
@@ -111,10 +129,20 @@ func (a *app) launchEdit(c *editCopy, other bool) {
 	})
 }
 
+func (a *app) editRoutes(t *tab) map[string]remote.Target {
+	current := a.liveRoute(t.actual)
+	routes := map[string]remote.Target{editHash(current): current}
+	for _, old := range a.previousRoutes(current) {
+		routes[editHash(old)] = old
+	}
+	return routes
+}
+
 func (a *app) matchesEdit(t *tab, c *editCopy) bool {
 	f := t.files
-	return f.online && f.lease.Client != nil && a.currentRoute(t.actual) &&
-		editKey(t.actual, f.lease, c.record.Remote) == c.record.editIdentity
+	target, ok := a.editRoutes(t)[c.record.Route]
+	return ok && f.online && f.lease.Client != nil && a.currentRoute(t.actual) &&
+		editKey(target, f.lease, c.record.Remote) == c.record.editIdentity
 }
 
 func (a *app) editMenu(m *ui.Menu, t *tab) {
@@ -123,31 +151,31 @@ func (a *app) editMenu(m *ui.Menu, t *tab) {
 	}
 	m.Item(fmt.Sprintf(a.tr("未上传的编辑副本 · %d", "Pending edit copies · %d"), a.pendingEdits())).Disabled(true)
 	var copies []*editCopy
+	routes := a.editRoutes(t)
 	for key, c := range a.edits.copies {
-		if key.Route == editHash(t.actual) && c.record.Uploaded != "" {
+		if _, ok := routes[key.Route]; ok && c.record.Uploaded != "" {
 			copies = append(copies, c)
 		}
 	}
 	slices.SortFunc(copies, func(x, y *editCopy) int { return strings.Compare(x.record.Remote, y.record.Remote) })
 	for _, c := range copies {
+		target := routes[c.record.Route]
 		m.Submenu(fileText(c.record.Remote), func(sub *ui.Menu) {
-			matches := func() bool {
-				return a.matchesEdit(t, c)
-			}
-			sub.Item(a.tr("继续编辑", "Resume editing")).Disabled(!matches()).OnClick(func() {
-				if matches() {
-					c.activate(t.actual)
+			matches := a.matchesEdit(t, c)
+			sub.Item(a.tr("继续编辑", "Resume editing")).Disabled(!matches).OnClick(func() {
+				if a.matchesEdit(t, c) {
+					c.activate(target)
 					a.launchEdit(c, false)
 				}
 			})
-			sub.Item(a.tr("重新加载远程版本…", "Reload from server…")).Disabled(!matches() || c.taskID != "" || c.busy).OnClick(func() {
+			sub.Item(a.tr("重新加载远程版本…", "Reload from server…")).Disabled(!matches || c.taskID != "" || c.busy).OnClick(func() {
 				a.confirmReloadEdit(t, c)
 			})
-			sub.Item(a.tr("检查并另存到服务器…", "Review and save as on server…")).Disabled(!matches() || c.taskID != "" || c.busy).OnClick(func() {
-				if !matches() || c.taskID != "" || c.busy {
+			sub.Item(a.tr("检查并另存到服务器…", "Review and save as on server…")).Disabled(!matches || c.taskID != "" || c.busy).OnClick(func() {
+				if !a.matchesEdit(t, c) || c.taskID != "" || c.busy {
 					return
 				}
-				c.activate(t.actual)
+				c.activate(target)
 				c.last, c.offered, c.autoName = nil, "", ""
 				a.scanEdit(c)
 			})
