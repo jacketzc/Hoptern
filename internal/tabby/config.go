@@ -40,6 +40,26 @@ func (m object) field(key string) (string, bool) {
 	return strings.TrimSpace(s), true
 }
 
+// Tabby uses parentGroupId. Nonempty legacy references must agree with
+// each other and the native ID so no ancestor's route is silently dropped.
+func (m object) parentID() (string, bool) {
+	var parent string
+	for _, key := range []string{"parentGroupId", "parent", "parentId"} {
+		id, ok := m.field(key)
+		if !ok {
+			return "", false
+		}
+		if id == "" {
+			continue
+		}
+		if parent != "" && parent != id {
+			return "", false
+		}
+		parent = id
+	}
+	return parent, true
+}
+
 func project(value any) ([]Record, error) {
 	root, ok := value.(object)
 	if !ok {
@@ -67,10 +87,7 @@ func project(value any) ([]Record, error) {
 			continue
 		}
 		name, valid := g.field("name")
-		parent, good := g.field("parent")
-		if g["parent"] == nil {
-			parent, good = g.field("parentId")
-		}
+		parent, good := g.parentID()
 		if _, exists := index[id]; exists || !valid || !good || name == "." || name == ".." || strings.Contains(name, "/") {
 			index[id] = group{} // ambiguous or unusable reference
 			continue

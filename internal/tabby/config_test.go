@@ -2,6 +2,8 @@ package tabby
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +32,68 @@ func TestTabbyProjection(t *testing.T) {
 		if err != nil || !rows[0].ReviewRoute || rows[0].Port != 2222 || rows[0].User != "" {
 			t.Fatal("lost inherited route, port or missing user")
 		}
+	}
+}
+
+func TestTabbyParentReferences(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		refs object
+		want string
+	}{
+		{"legacy parent", object{"parent": "a"}, "Alpha/Dev"},
+		{"legacy parentId", object{"parentId": "a"}, "Alpha/Dev"},
+		{"empty aliases", object{"parentGroupId": "", "parent": nil, "parentId": "a"}, "Alpha/Dev"},
+		{"agreement", object{"parentGroupId": "a", "parent": " a ", "parentId": "a"}, "Alpha/Dev"},
+		{"conflicting parent", object{"parentGroupId": "a", "parent": "b"}, ""},
+		{"conflicting parentId", object{"parentGroupId": "a", "parentId": "b"}, ""},
+		{"legacy conflict", object{"parent": "a", "parentId": "b"}, ""},
+		{"malformed", object{"parentGroupId": []any{"a"}, "parent": "b"}, ""},
+		{"missing", object{"parentGroupId": "absent"}, ""},
+		{"cycle", object{"parentGroupId": "loop"}, ""},
+		{"duplicate ID", object{"parentGroupId": "dup"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.refs["id"], tc.refs["name"] = "dev", "Dev"
+			groups := []any{
+				tc.refs, object{"id": "a", "name": "Alpha"}, object{"id": "b", "name": "Beta"},
+				object{"id": "loop", "name": "Loop", "parentGroupId": "dev"},
+				object{"id": "dup", "name": "One"}, object{"id": "dup", "name": "Two"},
+			}
+			opts := object{"host": "example.invalid"}
+			rows, err := project(object{"groups": groups, "profiles": []any{
+				object{"type": "ssh", "group": "dev", "options": opts},
+				object{"type": "ssh", "group": "", "options": opts},
+			}})
+			if err != nil || len(rows) != 2 || rows[1].Problem != "" || rows[1].Group != "" {
+				t.Fatal("parent reference affected an ungrouped profile", err)
+			}
+			if tc.want == "" {
+				if rows[0] != (Record{Problem: "group"}) {
+					t.Fatal("invalid parent did not fail the affected row")
+				}
+			} else if rows[0].Group != tc.want || rows[0].Problem != "" {
+				t.Fatal("valid parent did not resolve")
+			}
+		})
+	}
+}
+
+func TestTabbyNativeGroupDepth(t *testing.T) {
+	var groups []any
+	parent := ""
+	for i := 1; i <= 33; i++ {
+		id := strconv.Itoa(i)
+		groups = append(groups, object{"id": id, "name": "g", "parentGroupId": parent})
+		parent = id
+	}
+	opts := object{"host": "example.invalid"}
+	rows, err := project(object{"groups": groups, "profiles": []any{
+		object{"type": "ssh", "group": "32", "options": opts},
+		object{"type": "ssh", "group": "33", "options": opts},
+	}})
+	if err != nil || len(rows) != 2 || rows[0].Group != strings.Repeat("g/", 31)+"g" || rows[1].Problem != "group" {
+		t.Fatal("expected at most 32 group levels", err)
 	}
 }
 

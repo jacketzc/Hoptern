@@ -52,6 +52,32 @@ vault: never-include
 	}
 }
 
+func TestTabbyNativeGroups(t *testing.T) {
+	const config = `groups:
+  - {id: dev-a, name: Dev, parentGroupId: a}
+  - {id: dev-b, name: Dev, parentGroupId: b}
+  - {id: sub, name: Sub, parentGroupId: dev-a}
+  - {id: a, name: Alpha, parentGroupId: null, defaults: {ssh: {options: {jumpHost: synthetic-jump}}}}
+  - {id: b, name: Beta, parentGroupId: ""}
+profiles:
+  - {type: ssh, name: api, group: dev-a, options: {host: a.example.invalid}}
+  - {type: ssh, name: api, group: dev-b, options: {host: b.example.invalid}}
+  - {type: ssh, name: api, group: sub, options: {host: sub.example.invalid}}
+`
+	rows, err := Parse([]byte(config))
+	if err != nil || len(rows) != 3 {
+		t.Fatal("expected three SSH rows", err)
+	}
+	for i, want := range []struct {
+		path   string
+		review bool
+	}{{"Alpha/Dev", true}, {"Beta/Dev", false}, {"Alpha/Dev/Sub", true}} {
+		if r := rows[i]; r.Group != want.path || r.ReviewRoute != want.review || r.Problem != "" {
+			t.Errorf("row %d: group %q, review %t, problem %q", i, r.Group, r.ReviewRoute, r.Problem)
+		}
+	}
+}
+
 func TestTabbyYAMLRejectsWholeInput(t *testing.T) {
 	const prefix = "profiles:\n  - type: ssh\n    options: {host: 127.0.0.1}\n"
 	for _, tc := range []struct {

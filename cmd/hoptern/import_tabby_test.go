@@ -117,6 +117,55 @@ func TestImportTabbySourcesAndCancel(t *testing.T) {
 	}
 }
 
+func TestImportTabbyNativeGroups(t *testing.T) {
+	path := tabbyFile(t, `groups:
+  - id: a
+    name: Alpha
+    defaults:
+      ssh:
+        options:
+          jumpHost: synthetic-jump
+  - {id: b, name: Beta}
+  - {id: dev-a, name: Dev, parentGroupId: a}
+  - {id: dev-b, name: Dev, parentGroupId: b}
+profiles:
+  - {id: one, type: ssh, name: api, group: dev-a, options: {host: a.example.invalid, user: demo, auth: password}}
+  - {id: two, type: ssh, name: api, group: dev-b, options: {host: b.example.invalid, user: demo, auth: password}}
+`)
+	a, w := fixtureWindow(t)
+	a.importFiles([]string{path})
+	awaitTabby(t, w, "Selected 2 of 2")
+	if !w.HasText("Tabby/Alpha/Dev/api") || !w.HasText("Tabby/Beta/Dev/api") ||
+		!w.HasText("Duplicates 0") || !w.HasText("route review required") || w.HasText("synthetic-jump") {
+		t.Error("preview lost distinct group paths or mishandled the inherited route")
+	}
+	clickTabby(t, w, "Cancel")
+	if a.modal.Peek() || a.writing || len(a.data.Profiles)+len(a.data.Groups)+len(a.tabs) != 0 {
+		t.Fatal("cancel changed configuration or workspace")
+	}
+
+	a.importFiles([]string{path})
+	awaitTabby(t, w, "Selected 2 of 2")
+	clickTabby(t, w, "Import")
+	awaitTabby(t, w, "Imported ")
+	if !w.HasText("Imported 2 · Skipped 0 · Failed 0") || len(a.data.Profiles) != 2 {
+		t.Fatalf("default Skip imported %d of 2, want both with zero skips or failures", len(a.data.Profiles))
+	}
+	clickTabby(t, w, "Done")
+	via, direct := a.data.Profiles[0], a.data.Profiles[1]
+	if via.Name != "api" || via.Group != "Tabby/Alpha/Dev" || via.Host != "a.example.invalid" ||
+		!via.RoutePending || via.Auth != "pending" || via.AuthHint != "password" || via.JumpID != "" ||
+		direct.Name != "api" || direct.Group != "Tabby/Beta/Dev" || direct.Host != "b.example.invalid" ||
+		direct.RoutePending || direct.Auth != "password" || direct.JumpID != "" || via.ID == direct.ID {
+		t.Fatal("import lost the group paths, identities or independent route states")
+	}
+	a.open(via, nil)
+	w.Frame()
+	if !w.HasText("Choose Direct or Jump host") || w.Checked("Direct") || w.Checked("Jump host") || len(a.tabs) != 0 {
+		t.Fatal("first open bypassed inherited route review")
+	}
+}
+
 func TestImportTabbyTreeDropAndReview(t *testing.T) {
 	a, w := fixtureWindow(t)
 	a.data = a.data.AddGroup("Drop here")
