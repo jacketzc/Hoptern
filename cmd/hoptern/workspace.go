@@ -457,6 +457,12 @@ func (a *app) workspace() {
 				if t := a.current.Get(); t != nil {
 					if t.failed.Get() {
 						tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.reopen(t, true) })
+					} else {
+						// Keep the strip width stable when selecting a disconnected tab.
+						ui.Show(func() bool {
+							a.revision.Get()
+							return slices.ContainsFunc(a.tabs, func(other *tab) bool { return other.failed != nil && other.failed.Get() })
+						}, func() { ui.Box().Style(s.Width(28), s.NoShrink(true)) })
 					}
 					a.menuTool("ellipsis", a.tr("更多", "More")).Label(a.tr("更多", "More")).PopoverMenuButton(func(m *ui.Menu) { a.tabMenu(m, t) }, a.menuOptions())
 				}

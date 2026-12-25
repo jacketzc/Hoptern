@@ -43,9 +43,29 @@ func (a *app) stripTitle(t *tab) string {
 func (a *app) tabStrip() {
 	strip := ui.Row().Style(s.Width(0), s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Height(s.Fill), s.Align(s.Center))
 	size := strip.Size()
+	// Preserve the title nodes and the pending click when a background
+	// shell attaches. Only changes to the strip itself require new nodes.
+	type entry struct {
+		tab              *tab
+		group            *paneGroup
+		title, groupName string
+		folded           bool
+		color            int
+	}
+	structure := ui.NewMemoFunc(func() []entry {
+		a.revision.Get()
+		keys := make([]entry, len(a.tabs))
+		for i, t := range a.tabs {
+			keys[i] = entry{tab: t, group: t.group, title: t.title()}
+			if g := t.group; g != nil {
+				keys[i].groupName, keys[i].folded, keys[i].color = g.name, g.folded, g.color
+			}
+		}
+		return keys
+	}, slices.Equal[[]entry])
 	strip.Children(func() {
 		ui.Dynamic(func() {
-			a.revision.Get()
+			structure.Get()
 			islands := a.islands != nil && a.islands.Get()
 			items := make([]stripItem, 0, len(a.tabs))
 			headers := make([]bool, 0, len(a.tabs))

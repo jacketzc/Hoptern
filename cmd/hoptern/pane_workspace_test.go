@@ -586,3 +586,53 @@ func TestPaneDuplicateSessions(t *testing.T) {
 		t.Fatal("reconnect changed layout or sibling session")
 	}
 }
+
+func TestPaneClickDuringUpdate(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(map[bool]string{true: "reconnect", false: "attach"}[failed], func(t *testing.T) {
+			n, space := 8, float32(422)
+			if failed {
+				n, space = 4, 500
+			}
+			a, w, tabs := paneFixture(t, n)
+			first, second := tabs[0], tabs[1]
+			if failed {
+				first, second = tabs[2], tabs[3]
+			}
+			a.joinPane(first, second, paneRight)
+			a.selectTab(first)
+			a.sidebar.Set(false)
+			second.failed.Set(failed)
+			w.Resize(space+toolbarWidth+69+islandGap, 520)
+			w.Frame()
+			w.Frame()
+			title, ok := w.Find(second.title())
+			if !ok || title.Empty() {
+				t.Fatal("missing member")
+			}
+			at := title.Center()
+			if !failed {
+				at.X = a.canvas.Bounds().X + 203
+			}
+			if !title.Contains(at) {
+				t.Fatal("missed member", title, at)
+			}
+			w.ClickAt(at)
+			w.Frame()
+			if a.current.Peek() != second {
+				t.Fatal("first press missed member")
+			}
+			if !failed {
+				// An unrelated terminal attach invalidates the workspace.
+				bump(a.revision)
+				w.Frame()
+			}
+			w.PressButton(at, 0, 2)
+			w.ReleaseButton(at, 0)
+			w.Frame()
+			if !slices.Equal(a.tabs, tabs) || second.group == nil || second.group.maximized != second {
+				t.Fatalf("second press lost member or missed maximize, %d tabs", len(a.tabs))
+			}
+		})
+	}
+}
