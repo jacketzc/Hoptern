@@ -214,6 +214,35 @@ func TestPaneMenuRightPaste(t *testing.T) {
 	}
 }
 
+// A program using DECSET 1004 still needs focus reports on a real pane
+// change. Reopening the menu on the focused pane must produce no input.
+func TestPaneMenuFocusReports(t *testing.T) {
+	a, w := terminalFixture(t)
+	a.data.Settings.RightPaste = true
+	x, y := attachProbe(t, a, w, false, nil), attachProbe(t, a, w, true, nil)
+	a.joinPane(x.tab, y.tab, paneRight)
+	w.Frame()
+	w.Frame()
+	for _, term := range []*terminal.Terminal{x.term, y.term} {
+		term.Feed([]byte("\x1b[?1004h\x1b[?1002h\x1b[?1006h"))
+	}
+	w.Frame()
+	w.SetClipboard("ordinary")
+	w.HoldModifiers(ui.Shift)
+	w.PressButton(x.view.Bounds().Center(), 1, 1)
+	w.ReleaseButton(x.view.Bounds().Center(), 1)
+	w.Frame()
+	if x.delta(t) != "\x1b[I" || y.delta(t) != "\x1b[O" {
+		t.Fatal("expected only the requested focus transitions")
+	}
+	w.PressButton(x.view.Bounds().Center(), 1, 1)
+	w.ReleaseButton(x.view.Bounds().Center(), 1)
+	w.Frame()
+	if x.delta(t) != "" || y.delta(t) != "" {
+		t.Fatal("menu gesture leaked input without a focus change")
+	}
+}
+
 // Intercept only presentation. Exercise the real MyGo menu press, terminal
 // context handler and deferred popup construction without a desktop.
 func TestPaneMenuGesture(t *testing.T) {
