@@ -148,7 +148,7 @@ func (p inputProbe) delta(t *testing.T) string {
 
 const selectionSample = "copy-me"
 
-func (p inputProbe) drag(t *testing.T, w *ui.Tester, mods ui.Modifiers) {
+func (p inputProbe) beginDrag(t *testing.T, w *ui.Tester, mods ui.Modifiers) ui.Point {
 	t.Helper()
 	p.term.Feed([]byte("\x1b[H\x1b[2J" + selectionSample))
 	w.Frame()
@@ -163,8 +163,99 @@ func (p inputProbe) drag(t *testing.T, w *ui.Tester, mods ui.Modifiers) {
 	w.HoldModifiers(mods)
 	w.Press(start, mods)
 	w.MoveTo(end)
-	w.Release(end)
+	return end
+}
+
+func (p inputProbe) drag(t *testing.T, w *ui.Tester, mods ui.Modifiers) {
+	t.Helper()
+	w.Release(p.beginDrag(t, w, mods))
 	w.HoldModifiers(0)
+}
+
+func TestTerminalEnterHeldShift(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode               string
+		local, mouseDown, keypad bool
+	}{
+		{"SSH", "\x1b[>4;2m", false, false, false},
+		{"SSH drag", "\x1b[>4;2m\x1b[?1000h\x1b[?1006h", false, true, false},
+		{"local keypad", "\x1b[>11u", true, false, true},
+		{"local drag", "\x1b[>11u", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, w := terminalFixture(t)
+			p := nativeInputProbe(t, a, w, tc.local)
+			if tc.local && runtime.GOOS == "windows" {
+				tc.mode = "\x1b[?9001h"
+			}
+			p.term.Feed([]byte(tc.mode))
+			w.Key(0, ui.KeyEnter)
+			control := p.delta(t)
+			end := p.beginDrag(t, w, ui.Shift)
+			if !tc.mouseDown {
+				w.Release(end)
+			}
+			if p.delta(t) != "" || control == "" {
+				t.Fatal("invalid control or local drag")
+			}
+			if tc.keypad {
+				w.CodeDown(ui.Shift, ui.CodeNumpadEnter)
+			} else {
+				w.KeyPress(ui.Shift, ui.KeyEnter)
+			}
+			press := p.delta(t)
+			w.Type("\r")
+			if !tc.keypad {
+				w.KeyRepeat(ui.Shift, ui.KeyEnter)
+			}
+			repeat := p.delta(t)
+			upMods := ui.Shift
+			if tc.mouseDown {
+				w.Release(end)
+				w.HoldModifiers(0)
+				upMods = 0
+			}
+			if tc.keypad {
+				w.CodeUp(upMods, ui.CodeNumpadEnter)
+			} else {
+				w.KeyRelease(upMods, ui.KeyEnter)
+			}
+			w.HoldModifiers(0)
+			release := p.delta(t)
+			copied := w.Clipboard() == selectionSample
+			w.Key(0, ui.KeyEnter)
+			next := p.delta(t)
+			t.Logf("held Shift receiver bytes press=%d repeat=%d release=%d next=%d control=%d", len(press), len(repeat), len(release), len(next), len(control))
+			if !copied || press+repeat+release != "" || next != control {
+				t.Fatal("Shift drag did not isolate copy from terminal input")
+			}
+		})
+	}
+}
+
+func TestTerminalEnterShiftReleased(t *testing.T) {
+	a, w := terminalFixture(t)
+	p := attachProbe(t, a, w, false, nil)
+	p.term.Feed([]byte("\x1b[>4;2m"))
+	w.Key(ui.Shift, ui.KeyEnter)
+	control := p.delta(t)
+	if control != "\x1b[27;2;13~" {
+		t.Fatal("expected modifyOtherKeys encoding for standalone Shift+Enter")
+	}
+	// A new Shift press after the drag is a separate shortcut.
+	p.drag(t, w, ui.Shift)
+	w.HoldModifiers(ui.Shift)
+	w.Key(ui.Shift, ui.KeyEnter)
+	if got := p.delta(t); got != control || w.Clipboard() != "" {
+		t.Fatal("fresh Shift+Enter intercepted")
+	}
+	w.HoldModifiers(0)
+	a.data.Settings.EnterCopy = false
+	w.Release(p.beginDrag(t, w, ui.Shift))
+	w.Key(ui.Shift, ui.KeyEnter)
+	if got := p.delta(t); got != control || w.Clipboard() != "" {
+		t.Fatal("copy disabled but Shift+Enter intercepted")
+	}
 }
 
 func TestTerminalEnterCopy(t *testing.T) {
