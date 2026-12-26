@@ -370,16 +370,28 @@ func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 	})
 	a.parentRow(t, p, pane)
 	var first fileClick
+	// MyGo can still count the next press as a double click after an
+	// interruption. Only pair presses made without leaving this list.
+	clearPress := func() { first = fileClick{} }
+	active := ui.Current().WindowActive()
+	ui.Effect(func() {
+		if !active.Get() {
+			clearPress()
+		}
+	})
 	var keyboard bool
 	list := ui.List(p.rows, func(e fileEntry) string { return e.path }, func(e fileEntry, r ui.ListRow) {
 		el := r.Element()
 		el.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerCancel {
+				clearPress()
+			}
 			if ev.Kind != ui.PointerPress {
 				return
 			}
 			keyboard = false
 			if ev.Clicks != 2 {
-				first = fileClick{}
+				clearPress()
 				if ev.Button == 0 && ev.Clicks == 1 && p.ready() && a.current.Peek() == t {
 					first = p.clickTarget(t.files, e)
 				}
@@ -426,9 +438,9 @@ func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 			// when the parent row has disappeared at the root.
 			p.selected.Delete(e.path)
 		}
-		first = fileClick{}
+		clearPress()
 	}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
-	p.table = list.Element.Style(s.Background(bg))
+	p.table = list.Element.Style(s.Background(bg)).OnFocusLeave(clearPress)
 	p.list = list
 	scroll := ui.NewScrollState()
 	p.table.TrackScroll(scroll)
@@ -445,7 +457,7 @@ func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
 	})
 	p.table.ContextMenu(func(m *ui.Menu) { a.fileMenu(m, t, p, width()) }).OnKey(func(e ui.KeyEvent) bool {
 		keyboard = e.Key == ui.KeyEnter && e.Mods == 0
-		first = fileClick{}
+		clearPress()
 		return a.fileKeys(t, &e)
 	})
 	list.DragRows(func(rows []int) any { return fileDragStart(t, p, rows) })
