@@ -135,7 +135,7 @@ func (a *app) editRoutes(t *tab) map[string]remote.Target {
 func (a *app) matchesEdit(t *tab, c *editCopy) bool {
 	f := t.files
 	target, ok := a.editRoutes(t)[c.record.Route]
-	return ok && f.online && f.lease.Client != nil && a.currentRoute(t.actual) &&
+	return ok && f.leaseOpen() && f.lease.Client != nil && a.currentRoute(t.actual) &&
 		editKey(target, f.lease, c.record.Remote) == c.record.editIdentity
 }
 

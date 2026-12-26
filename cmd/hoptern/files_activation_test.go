@@ -384,6 +384,34 @@ func TestFilesDoubleClickPendingCheck(t *testing.T) {
 	}
 }
 
+func TestFilesLateNativeDrop(t *testing.T) {
+	for _, change := range []string{"closed", "replaced", "cancelled"} {
+		t.Run(change, func(t *testing.T) {
+			a, v, w := activationWindow(t)
+			f := v.files
+			done := make(chan struct{})
+			f.lease.Done = done
+			if !w.DropFiles(filePoint(t, w, "remote.bin"), filepath.Join(f.local.dir, "local.bin")) {
+				t.Fatal("drop missed remote pane")
+			}
+			// Finish reading metadata, but change the browser before UI admission.
+			a.jobs.Wait()
+			switch change {
+			case "closed":
+				close(done)
+			case "replaced":
+				f.lease.Done = make(chan struct{})
+			case "cancelled":
+				f.cancel()
+			}
+			w.Frame()
+			if len(a.queue.Snapshot()) != 0 {
+				t.Fatal("stale OS drop was admitted")
+			}
+		})
+	}
+}
+
 func TestFilesManagedText(t *testing.T) {
 	a, v, w := browserWindow(t)
 	v.p = profile.Profile{ID: "fixture"}
@@ -432,7 +460,13 @@ func TestFilesManagedText(t *testing.T) {
 	}
 	done := make(chan struct{})
 	f.lease.Done = done
+	if !a.matchesEdit(v, c) {
+		t.Fatal("live browser should allow resuming this copy")
+	}
 	close(done)
+	if a.matchesEdit(v, c) {
+		t.Fatal("edit menu still allowed resuming on a closed lease")
+	}
 	a.notice.Set(message{})
 	a.data.Settings.DoubleClickEdit = true
 	w.ClickCount(pos, 1)

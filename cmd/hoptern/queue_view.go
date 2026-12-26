@@ -158,18 +158,24 @@ func (a *app) queueResize(t *tab, panel func(bool, func()) ui.Element) ui.Elemen
 		// Give the splitter the displayed share. A key press or drag against
 		// a size limit then leaves the preferred share untouched.
 		displayed := ui.NewSignal(v.percent.Peek())
-		ui.Effect(func() {
+		syncShare := func() {
 			share := v.percent.Get()
 			room := size.Get().Height - a.fileGap()
 			if room >= minFiles+minQueue {
 				share = max(minQueue*100/room, min(share, (room-minFiles)*100/room))
 			}
 			displayed.Set(share)
-		})
+		}
+		ui.Effect(syncShare)
 		split := ui.SplitVerticalPercent(displayed, func() { a.filePair(t) }, func() {
 			panel(true, toggle)
 		}).Second().Reset(30).Limits(ui.SplitLimits{FirstMin: minFiles, SecondMin: minQueue}).Collapsed(folded)
-		split.OnChange(func() { v.percent.Set(displayed.Peek()) })
+		split.OnChange(func() {
+			v.percent.Set(displayed.Peek())
+			// Reset can write an unclamped 30 even when the preference
+			// is already 30, in which case the effect does not run.
+			syncShare()
+		})
 		split.Style(s.Grow(1), s.Height(0), s.MinHeight(0))
 		a.styleFileSplit(split)
 		// The native divider and list stay mounted while the compact

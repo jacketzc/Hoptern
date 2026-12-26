@@ -324,14 +324,21 @@ func (a *app) doubleClickFile(t *tab, p *filePane, e fileEntry, click fileClick)
 
 // A closed lease can precede the UI's stopBrowser callback. The queue can
 // acquire a separate connection, so check the browser lease at admission.
-func (a *app) fileLeaseOpen(f *filePage) bool {
+func (f *filePage) leaseOpen() bool {
 	select {
 	case <-f.lease.Done:
-		a.notice.Set(failure(a.tr("连接已断开，请重新连接", "Disconnected. Reconnect before transferring.")))
 		return false
 	default:
+		return f.online
+	}
+}
+
+func (a *app) fileLeaseOpen(f *filePage) bool {
+	if f.leaseOpen() {
 		return true
 	}
+	a.notice.Set(failure(a.tr("连接已断开，请重新连接", "Disconnected. Reconnect before transferring.")))
+	return false
 }
 
 func (a *app) checkClickedUpload(t *tab, p *filePane, e fileEntry, click fileClick) {

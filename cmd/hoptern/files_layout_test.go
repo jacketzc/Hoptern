@@ -73,16 +73,19 @@ func TestFileLayoutLimitedQueue(t *testing.T) {
 	for _, tc := range []struct {
 		share float32
 		key   ui.Key
-	}{{50, ui.KeyUp}, {20, ui.KeyDown}} {
+	}{{50, ui.KeyUp}, {20, ui.KeyDown}, {30, ui.KeyDown}} {
 		_, v, w := fileLayoutWindow(t)
 		v.queueView.percent.Set(tc.share)
 		w.Frame()
 		_, before := fileDividers(w)
-		w.Resize(1000, 320)
+		w.Resize(1000, 300)
 		w.Frame()
 		w.Frame()
 		_, limited := fileDividers(w)
 		w.ClickAt(limited.Center())
+		if tc.share == 30 {
+			w.ClickCount(limited.Center(), 2)
+		}
 		w.Key(0, tc.key)
 		w.Resize(1000, 600)
 		w.Frame()
