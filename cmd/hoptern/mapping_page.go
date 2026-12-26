@@ -33,7 +33,11 @@ func (a *app) openMappings(id string) {
 	}
 	for _, t := range a.tabs {
 		if t.mappingFilter != nil {
-			t.mappingFilter.Set(id)
+			// The general entry returns to the current filter. Only a
+			// profile-specific entry overrides it.
+			if id != "" {
+				t.mappingFilter.Set(id)
+			}
 			a.current.Set(t)
 			return
 		}

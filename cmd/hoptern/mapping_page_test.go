@@ -8,6 +8,45 @@ import (
 	"github.com/jacketzc/Hoptern/internal/profile"
 )
 
+func TestMappingPageReturnKeepsFilter(t *testing.T) {
+	a, w := fixtureWindow(t)
+	first := profile.Profile{ID: "first", Name: "First profile", Host: "127.0.0.1", User: "tester", Port: 22}
+	second := profile.Profile{ID: "second", Name: "Second profile", Host: "127.0.0.1", User: "tester", Port: 22}
+	a.data.Profiles = []profile.Profile{first, second}
+	a.data.Mappings = []profile.Mapping{
+		{ID: "first-rule", Name: "First rule", ProfileID: first.ID},
+		{ID: "second-rule", Name: "Second rule", ProfileID: second.ID},
+	}
+
+	a.openMappings(first.ID)
+	w.Frame()
+	mappings := a.current.Peek()
+	mappings.mappingMarks["first-rule"].Set(true)
+	a.current.Set(nil)
+	w.Frame()
+
+	a.openMappings("")
+	w.Frame()
+	if a.current.Peek() != mappings || mappings.mappingFilter.Peek() != first.ID ||
+		!mappings.mappingMarks["first-rule"].Peek() || !w.HasExactText("First rule") || w.HasExactText("Second rule") {
+		t.Fatal("general entry did not restore the mapping tab, filter and selection")
+	}
+
+	a.openMappings(second.ID)
+	w.Frame()
+	if a.current.Peek() != mappings || mappings.mappingFilter.Peek() != second.ID ||
+		!w.HasExactText("Second rule") || w.HasExactText("First rule") {
+		t.Fatal("profile entry did not switch the mapping filter")
+	}
+
+	jumpClick(t, w, a.mappingProfile(second.ID))
+	jumpClick(t, w, "All profiles")
+	if mappings.mappingFilter.Peek() != "" || !mappings.mappingMarks["first-rule"].Peek() ||
+		!w.HasExactText("First rule") || !w.HasExactText("Second rule") {
+		t.Fatal("explicit All profiles did not clear the filter and retain selection")
+	}
+}
+
 func TestMappingPageScroll(t *testing.T) {
 	a, w := fixtureWindow(t)
 	w.Resize(840, 580)
