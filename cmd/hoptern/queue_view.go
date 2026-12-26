@@ -155,9 +155,21 @@ func (a *app) queueResize(t *tab, panel func(bool, func()) ui.Element) ui.Elemen
 		v.collapsed.Set(!v.collapsed.Peek())
 	}
 	return work.Children(func() {
-		split := ui.SplitVerticalPercent(v.percent, func() { a.filePair(t) }, func() {
+		// Give the splitter the displayed share. A key press or drag against
+		// a size limit then leaves the preferred share untouched.
+		displayed := ui.NewSignal(v.percent.Peek())
+		ui.Effect(func() {
+			share := v.percent.Get()
+			room := size.Get().Height - a.fileGap()
+			if room >= minFiles+minQueue {
+				share = max(minQueue*100/room, min(share, (room-minFiles)*100/room))
+			}
+			displayed.Set(share)
+		})
+		split := ui.SplitVerticalPercent(displayed, func() { a.filePair(t) }, func() {
 			panel(true, toggle)
 		}).Second().Reset(30).Limits(ui.SplitLimits{FirstMin: minFiles, SecondMin: minQueue}).Collapsed(folded)
+		split.OnChange(func() { v.percent.Set(displayed.Peek()) })
 		split.Style(s.Grow(1), s.Height(0), s.MinHeight(0))
 		a.styleFileSplit(split)
 		// The native divider and list stay mounted while the compact

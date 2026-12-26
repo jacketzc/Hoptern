@@ -69,6 +69,30 @@ func fileDividers(w *ui.Tester) (pair, queue ui.Rect) {
 
 const queueToggle = "Collapse or expand transfer queue"
 
+func TestFileLayoutLimitedQueue(t *testing.T) {
+	for _, tc := range []struct {
+		share float32
+		key   ui.Key
+	}{{50, ui.KeyUp}, {20, ui.KeyDown}} {
+		_, v, w := fileLayoutWindow(t)
+		v.queueView.percent.Set(tc.share)
+		w.Frame()
+		_, before := fileDividers(w)
+		w.Resize(1000, 320)
+		w.Frame()
+		w.Frame()
+		_, limited := fileDividers(w)
+		w.ClickAt(limited.Center())
+		w.Key(0, tc.key)
+		w.Resize(1000, 600)
+		w.Frame()
+		w.Frame()
+		if _, restored := fileDividers(w); restored != before || v.queueView.percent.Peek() != tc.share {
+			t.Fatalf("resize lost %.0f%% preference: %v -> %v", tc.share, before, restored)
+		}
+	}
+}
+
 func TestFileLayoutDividers(t *testing.T) {
 	a, v, w := fileLayoutWindow(t)
 	f := v.files
