@@ -22,3 +22,14 @@ func TestWindowsFilePlaces(t *testing.T) {
 		t.Fatal("drive filtering", drives)
 	}
 }
+
+func TestWindowsFileParent(t *testing.T) {
+	for dir, parent := range map[string]string{
+		`C:\`: "", `C:\folder`: `C:\`, `\\host\share\`: "", `\\host\share`: "", `\\host\share\child`: `\\host\share\`,
+	} {
+		p := filePane{dir: dir}
+		if got := p.parentDir(); got != parent {
+			t.Errorf("parent of %q = %q, want %q", dir, got, parent)
+		}
+	}
+}

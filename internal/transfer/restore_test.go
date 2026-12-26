@@ -52,3 +52,33 @@ func TestRestoreAdmission(t *testing.T) {
 	}
 	checkFile(t, b.Destination, data)
 }
+
+func TestRememberedRouteAdmission(t *testing.T) {
+	old := remote.Target{ID: "profile", User: "tester", CredentialRef: "first", Jump: remote.Endpoint{ID: "gateway"}}
+	next := old
+	next.CredentialRef, next.Jump.CredentialRef = "second", "jump"
+	paused := func(target remote.Target) *job {
+		j := newJob(Request{Target: target}, newID(), "", fingerprint(target))
+		j.State = Paused
+		return j
+	}
+	live := paused(old)
+	restored := paused(old)
+	restored.Target, restored.mismatch = redact(old), true
+	unrelated := paused(old)
+	unrelated.Target.User = "other"
+	unrelated.Route = fingerprint(unrelated.Target)
+	m := &Manager{jobs: []*job{live, restored, unrelated}}
+	m.Reconnect(next, old, unrelated.Target)
+	if live.mismatch || live.State != Paused || live.Target != old || live.Route != fingerprint(old) ||
+		!restored.mismatch || !unrelated.mismatch {
+		t.Fatal("reconnect changed a paused task or accepted an unrelated route")
+	}
+	if m.Authorize(live.ID, next) || !m.Authorize(live.ID, next, old) ||
+		m.Authorize(restored.ID, next, old) || m.Authorize(unrelated.ID, next, unrelated.Target) {
+		t.Fatal("credential replacement crossed task or route boundaries")
+	}
+	if !m.Authorize(restored.ID, old) || restored.mismatch || restored.Target != old {
+		t.Fatal("original credentials did not restore exact admission")
+	}
+}

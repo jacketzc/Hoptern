@@ -13,6 +13,7 @@ import (
 )
 
 type filePage struct {
+	upload        *ui.Signal[*sshUpload]
 	requestedDir  string
 	completed     map[string]string
 	started       map[string]fileViewStamp
@@ -33,6 +34,7 @@ type filePane struct {
 	index              int
 	storage            string
 	loaded             bool
+	loadingPlaces      bool
 
 	// rev invalidates navigation, operations and drags. viewRev is also
 	// advanced by filter and sort changes within the same directory.
@@ -81,7 +83,7 @@ func (a *app) newFilePage(t *tab) *filePage {
 	completed := make(map[string]string)
 	if a.queue != nil {
 		for _, task := range a.queue.Snapshot() {
-			if task.Target == t.actual && task.State == transfer.Completed {
+			if a.sameLiveRoute(task.Target, t.actual) && task.State == transfer.Completed {
 				completed[task.ID] = task.Destination
 			}
 		}
@@ -91,6 +93,7 @@ func (a *app) newFilePage(t *tab) *filePage {
 		split = ui.NewSignal(float32(50))
 	}
 	return &filePage{
+		upload:    ui.NewSignal[*sshUpload](nil),
 		completed: completed,
 		started:   make(map[string]fileViewStamp),
 		maximized: ui.NewSignal[*filePane](nil),
@@ -107,9 +110,11 @@ func (a *app) stopBrowser(t *tab) {
 	if f.cancel != nil {
 		f.cancel()
 	}
+	f.upload.Set(nil)
 	f.online = false
 	f.lease = transfer.Lease{}
 	for _, p := range []*filePane{f.local, f.remote} {
+		p.loadingPlaces = false
 		p.rev++
 		p.refreshing = false
 		p.loading, p.busy, p.stale, p.projecting = false, false, true, false
@@ -323,6 +328,7 @@ func (a *app) loadDirectory(t *tab, p *filePane, dir string, step int, alternati
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	p.cancel = cancel
+	p.loadingPlaces = false
 	p.rev++
 	p.highlights.Clear()
 	p.loading = true
@@ -337,9 +343,24 @@ func (a *app) loadDirectory(t *tab, p *filePane, dir string, step int, alternati
 		sep := paths.Separator()
 		dir = strings.TrimSuffix(p.dir, sep) + sep + dir
 	}
-	fallback := p.dir == "" || dir == p.dir || len(alternatives) > 0
+	u := f.upload.Peek()
+	initial := false
+	if u != nil && p.remote {
+		initial = u.beginTarget()
+	}
+	unix := f.lease.Unix
+	fallback := u == nil && (p.dir == "" || dir == p.dir || len(alternatives) > 0)
 	a.jobs.Go(func() {
-		resolved, entries, err := listFiles(ctx, client, dir)
+		var result uploadListing
+		var resolved string
+		var entries []fileEntry
+		var err error
+		if u != nil && p.remote {
+			result, entries, err = listUploadDirectory(ctx, client, dir, initial, unix)
+			resolved = result.target.path
+		} else {
+			resolved, entries, err = listFiles(ctx, client, dir)
+		}
 		var warning string
 		if err != nil && fallback && ctx.Err() == nil {
 			warning = err.Error()
@@ -362,8 +383,11 @@ func (a *app) loadDirectory(t *tab, p *filePane, dir string, step int, alternati
 				return
 			}
 			p.loading = false
+			if u != nil && f.upload.Peek() == u && p.remote {
+				a.uploadTargetLoaded(u, result, initial, err)
+			}
 			if err != nil {
-				p.stale = p.stale || fallback
+				p.stale = p.stale || fallback || u != nil
 				p.status.Set(err.Error())
 				p.address.Set(p.dir)
 				return
@@ -401,6 +425,16 @@ func (a *app) transferSelection(t *tab, p *filePane) {
 	a.transferEntries(t, p, p.selectedEntries())
 }
 
+// Direct transfers must not bypass the SSH drop preview, even if the
+// preview appeared while the OS drop handler was reading local metadata.
+func (a *app) directUploadReady(t *tab) bool {
+	if t.files.upload.Peek() != nil {
+		a.notice.Set(failure(a.tr("请先确认或取消拖入的上传", "Confirm or cancel the dropped upload first") + " · " + fileText(a.queueHost(t.actual))))
+		return false
+	}
+	return true
+}
+
 func (a *app) transferEntries(t *tab, p *filePane, entries []fileEntry) {
 	paths := make([]string, len(entries))
 	for i, e := range entries {
@@ -426,6 +460,9 @@ func (a *app) sendFiles(t *tab, p *filePane, sources []string, dest string) {
 	f := t.files
 	if a.current.Peek() != t || !f.online || !f.other(p).ready() || dest == "" || len(sources) == 0 {
 		a.notice.Set(failure(a.tr("请连接后选择文件及目标目录", "Connect and select files and a destination")))
+		return
+	}
+	if !p.remote && !a.directUploadReady(t) {
 		return
 	}
 	dirs := make(map[string]bool, len(sources))

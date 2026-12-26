@@ -79,7 +79,7 @@ func (a *app) chooseDrive(t *tab, p *filePane) {
 	a.show(&dialog{ctx: ctx, build: func() {
 		ui.Text(a.tr("此电脑", "This PC")).Style(s.FontWeight(s.Bold))
 		ui.Text(status)
-		ui.Row().Style(s.Wrap(true), s.Gap(6), s.Width(s.Fill)).Children(func() {
+		dialogButtons(ui.Row()).Style(s.Wrap(true), s.Gap(6), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
 				for _, name := range drives.Get() {
 					ui.Button(name).OnClick(func() {

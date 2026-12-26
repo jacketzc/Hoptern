@@ -17,6 +17,18 @@ import (
 )
 
 type filesystem struct{ client *sftp.Client }
+
+// Only tag refusals from destination operations. Local source access,
+// authentication and transport failures must never suggest a new folder.
+const UploadDenied = "远端拒绝写入，请改选目录并再次确认 / Remote write denied. Choose another folder and confirm again."
+
+func (fs filesystem) writeError(err error) error {
+	if fs.client != nil && errors.Is(err, os.ErrPermission) && !networkError(err) {
+		return errors.New(UploadDenied)
+	}
+	return err
+}
+
 type file interface {
 	io.ReaderAt
 	io.WriterAt
@@ -109,7 +121,7 @@ func (fs filesystem) conflict(ctx context.Context, r *record) error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fs.writeError(err)
 	}
 	if fs.client != nil {
 		return fs.uploadConflict(ctx, r, old)
@@ -479,7 +491,7 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 	r.createdHere = r.Temp == ""
 	out, err := dst.openPartial(r)
 	if err != nil {
-		return err
+		return dst.writeError(err)
 	}
 	defer func() {
 		if out != nil {
@@ -542,7 +554,7 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 			return err
 		}
 		if wrote, e := out.WriteAt(buf[:n], r.Offset); e != nil {
-			return e
+			return dst.writeError(e)
 		} else if wrote != n {
 			return io.ErrShortWrite
 		}
@@ -584,7 +596,7 @@ func (m *Manager) copyFile(ctx context.Context, r *record, src, dst filesystem, 
 	err = out.Close()
 	out = nil
 	if err != nil {
-		return err
+		return dst.writeError(err)
 	}
 	return m.finish(ctx, r, src, dst, publish, info)
 }
@@ -666,7 +678,7 @@ func (m *Manager) finish(ctx context.Context, r *record, src, dst filesystem, pu
 	}
 	if dst.client != nil && !r.Sealed {
 		if err = dst.seal(ctx, r); err != nil {
-			return err
+			return dst.writeError(err)
 		}
 	}
 	if err = dst.conflict(ctx, r); err != nil {

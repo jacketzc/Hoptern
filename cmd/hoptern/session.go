@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
@@ -25,8 +24,10 @@ type terminalStream interface {
 type localConfig struct {
 	path, dir string
 	args      []string
+	gitBash   bool
 }
 type tab struct {
+	group         *paneGroup
 	output        *loggedStream
 	recording     *ui.Signal[bool]
 	mappingFilter *ui.Signal[string]
@@ -34,6 +35,7 @@ type tab struct {
 	files         *filePage
 	queueView     *queueView
 	exactFind     bool
+	findState     *paneFind
 	find          *ui.Signal[bool]
 	matches       *ui.Signal[string]
 	custom        string
@@ -82,7 +84,7 @@ func (t *tab) title() string {
 }
 
 func (a *app) open(p profile.Profile, old *tab) {
-	a.connect(p, "", old)
+	a.connect(p, "", old, true)
 }
 
 // Resolve an incomplete jump before opening its dependent. Never create a
@@ -140,6 +142,13 @@ func (t *tab) description() string {
 }
 
 func (a *app) reopen(t *tab, replace bool) {
+	a.reopenAt(t, replace, noEdge)
+}
+
+func (a *app) reopenAt(t *tab, replace bool, edge paneEdge) {
+	if !a.liveTab(t) {
+		return
+	}
 	if t.mappingFilter != nil || t.queueView != nil {
 		if replace && t.files != nil {
 			a.reconnectFiles(t)
@@ -150,8 +159,35 @@ func (a *app) reopen(t *tab, replace bool) {
 	if replace {
 		old = t
 	}
+	launch := func(p profile.Profile) {
+		if !a.liveTab(t) {
+			return
+		}
+		// Recheck after any confirmation and before allocating a shell.
+		if edge != noEdge && a.splitCandidate(t, nil, edge) == nil {
+			a.splitTooSmall()
+			return
+		}
+		var next *tab
+		if t.local != nil {
+			if old == nil {
+				next = a.duplicateLocal(t)
+			} else {
+				cfg := *t.local
+				if cfg.gitBash && t.term == nil {
+					cfg = a.gitBashConfig()
+				}
+				next = a.startLocal(cfg, old)
+			}
+		} else {
+			next = a.connect(p, "", old, false)
+		}
+		if edge != noEdge && next != nil {
+			a.joinPane(t, next, edge)
+		}
+	}
 	if t.local != nil {
-		a.startLocal(*t.local, old)
+		launch(t.p)
 		return
 	}
 	p, ok := a.saved(t.p.ID)
@@ -160,11 +196,11 @@ func (a *app) reopen(t *tab, replace bool) {
 		p.CredentialRef, p.Binding = "", ""
 	}
 	next := a.destination(p)
-	if next != t.actual {
-		a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+route(t.actual)+"\n→ "+route(next), a.tr("使用新配置", "Use new settings"), func() { a.open(p, old) }, nil)
+	if next != a.liveRoute(t.actual) {
+		a.ask(a.tr("连接配置已更改，使用新配置？", "Settings changed. Use the new configuration?")+"\n"+route(t.actual)+"\n→ "+route(next), a.tr("使用新配置", "Use new settings"), func() { launch(p) }, nil)
 		return
 	}
-	a.open(p, old)
+	launch(p)
 }
 
 func (a *app) newTab(p profile.Profile, old *tab) (*tab, context.Context) {
@@ -192,6 +228,7 @@ func (a *app) newWorkspaceTab(p profile.Profile, old *tab, filter *ui.Signal[str
 			return nil, nil
 		}
 		a.tabs[i] = t
+		a.replacePane(old, t)
 		t.points, t.ordinal = old.points, old.ordinal
 		if old.p.Terminal.Points != p.Terminal.Points {
 			t.points = p.Terminal.Points
@@ -209,7 +246,7 @@ func (a *app) newWorkspaceTab(p profile.Profile, old *tab, filter *ui.Signal[str
 		t.state.Set(t.label)
 		t.ordinal = 1
 	}
-	a.current.Set(t)
+	a.selectTab(t)
 	bump(a.revision)
 	if a.c.Size().Peek().Width < 700 {
 		a.sidebar.Set(false)
@@ -220,28 +257,44 @@ func (a *app) newWorkspaceTab(p profile.Profile, old *tab, filter *ui.Signal[str
 
 func (a *app) localTerminal() {
 	s := a.data.Settings
-	a.startLocal(localConfig{s.LocalShell, s.LocalDir, s.LocalArgs}, nil)
+	a.startLocal(localConfig{path: s.LocalShell, dir: s.LocalDir, args: s.LocalArgs}, nil)
 }
 
-func (a *app) startLocal(cfg localConfig, old *tab) {
+// duplicateLocal returns the new tab immediately so a split can place it
+// while its independent PTY is still starting.
+func (a *app) duplicateLocal(source *tab) *tab {
+	if source == nil || source.local == nil || !slices.Contains(a.tabs, source) {
+		return nil
+	}
+	return a.startLocal(*source.local, nil)
+}
+
+func (a *app) startLocal(cfg localConfig, old *tab) *tab {
 	t, ctx := a.newTab(profile.Profile{}, old)
 	if t == nil {
-		return
+		return nil
+	}
+	if old == nil {
+		t.ordinal = 1
+		for _, other := range a.tabs {
+			if other.local != nil && other.local.gitBash == cfg.gitBash {
+				t.ordinal = max(t.ordinal, other.ordinal+1)
+			}
+		}
 	}
 	t.local = &cfg
 	t.label = a.tr("本地", "Local")
+	if cfg.gitBash {
+		t.label = "Git Bash"
+	}
 	a.jobs.Go(func() {
-		path, dir, warn, err := localpty.Resolve(cfg.path, cfg.dir)
-		var sh *localpty.Shell
-		if err == nil && ctx.Err() == nil {
-			sh, err = localpty.StartArgs(path, cfg.args, dir, 80, 24)
-		}
+		sh, resolved, warn, err := cfg.launch(ctx)
 		if sh != nil {
 			a.jobs.Go(func() {
 				<-ctx.Done()
 				if err := sh.Close(); err != nil {
 					a.post(func() {
-						a.notice.Set(failure(a.tr("无法确认本地作业已退出", "Could not confirm local job cleanup")))
+						a.warn(a.tr("无法确认本地作业已退出", "Could not confirm local job cleanup"))
 					})
 				}
 			})
@@ -252,36 +305,60 @@ func (a *app) startLocal(cfg localConfig, old *tab) {
 			}
 			if err != nil {
 				t.failed.Set(true)
-				t.state.Set(err.Error())
+				if cfg.gitBash {
+					t.state.Set(a.gitBashError(cfg.path, err))
+				} else {
+					t.state.Set(err.Error())
+				}
 				return
 			}
-			t.local = &localConfig{path, dir, cfg.args}
-			t.label = a.tr("本地 · ", "Local · ") + filepath.Base(path)
+			t.local = &resolved
+			if !cfg.gitBash {
+				t.label = a.tr("本地 · ", "Local · ") + filepath.Base(resolved.path)
+			}
 			if warn != "" {
 				a.notice.Set(message{text: warn})
 			}
 			a.attach(ctx, t, sh)
 		})
 	})
+	return t
 }
 
-func (a *app) connect(p profile.Profile, secret string, old *tab) {
+func (cfg localConfig) launch(ctx context.Context) (*localpty.Shell, localConfig, string, error) {
+	if cfg.gitBash {
+		return cfg.launchGitBash(ctx)
+	}
+	path, dir, warn, err := localpty.Resolve(cfg.path, cfg.dir)
+	var sh *localpty.Shell
+	if err == nil && ctx.Err() == nil {
+		sh, err = localpty.StartArgs(path, cfg.args, dir, 80, 24)
+	}
+	cfg.path, cfg.dir = path, dir
+	return sh, cfg, warn, err
+}
+
+func (a *app) connect(p profile.Profile, secret string, old *tab, allowRemember bool) *tab {
 	if a.closing || a.needsSetup(p) {
-		return
+		return nil
 	}
 	t, ctx := a.newTab(p, old)
 	if t == nil {
-		return
+		return nil
 	}
 	_, saved := a.saved(p.ID)
 	t.temporary = !saved
 	t.actual = a.destination(p)
-	prompts := a.prompts(a.allData(), p, secret)
+	flow := authFlow{a: a}
+	if allowRemember {
+		flow.login = newLoginSecrets(a.data, p)
+	}
+	prompts := flow.prompts(a.allData(), p, secret)
 	r, err := a.ssh.Reserve(ctx, t.actual, 80, 24)
 	if err != nil {
 		t.failed.Set(true)
 		t.state.Set(err.Error())
-		return
+		return t
 	}
 	t.generation = r.Generation
 	a.jobs.Go(func() {
@@ -310,15 +387,17 @@ func (a *app) connect(p profile.Profile, secret string, old *tab) {
 						a.autoMappings(t.p.ID)
 						if a.queue != nil {
 							a.filePool.Allow(t.p.ID)
-							a.queue.Reconnect(t.actual)
+							a.reconnectTransfers(t.actual)
 						}
 					}
 					a.data = a.data.RecentSuccess(t.p.ID)
 					a.save()
+					a.rememberLogin(ctx, flow.login)
 				}
 			}
 		})
 	})
+	return t
 }
 
 func (a *app) trust(ctx context.Context, addr, fp string) bool {
@@ -339,10 +418,11 @@ func (a *app) trust(ctx context.Context, addr, fp string) bool {
 }
 
 func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
-	live := func() bool { return ctx.Err() == nil && !t.failed.Peek() }
 	t.output = &loggedStream{terminalStream: shell}
 	t.recording = ui.NewSignal(false)
-	term, err := terminal.New(terminal.Options{
+	var term *terminal.Terminal
+	var err error
+	term, err = terminal.New(terminal.Options{
 		Conn: t.output, NoExitMessage: true, Font: a.fontFor(t), Scrollback: a.data.Settings.HistoryMiB << 20,
 		NoClipboardWrite: true, ClipboardRead: terminal.ClipboardDeny,
 		OnSearch: func(status terminal.SearchStatus) {
@@ -350,23 +430,9 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 				return
 			}
 			t.matches.Set(fmt.Sprintf("%d / %d", status.Selected, status.Total))
-		}, OnDrop: func([]string) bool { return true },
+		}, OnDrop: func(paths []string) bool { a.dropSSH(t, paths); return true },
 		OnPaste: func(d transfer.Data) bool {
-			b, e := d.Read(transfer.Text)
-			if e != nil || !live() {
-				return true
-			}
-			text := string(b)
-			paste := func() {
-				if live() && a.current.Peek() == t {
-					t.term.Paste(text)
-				}
-			}
-			if strings.ContainsAny(text, "\r\n\x1b") {
-				a.ask(a.tr("粘贴可能执行命令的多行或控制文本？", "Paste multiple lines or controls that may execute commands?"), a.tr("粘贴", "Paste"), paste, nil)
-			} else {
-				paste()
-			}
+			a.terminalPaste(ctx, t, term, d)
 			return true
 		},
 		OnZoom: func(z terminal.Zoom) bool {
@@ -397,6 +463,7 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 			a.post(func() {
 				if ctx.Err() == nil {
 					t.failed.Set(true)
+					a.clearShellUpload(t)
 					t.stopRecording()
 					if status != "" {
 						t.state.Set(t.name() + a.tr(" · 退出 ", " · exit ") + status)
@@ -426,6 +493,7 @@ func (a *app) attach(ctx context.Context, t *tab, shell terminalStream) {
 }
 
 func (a *app) dispose(t *tab) {
+	a.clearShellUpload(t)
 	t.stopRecording()
 	if t.files != nil {
 		a.stopBrowser(t)
@@ -441,14 +509,21 @@ func (a *app) closeTab(t *tab) {
 	if i < 0 {
 		return
 	}
+	next := detachPane(t)
 	a.tabs = slices.Delete(a.tabs, i, i+1)
 	a.dispose(t)
 	if a.current.Peek() == t {
-		var next *tab
-		if len(a.tabs) > 0 {
+		if next == nil && len(a.tabs) > 0 {
 			next = a.tabs[min(i, len(a.tabs)-1)]
+			if next.group != nil {
+				next = next.group.focus
+			}
 		}
-		a.current.Set(next)
+		if next == nil {
+			a.current.Set(nil)
+		} else {
+			a.selectTab(next)
+		}
 	}
 	bump(a.revision)
 }
@@ -519,6 +594,7 @@ func (a *app) confirmDisconnect(id string, source *tab) {
 			a.stopMapping(run.rule.ID)
 		}
 		for _, t := range set {
+			a.clearShellUpload(t)
 			t.stopRecording()
 			t.cancel()
 			t.failed.Set(true)

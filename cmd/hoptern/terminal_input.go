@@ -25,8 +25,13 @@ func enterFor(key ui.Key, code ui.KeyCode) enterKey {
 }
 
 type enterKeys struct {
-	held enterKey
-	text enterKey
+	modal     *ui.Signal[bool]
+	panel     ui.Element
+	lastDown  ui.KeyEvent
+	owned     map[ui.Key]*ownedPress
+	drawnMenu func() bool
+	held      enterKey
+	text      enterKey
 	// A native menu can release the UI key while the user still holds
 	// it. Remember only enough to recognize a confirmed repeat. A menu
 	// can also take the physical up, so a fresh down always ends a lift.
@@ -80,7 +85,7 @@ func (a *app) terminalView(t *tab) ui.Element {
 		copyMods := e.Mods == 0 || e.Mods == ui.Shift
 		if key == 0 || e.Repeat || !copyMods || !a.data.Settings.EnterCopy || composing ||
 			a.current.Peek() != t || a.modal.Peek() || a.openMenus > 0 || a.closing {
-			return a.shortcut(e.Mods, e.Key)
+			return a.dispatchShortcut(e, composing)
 		}
 		text, selected := terminalSelection(t.term, nil)
 		if !selected {

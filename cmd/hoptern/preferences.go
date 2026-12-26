@@ -18,7 +18,7 @@ import (
 
 type command struct{ id, zh, en, key string }
 
-var commands = []command{
+var commands = slices.Concat([]command{
 	{"new", "新建连接", "New connection", "Ctrl+Shift+N"},
 	{"quick", "快速连接", "Quick connect", "Ctrl+Shift+Q"},
 	{"local", "本地终端", "Local terminal", "Ctrl+Shift+L"},
@@ -30,7 +30,7 @@ var commands = []command{
 	{"in", "放大界面", "Zoom in", "Ctrl+="},
 	{"out", "缩小界面", "Zoom out", "Ctrl+-"},
 	{"reset", "恢复界面", "Reset zoom", "Ctrl+0"},
-}
+}, paneCommands, gitBashCommands)
 
 // These bindings only apply while a file list has focus.
 var fileCommands = []command{
@@ -51,6 +51,9 @@ var fileCommands = []command{
 var allCommands = slices.Concat(commands, fileCommands)
 
 func binding(keys map[string]string, cmd command) ui.KeyShortcut {
+	if paneCommand(cmd.id) {
+		return paneBinding(keys, cmd)
+	}
 	raw := keys[cmd.id]
 	if raw == "" {
 		raw = cmd.key
@@ -75,6 +78,9 @@ func validateKeys(keys map[string]string) error {
 	seen := map[ui.KeyShortcut]bool{}
 	for _, cmd := range commands {
 		k := binding(keys, cmd)
+		if (paneCommand(cmd.id) || cmd.key == "") && k.IsZero() && keys[cmd.id] == "" {
+			continue
+		}
 		reserved := k.Mods == ui.Ctrl && (k.Key == ui.KeyC || k.Key == ui.KeyD || k.Key == ui.KeyZ) || k.Mods == ui.Ctrl|ui.Shift && (k.Key == ui.KeyC || k.Key == ui.KeyV || k.Key == ui.KeyEqual)
 		if k.IsZero() || k.Mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 || seen[k] || reserved {
 			return errors.New("shortcut conflict")
@@ -106,13 +112,28 @@ func (a *app) windowShortcuts() {
 		a.treeRev.Get()
 		for _, cmd := range commands {
 			k := binding(a.data.Settings.Keys, cmd)
+			if k.IsZero() {
+				continue
+			}
 			ui.Shortcut(k.Mods, k.Key, func() { a.shortcut(k.Mods, k.Key) })
+		}
+		if a.data.Settings.CloseWithCtrlW {
+			ui.Shortcut(ui.Ctrl, ui.KeyW, func() { a.shortcut(ui.Ctrl, ui.KeyW) })
 		}
 		ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyEqual, func() { a.shortcut(ui.Ctrl|ui.Shift, ui.KeyEqual) })
 	})
 }
 
 func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
+	e := ui.KeyEvent{Mods: mods, Key: key, Repeat: a.c.ShortcutRepeated()}
+	if down := a.terminalEnter.lastDown; down.Key == key {
+		e.Code = down.Code
+	}
+	return a.dispatchShortcut(e, false)
+}
+
+func (a *app) dispatchShortcut(e ui.KeyEvent, composing bool) bool {
+	mods, key := e.Mods, e.Key
 	if a.openMenus > 0 || a.modal.Peek() || a.closing || a.sidebar.Peek() && a.search.FocusWithin() {
 		return false
 	}
@@ -124,7 +145,7 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 			}
 		}
 	}
-	if t != nil && t.find != nil && t.find.Peek() {
+	if t != nil && t.find != nil && t.find.Peek() && !t.view.FocusWithin() {
 		return false
 	}
 	if key == ui.KeyK && mods == ui.Ctrl && a.data.Settings.TerminalCtrlK && t != nil && t.term != nil && t.view.FocusWithin() {
@@ -134,9 +155,12 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 		a.zoom(1)
 		return true
 	}
+	if key == ui.KeyW && mods == ui.Ctrl && a.data.Settings.CloseWithCtrlW {
+		return a.closeShortcut(t, e, composing)
+	}
 	for _, cmd := range commands {
 		k := binding(a.data.Settings.Keys, cmd)
-		if k.Key != key || k.Mods != mods {
+		if k.IsZero() || k.Key != key || k.Mods != mods {
 			continue
 		}
 		switch cmd.id {
@@ -146,23 +170,23 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 			a.quickDialog()
 		case "local":
 			a.localTerminal()
+		case "gitBash":
+			a.gitBashTerminal()
 		case "duplicate":
 			if t != nil {
 				a.reopen(t, false)
 			}
 		case "close":
-			if t != nil {
-				a.closeTab(t)
-			}
+			return a.closeShortcut(t, e, composing)
 		case "find":
 			if t != nil && t.term != nil {
-				t.find.Set(true)
+				t.openFind()
 			}
 		case "tree":
 			a.find()
 		case "next":
 			if len(a.tabs) > 0 {
-				a.current.Set(a.tabs[(slices.Index(a.tabs, t)+1)%len(a.tabs)])
+				a.selectTab(a.tabs[(slices.Index(a.tabs, t)+1)%len(a.tabs)])
 			}
 		case "in":
 			a.zoom(1)
@@ -170,6 +194,8 @@ func (a *app) shortcut(mods ui.Modifiers, key ui.Key) bool {
 			a.zoom(-1)
 		case "reset":
 			a.zoom(0)
+		default:
+			return a.runPaneCommand(cmd.id, t)
 		}
 		return true
 	}
@@ -182,6 +208,7 @@ func (a *app) settings() {
 	restore, tray, hide := ui.NewSignal(pref.RestoreWindow), ui.NewSignal(pref.Tray), ui.NewSignal(pref.HideOnClose)
 	autoUpdates := ui.NewSignal(a.updates.client.Automatic())
 	local, remoteDir, editor := ui.NewSignal(pref.FileLocalDir), ui.NewSignal(pref.FileRemoteDir), ui.NewSignal(pref.Editor)
+	openLocal := ui.NewSignal(!pref.DoubleClickUpload)
 	hidden, edit := ui.NewSignal(pref.ShowHidden), ui.NewSignal(pref.DoubleClickEdit)
 	global, host, rate := number(pref.GlobalTransfers), number(pref.HostTransfers), ui.NewSignal(strconv.FormatInt(pref.RateLimit, 10))
 	modes := []string{"batch", "file", "off"}
@@ -201,8 +228,10 @@ func (a *app) settings() {
 		args.Set(string(b))
 	}
 	shell, dir := ui.NewSignal(pref.LocalShell), ui.NewSignal(pref.LocalDir)
+	gitBash := ui.NewSignal(pref.GitBashPath)
 	copySel, right, ctrlK := ui.NewSignal(pref.CopySelection), ui.NewSignal(pref.RightPaste), ui.NewSignal(pref.TerminalCtrlK)
 	enterCopy, history := ui.NewSignal(pref.EnterCopy), number(pref.HistoryMiB)
+	ctrlW := ui.NewSignal(pref.CloseWithCtrlW)
 	timeout, keepalive := optionalNumber(pref.Timeout), optionalNumber(pref.Keepalive)
 	term := terminalForm(pref.Terminal)
 	alg := algorithms(pref.Algorithms, false)
@@ -248,6 +277,7 @@ func (a *app) settings() {
 				formField(a.tr("本地 Shell", "Local shell"), shell).Placeholder(a.tr("默认或绝对路径", "Default or absolute path"))
 				formField(a.tr("参数 (JSON)", "Args (JSON)"), args).Placeholder(`["--login", "-i"]`)
 				formField(a.tr("初始目录", "Start in"), dir).Placeholder(a.tr("主目录", "Home directory"))
+				a.gitBashSettings(gitBash)
 				formRow(a.tr("字号", "Font size"), func() {
 					ui.Select(points, fontSizes()).Style(formControl(), s.Width(212))
 					ui.Text("pt").Style(s.TextColor(formHint))
@@ -258,7 +288,9 @@ func (a *app) settings() {
 					ui.Checkbox(enterCopy, a.tr("按 Enter 或 Shift+Enter 复制选中文本", "Copy selection with Enter or Shift+Enter"))
 				})
 				formRow("", func() { ui.Checkbox(copySel, a.tr("选中即复制", "Copy on selection")) })
-				formRow("", func() { ui.Checkbox(right, a.tr("右键粘贴", "Right click to paste")) })
+				formRow("", func() {
+					ui.Checkbox(right, a.tr("右键粘贴，Shift+右键打开菜单", "Right-click to paste, Shift+right-click for menu"))
+				})
 			case 2:
 				a.timers(timeout, keepalive, true)
 				formRuleLine()
@@ -269,9 +301,12 @@ func (a *app) settings() {
 				formRow("", func() { ui.Checkbox(hidden, a.tr("默认显示隐藏项", "Show hidden files by default")) })
 				formRuleLine()
 				formRow("", func() {
+					ui.Checkbox(openLocal, a.tr("双击本地文本文件时打开（默认上传）", "Open local text files on double-click (default is upload)"))
+				})
+				formRow("", func() {
 					ui.Checkbox(edit, a.tr("双击远程文件时编辑（默认下载）", "Edit remote files on double-click (default is download)"))
 				})
-				formField(a.tr("默认编辑器", "Editor"), editor).Placeholder(a.tr("可信程序绝对路径，留空使用系统关联", "Trusted executable path or blank for system default"))
+				formField(a.tr("远程编辑器", "Remote editor"), editor).Placeholder(a.tr("可信程序绝对路径，留空使用系统文本编辑器", "Trusted executable path or blank for system text editor"))
 				ui.Text(a.tr("自动回传须单独授权，重启后失效。", "Automatic upload requires separate approval and expires on restart.")).Style(s.TextColor(formHint))
 			case 4:
 				unitField(a.tr("全局并发", "Global limit"), global, "4", "1–64", nil)
@@ -281,11 +316,13 @@ func (a *app) settings() {
 				ui.Text(a.tr("降低并发不会中止正在传输的文件。", "Lower limits let active transfers finish.")).Style(s.TextColor(formHint))
 			case 5:
 				formRow("", func() { ui.Checkbox(ctrlK, a.tr("终端优先接收 Ctrl+K", "Send Ctrl+K to focused terminal")) })
+				a.ctrlWPreference(ctrlW)
 				ui.Button(a.tr("恢复默认", "Restore defaults")).OnClick(func() {
 					for _, cmd := range allCommands {
 						keys[cmd.id].Set(binding(nil, cmd))
 					}
 					ctrlK.Set(false)
+					ctrlW.Set(false)
 				})
 				for _, cmd := range allCommands {
 					if cmd.id == "transfer" {
@@ -306,6 +343,7 @@ func (a *app) settings() {
 					problem.Set(a.tr("请检查文件目录或编辑器的绝对路径", "Check absolute paths in Files"))
 					return
 				}
+				pref.DoubleClickUpload = !openLocal.Peek()
 				pref.ShowHidden, pref.DoubleClickEdit = hidden.Peek(), edit.Peek()
 				pref.GlobalTransfers, _ = strconv.Atoi(strings.TrimSpace(global.Peek()))
 				pref.HostTransfers, _ = strconv.Atoi(strings.TrimSpace(host.Peek()))
@@ -317,15 +355,20 @@ func (a *app) settings() {
 					return
 				}
 				pref.Keys = map[string]string{}
+				// Keep an imported Windows binding when this platform has no recorder for it.
+				if raw, ok := a.data.Settings.Keys["gitBash"]; ok && keys["gitBash"] == nil {
+					pref.Keys["gitBash"] = raw
+				}
 				for _, cmd := range allCommands {
 					key := keys[cmd.id].Peek()
-					if key.IsZero() {
+					if key.IsZero() && !paneCommand(cmd.id) && cmd.key != "" {
 						problem.Set(a.tr("快捷键不能为空", "Shortcut required"))
 						return
 					}
 					pref.Keys[cmd.id] = key.Accelerator()
 				}
-				if validateKeys(pref.Keys) != nil {
+				pref.CloseWithCtrlW = ctrlW.Peek()
+				if validateSettingsKeys(pref) != nil {
 					problem.Set(a.tr("快捷键冲突或保留按键", "Shortcut conflict or reserved key"))
 					return
 				}
@@ -355,6 +398,7 @@ func (a *app) settings() {
 				}
 				pref.LocalArgs = params
 				pref.LocalShell, pref.LocalDir = shell.Peek(), dir.Peek()
+				pref.GitBashPath = gitBash.Peek()
 				pref.CopySelection, pref.RightPaste, pref.TerminalCtrlK = copySel.Peek(), right.Peek(), ctrlK.Peek()
 				pref.Language = map[bool]string{true: "zh", false: "en"}[lang.Peek() == "中文"]
 				pref.Theme = themeModes[max(0, slices.Index(themes, theme.Peek()))]
@@ -376,7 +420,6 @@ func (a *app) settings() {
 				a.finish()
 				a.data.Settings = pref
 				a.preferences()
-				bump(a.revision)
 				a.save()
 			})
 		})

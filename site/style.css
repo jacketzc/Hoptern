@@ -1,0 +1,26 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#183449, #eaf3fc);
+  --accent: light-dark(#096665, #97e6d9);
+  --paper: light-dark(#f5f9fb, #12212d);
+}
+body { margin: auto; padding: 0 5vw 5rem; max-width: 1160px; background: var(--paper); color: var(--ink); font: 1rem/1.6 system-ui, sans-serif }
+header, nav, strong, div { display: flex; align-items: center; gap: 1.2rem; flex-wrap: wrap }
+header { justify-content: space-between; padding: 2rem 0 }
+strong { font-size: 1.45rem; gap: .6rem }
+a, button, small { color: var(--accent); text-underline-offset: .22em }
+button { background: transparent; font: inherit; border: 1px solid; border-radius: 2rem; padding: .2em .85em; cursor: pointer }
+main > * { min-width: 0 }
+main { display: grid; grid-template-columns: 4fr 5fr; align-items: center; gap: 4vw; min-height: 68vh }
+small { font-weight: bold; letter-spacing: .15em }
+h1 { font-size: clamp(2.15rem, 5.2vw, 4.7rem); line-height: 1.08; letter-spacing: -.04em; margin: .3em 0 }
+p { font-size: 1.17rem; max-width: 38em }
+.download { display: block; background: var(--accent); color: var(--paper); text-decoration: none; font-weight: 650; padding: .6rem 1.2rem; border-radius: .6rem }
+.download:hover { text-decoration: underline }
+span { display: block; font-size: .8rem; font-weight: 400 }
+.note { font-size: .95rem }
+picture img { display: block; width: 100%; border-radius: .6rem; box-shadow: 0 18px 45px #07142130 }
+@media (max-width: 940px) {
+  main { grid-template-columns: minmax(0, 1fr); margin-top: 2rem }
+  nav { gap: .8rem }
+}

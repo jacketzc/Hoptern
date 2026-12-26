@@ -193,7 +193,7 @@ func TestHiddenCloseIsSwitch(t *testing.T) {
 	a := &app{language: ui.NewSignal("en"), current: ui.NewSignal[*tab](nil), revision: ui.NewSignal(0)}
 	target := &tab{ordinal: 1, cancel: func() {}}
 	a.tabs = []*tab{target}
-	w := ui.NewTester(func() { a.tabButton(target, 1, 65, false, false) }, 100, 48)
+	w := ui.NewTester(func() { a.tabButton(target, 1, func() float32 { return 65 }, false, ui.NewSignal(stripClick{})) }, 100, 48)
 	defer w.Close()
 	w.Frame()
 	at := ui.Point{X: 53, Y: 16}
@@ -243,8 +243,9 @@ func TestDragTitles(t *testing.T) {
 		a := &app{tabs: []*tab{left, right}, language: ui.NewSignal("en"), current: ui.NewSignal[*tab](nil), revision: ui.NewSignal(0)}
 		w := ui.NewTester(func() {
 			ui.Row().Children(func() {
-				a.tabButton(left, 1, width, false, true)
-				a.tabButton(right, 2, width, false, false)
+				click := ui.NewSignal(stripClick{})
+				a.tabButton(left, 1, func() float32 { return width }, true, click)
+				a.tabButton(right, 2, func() float32 { return width }, false, click)
 			})
 		}, 400, 60)
 		w.Frame()

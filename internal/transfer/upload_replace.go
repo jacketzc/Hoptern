@@ -166,7 +166,7 @@ func (fs filesystem) replaceUpload(ctx context.Context, r *record, persist, prog
 		return err
 	}
 	if err = fs.stageMode(ctx, r, false); err != nil {
-		return fmt.Errorf("cannot verify staging permissions or contents: %w", err)
+		return fs.writeError(fmt.Errorf("cannot verify staging permissions or contents: %w", err))
 	}
 
 	// Save both copies before the final checks. A crash from here on must
@@ -238,7 +238,9 @@ func (fs filesystem) replaceUpload(ctx context.Context, r *record, persist, prog
 		var status *sftp.StatusError
 		if !networkError(err) && (errors.As(err, &status) || errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist)) {
 			r.Replacement = &intent
-			return errors.Join(errReplacementFailed, err)
+			// Reselection is safe only after a definite refusal. A lost
+			// acknowledgement must still reconcile the original destination.
+			return fs.writeError(errors.Join(errReplacementFailed, err))
 		}
 		return errors.Join(errReplacementUnknown, err)
 	}

@@ -14,9 +14,12 @@ import (
 // Prompts are called only for a fresh connection. The bool identifies the
 // jump host. The caller coordinates dialogs and should honor cancellation.
 type Prompts struct {
-	Secret    func(context.Context, Endpoint, bool) (string, error)
-	Challenge func(context.Context, Endpoint, bool, string, string, []string, []bool) ([]string, error)
-	Trust     func(context.Context, string, string) bool
+	Secret func(context.Context, Endpoint, bool) (string, error)
+	// RetrySecret may request one fresh handshake after a stored secret
+	// is rejected. It must switch Secret to manual input for this hop.
+	RetrySecret func(Endpoint, bool) bool
+	Challenge   func(context.Context, Endpoint, bool, string, string, []string, []bool) ([]string, error)
+	Trust       func(context.Context, string, string) bool
 }
 
 var (

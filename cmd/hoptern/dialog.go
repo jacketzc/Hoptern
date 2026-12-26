@@ -12,8 +12,10 @@ import (
 )
 
 type dialog struct {
+	buttonsOnly  bool
 	form         bool
 	compact      bool
+	tabbyProblem *ui.Signal[string]
 	restore      *tab
 	ctx          context.Context
 	build        func()
@@ -34,8 +36,13 @@ func (a *app) finish() {
 }
 
 func (a *app) dialogHost() {
+	a.terminalEnter.modal = a.modal
 	ui.Dialog(a.modal, func(panel ui.Element) {
+		a.trackDialogPanel(panel)
 		d := a.dialogs[0]
+		if d.buttonsOnly {
+			dialogButtons(panel)
+		}
 		if d.form {
 			width, height := 672, 598
 			if d.compact {
@@ -57,13 +64,19 @@ func (a *app) dialogHost() {
 		d := a.dialogs[0]
 		a.dialogs[0] = nil
 		a.dialogs = a.dialogs[1:]
+		if d.tabbyProblem != nil {
+			// Both cancellation and successful selection retire pending drop errors.
+			a.tabbyDropBatch++
+		}
 		if d.cancel != nil {
 			d.cancel()
 		}
 		if d.cancel != nil && len(a.dialogs) == 0 {
 			if t := d.restore; t != nil && t.term != nil {
 				a.post(func() {
-					if !a.modal.Peek() && a.current.Peek() == t {
+					// Preserve the control MyGo restored, including non-text
+					// controls. A dismissed menu may leave no focus at all.
+					if !a.modal.Peek() && a.current.Peek() == t && !a.c.Root().FocusWithin() {
 						t.view.Focus()
 					}
 				})
@@ -80,17 +93,19 @@ func (a *app) dialogHost() {
 	})
 }
 
-func (a *app) actions(fn func()) {
-	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-		ui.Button(a.tr("取消", "Cancel")).OnClick(func() { a.modal.Set(false) })
+func (a *app) actions(fn func()) ui.Element {
+	var cancel ui.Element
+	dialogButtons(ui.Row()).Style(s.Gap(6), s.Align(s.Center), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+		cancel = ui.Button(a.tr("取消", "Cancel")).OnClick(a.cancelForm)
 		fn()
 	})
+	return cancel
 }
 
 func (a *app) ask(message, verb string, yes, no func()) *dialog {
 	d := &dialog{cancel: no, build: func() {
 		ui.Text(message).Style(s.FontSize(14), s.Overflow(s.Scroll), s.Shrink(1))
-		a.actions(func() { ui.PrimaryButton(verb).OnClick(func() { a.finish(); yes() }) })
+		a.actions(func() { ui.PrimaryButton(verb).OnClick(func() { a.finish(); yes() }) }).Focus(ui.FocusOptions{FocusVisible: true})
 	}}
 	a.show(d)
 	return d
@@ -139,6 +154,9 @@ func (a *app) preferences() {
 			a.appearance(t)
 		}
 	}
+	// Keep the mounted context handler in sync with the terminal's
+	// right-click action even when preferences change outside Settings.
+	bump(a.revision)
 }
 
 var themeModes = []string{"system", "light", "dark"}

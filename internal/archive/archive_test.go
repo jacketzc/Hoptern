@@ -95,6 +95,7 @@ func TestArchiveIntegrity(t *testing.T) {
 	if bytes.Equal(current, legacy) {
 		t.Fatal("missing v0.1.2 fields")
 	}
+	legacy = bytes.Replace(legacy, []byte(`,"DoubleClickUpload":true`), nil, 1)
 	for _, wire := range [][]byte{current, legacy} {
 		decoded, err := Decode(seal(wire), testPassword)
 		if err != nil {
@@ -107,6 +108,8 @@ func TestArchiveIntegrity(t *testing.T) {
 		want := local.Settings
 		if bytes.Equal(wire, current) {
 			want.EnterCopy, want.HistoryMiB, want.WorkspaceLayout = false, 500, "Classic"
+		} else {
+			want.DoubleClickUpload = false
 		}
 		if !reflect.DeepEqual(plan.Data.Settings, want) {
 			t.Fatal("encrypted preferences changed")

@@ -11,6 +11,7 @@ import (
 
 type Lease struct {
 	Client           *sftp.Client
+	Unix             bool
 	HostKey, JumpKey string
 	Done             <-chan struct{}
 	Release          func()

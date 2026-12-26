@@ -19,7 +19,7 @@ import (
 // queueView owns presentation state for one tab. Tasks belong to the manager.
 type queueView struct {
 	collapsed *ui.Signal[bool]
-	height    *ui.Signal[float32]
+	percent   *ui.Signal[float32]
 	host      *ui.Signal[string]
 	selected  *ui.Set[string]
 	expanded  *ui.Set[string]
@@ -30,14 +30,10 @@ func (v *queueView) init() {
 		return
 	}
 	v.collapsed = ui.NewSignal(false)
-	v.height = ui.NewSignal(float32(208))
+	v.percent = ui.NewSignal(float32(30))
 	v.host = ui.NewSignal("")
 	v.selected = ui.NewSet[string]()
 	v.expanded = ui.NewSet[string]()
-}
-
-func (a *app) queuePanel(t *tab) {
-	a.transferQueue(t, false)
 }
 
 func (a *app) transfersView(t *tab) ui.Element {
@@ -62,31 +58,18 @@ func (a *app) transferQueue(t *tab, global bool) ui.Element {
 		}
 		var filtered []transfer.Task
 		for _, task := range tasks {
-			if task.Target == *scope {
+			if a.sameLiveRoute(task.Target, *scope) {
 				filtered = append(filtered, task)
 			}
 		}
 		return filtered
 	}, slices.Equal)
-	panel := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Background(side), s.Overflow(s.Clip))
-	if global {
-		panel.Style(s.Grow(1))
-	} else {
-		panel.Style(s.BorderWidth(1, 0, 0, 0), s.BorderColor(border), s.Height(func() float32 {
-			if v.collapsed.Get() {
-				return 35
-			}
-			return v.height.Get()
-		}), s.MaxHeight(s.Percent(65)))
-	}
-	return panel.Children(func() {
-		if !global {
-			ui.Show(func() bool { return !v.collapsed.Get() }, func() { a.queueResize(v) })
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Height(34), s.NoShrink(true), s.PaddingX(6), s.Gap(4), s.Align(s.Center)).Children(func() {
+	header := func(expanded bool, toggle func()) {
+		ui.Row().Style(s.Width(s.Fill), s.Height(34), s.NoShrink(true), s.PaddingX(6), s.Gap(4), s.Align(s.Center),
+			s.When(!expanded, s.Height(28))).Children(func() {
 			if !global {
 				label := a.tr("收起或展开传输队列", "Collapse or expand transfer queue")
-				a.queueDisclosure(label, func() bool { return !v.collapsed.Get() }, func() { v.collapsed.Set(!v.collapsed.Peek()) })
+				a.queueDisclosure(label, func() bool { return expanded }, toggle)
 			}
 			ui.Text(a.tr("传输", "Transfers")).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Bold))
 			if !global {
@@ -104,13 +87,34 @@ func (a *app) transferQueue(t *tab, global bool) ui.Element {
 			})
 			a.queueToolbar(v, scoped.Peek, scope)
 		})
-		ui.Show(func() bool { return global || !v.collapsed.Get() }, func() {
+	}
+	panel := func(expanded bool, toggle func()) ui.Element {
+		box := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Background(side), s.Overflow(s.Clip))
+		if global {
+			box.Style(s.Grow(1))
+		} else {
+			box.Style(s.When(a.islands.Get, s.Radius(islandRadius)))
+			if expanded {
+				box.Style(s.Height(s.Fill))
+			} else {
+				box.Style(s.NoShrink(true), s.MarginTop(a.fileGap))
+			}
+		}
+		return box.Children(func() {
+			header(expanded, toggle)
+			if !expanded {
+				return
+			}
 			if global {
 				a.queueHostFilter(v, scoped.Get)
 			}
-			a.queueList(v, scoped.Get, panel.Size(), global)
+			a.queueList(v, scoped.Get, box.Size(), global)
 		})
-	})
+	}
+	if global {
+		return panel(true, nil)
+	}
+	return a.queueResize(t, panel)
 }
 
 func (a *app) queueIcon(glyph, label string, click func()) {
@@ -131,33 +135,52 @@ func (a *app) queueDisclosure(label string, open func() bool, click func()) {
 	})
 }
 
-func (a *app) queueResize(v *queueView) {
-	var start, height float32
-	drag := false
-	label := a.tr("调整队列高度（↑ / ↓）", "Resize transfer queue (↑ / ↓)")
-	ui.Box().Style(s.Width(s.Fill), s.Height(6), s.NoShrink(true), s.Background(border), s.Hover(s.Background(accent)), s.Cursor(s.CursorResizeNS)).
-		Focusable().Label(label).Tooltip(label).OnPointer(func(e ui.PointerEvent) {
-		switch e.Kind {
-		case ui.PointerPress:
-			drag = e.Button == 0
-			start, height = e.Window.Y, v.height.Peek()
-		case ui.PointerMove:
-			if drag {
-				v.height.Set(max(112, min(640, height+start-e.Window.Y)))
+// Measure only the space below the connection and any upload preview.
+// Keep the preferred share and explicit collapse independent of size limits.
+func (a *app) queueResize(t *tab, panel func(bool, func()) ui.Element) ui.Element {
+	const (
+		minFiles = 156 // fixed controls and one complete file row
+		minQueue = 76  // queue toolbar and at least one task
+	)
+	v := t.queueView
+	work := ui.Column().Style(s.Width(s.Fill), s.Height(0), s.Grow(1), s.MinHeight(0))
+	size := work.Size()
+	short := ui.NewMemo(func() bool { return size.Get().Height < minFiles+minQueue+a.fileGap() })
+	folded := func() bool { return short.Get() || v.collapsed.Get() }
+	toggle := func() {
+		if short.Peek() {
+			a.openTransfers()
+			return
+		}
+		v.collapsed.Set(!v.collapsed.Peek())
+	}
+	return work.Children(func() {
+		// Give the splitter the displayed share. A key press or drag against
+		// a size limit then leaves the preferred share untouched.
+		displayed := ui.NewSignal(v.percent.Peek())
+		syncShare := func() {
+			share := v.percent.Get()
+			room := size.Get().Height - a.fileGap()
+			if room >= minFiles+minQueue {
+				share = max(minQueue*100/room, min(share, (room-minFiles)*100/room))
 			}
-		case ui.PointerRelease, ui.PointerCancel:
-			drag = false
+			displayed.Set(share)
 		}
-	}).OnKey(func(e ui.KeyEvent) bool {
-		switch e.Key {
-		case ui.KeyUp:
-			v.height.Set(min(640, v.height.Peek()+24))
-		case ui.KeyDown:
-			v.height.Set(max(112, v.height.Peek()-24))
-		default:
-			return false
-		}
-		return true
+		ui.Effect(syncShare)
+		split := ui.SplitVerticalPercent(displayed, func() { a.filePair(t) }, func() {
+			panel(true, toggle)
+		}).Second().Reset(30).Limits(ui.SplitLimits{FirstMin: minFiles, SecondMin: minQueue}).Collapsed(folded)
+		split.OnChange(func() {
+			v.percent.Set(displayed.Peek())
+			// Reset can write an unclamped 30 even when the preference
+			// is already 30, in which case the effect does not run.
+			syncShare()
+		})
+		split.Style(s.Grow(1), s.Height(0), s.MinHeight(0))
+		a.styleFileSplit(split)
+		// The native divider and list stay mounted while the compact
+		// header takes their place, preserving the queue scroll offset.
+		ui.Show(folded, func() { panel(false, toggle) })
 	})
 }
 
@@ -282,15 +305,26 @@ func (a *app) queueList(v *queueView, tasks func() []transfer.Task, size ui.Read
 		}
 		a.queueDetails(r.id)
 	}
-	ui.List(rows, func(r queueRow) string { return r.id }, func(r queueRow, row ui.ListRow) {
+	list := ui.List(rows, func(r queueRow) string { return r.id }, func(r queueRow, row ui.ListRow) {
 		task := ui.NewMemo(func() transfer.Task { return rowTask(r.id) })
 		a.queueRow(v, r, task.Get, size, global)
 		row.Element().ContextMenu(func(m *ui.Menu) { a.queueTaskMenu(m, r.id) })
 	}).RowHeight(32).SelectMany(v.selected).OnActivate(open).
 		RowLabel(func(r queueRow) string { return queueName(rowTask(r.id)) }).
 		Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.FontSize(12))
-	ui.Show(func() bool { return len(rows.Get()) == 0 }, func() {
-		ui.Text(a.tr("暂无传输任务", "No transfers")).Style(s.Padding(8), s.TextColor(muted), s.NoShrink(true))
+	empty := func() bool { return len(rows.Get()) == 0 }
+	if !global {
+		list.Hidden(empty)
+	}
+	ui.Show(empty, func() {
+		label := a.tr("暂无传输任务", "No transfers")
+		if global {
+			ui.Text(label).Style(s.Padding(8), s.TextColor(muted), s.NoShrink(true))
+			return
+		}
+		ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Text(label).Style(s.TextColor(muted))
+		})
 	})
 }
 

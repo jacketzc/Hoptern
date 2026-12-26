@@ -48,7 +48,7 @@ func (a *app) writeLoop(store vault) {
 			a.post(func() { done(snapshot, err) })
 		} else if err != nil {
 			a.post(func() {
-				a.notice.Set(failure(a.tr("写入失败，改动尚未保存", "Write failed, changes unsaved")))
+				a.warn(a.tr("写入失败，改动尚未保存", "Write failed, changes unsaved"))
 			})
 		}
 		if err != nil {
@@ -72,11 +72,11 @@ func (a *app) writeLoop(store vault) {
 					a.data.Retired = slices.DeleteFunc(slices.Clone(a.data.Retired), func(v profile.Retired) bool { return slices.Contains(confirmed, v) })
 				})
 			} else {
-				a.post(func() { a.notice.Set(failure(a.tr("清理记录写入失败", "Could not save cleanup status"))) })
+				a.post(func() { a.warn(a.tr("清理记录写入失败", "Could not save cleanup status")) })
 			}
 		}
 		if len(pending) > 0 {
-			a.post(func() { a.notice.Set(message{text: a.tr("凭据清理待重试", "Credential cleanup pending")}) })
+			a.post(func() { a.warn(a.tr("凭据清理待重试", "Credential cleanup pending")) })
 		}
 	}
 }

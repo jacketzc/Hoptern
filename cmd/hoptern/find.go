@@ -12,10 +12,10 @@ import (
 func (a *app) moreTabs(m *ui.Menu, t *tab) {
 	if t.term != nil {
 		m.Item(a.tr("查找", "Find") + "    " + a.keyText("find")).OnClick(func() {
-			a.current.Set(t)
+			a.selectTab(t)
 			a.post(func() {
 				if a.current.Peek() == t {
-					t.find.Set(true)
+					t.openFind()
 				}
 			})
 		})
@@ -69,12 +69,36 @@ func (a *app) closeMany(t *tab, right bool) {
 	}, nil)
 }
 
+type paneFind struct {
+	text, direct *ui.Signal[string]
+	exact        *ui.Signal[bool]
+	input        ui.Element
+	navigation   findNavigation
+}
+
+func (t *tab) openFind() {
+	t.find.Set(true)
+	if f := t.findState; f != nil && f.input.Valid() {
+		f.input.Focus()
+	}
+}
+
 func (a *app) findBar(t *tab) {
 	ui.Show(t.find, func() {
-		text, exact := ui.NewSignal(""), ui.NewSignal(false)
-		move, count := bindFindNavigation(t, text, exact)
-		closeFind := func() { t.find.Set(false); t.view.Focus() }
-		ui.OnCleanup(func() { t.exactFind = false; t.term.EndSearch(); t.find.Set(false) })
+		if t.findState == nil {
+			t.findState = &paneFind{text: ui.NewSignal(""), direct: ui.NewSignal(""), exact: ui.NewSignal(false)}
+		}
+		f := t.findState
+		text, exact := f.text, f.exact
+		move, count := bindFindNavigation(t, f)
+		closeFind := func() {
+			t.find.Set(false)
+			t.exactFind = false
+			t.term.EndSearch()
+			t.findState = nil
+			t.view.DrawOver(nil)
+			t.view.Focus()
+		}
 		// Keep the existing 34 DIP slot above the terminal so the toolbar
 		// cannot obscure a match on the first visible line.
 		ui.Row().Style(s.Width(s.Fill), s.Height(34), s.NoShrink(true), s.Justify(s.End)).Children(func() {
@@ -94,7 +118,7 @@ func (a *app) findBar(t *tab) {
 					icon("search", 16).Style(s.TextColor(muted), s.MarginX(3))
 				})
 				label := a.tr("终端查找", "Find in terminal")
-				ui.TextInputBase(text).Placeholder(label).Label(label).Style(
+				f.input = ui.TextInputBase(text).Placeholder(label).Label(label).Style(
 					s.Width(0), s.MinWidth(0), s.Grow(1), s.Height(26), s.PaddingX(2),
 				).OnKey(func(e ui.KeyEvent) bool {
 					if e.Key != ui.KeyEnter {
@@ -106,7 +130,10 @@ func (a *app) findBar(t *tab) {
 						move(1)
 					}
 					return true
-				}).Focus()
+				})
+				if a.current.Peek() == t && !a.modal.Peek() {
+					f.input.Focus()
+				}
 				ui.Text(count).Style(
 					s.Width(80), s.MaxWidth(s.Percent(21)), s.NoShrink(true), s.SingleLine(true),
 					s.TextAlign(s.Center), s.FontSize(12), s.TextColor(muted),

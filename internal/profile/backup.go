@@ -55,9 +55,11 @@ type BackupParts struct{ Profiles, Favorites, Mappings, Preferences bool }
 // through selection and canonical re-encoding of v1 encrypted archives.
 type BackupSettings struct {
 	Settings
-	EnterCopy       *bool   `json:",omitempty"`
-	HistoryMiB      *int    `json:",omitempty"`
-	WorkspaceLayout *string `json:",omitempty"`
+	EnterCopy         *bool   `json:",omitempty"`
+	HistoryMiB        *int    `json:",omitempty"`
+	WorkspaceLayout   *string `json:",omitempty"`
+	DoubleClickUpload *bool   `json:",omitempty"`
+	CloseWithCtrlW    *bool   `json:",omitempty"`
 }
 
 func clonePreference[T any](v *T) *T {
@@ -69,6 +71,14 @@ func clonePreference[T any](v *T) *T {
 
 func (p BackupSettings) apply(local Settings) Settings {
 	s := portableSettings(p.Settings)
+	// Restoring legacy preferences must not opt into uploads on a new device.
+	s.DoubleClickUpload = p.DoubleClickUpload != nil && *p.DoubleClickUpload
+	s.CloseWithCtrlW = local.CloseWithCtrlW
+	if p.CloseWithCtrlW != nil {
+		s.CloseWithCtrlW = *p.CloseWithCtrlW
+	}
+	// Git for Windows is selected separately on each device.
+	s.GitBashPath = local.GitBashPath
 	s.EnterCopy, s.HistoryMiB, s.WorkspaceLayout = local.EnterCopy, local.HistoryMiB, local.WorkspaceLayout
 	if p.EnterCopy != nil {
 		s.EnterCopy = *p.EnterCopy
@@ -108,6 +118,7 @@ func (d Data) Backup(parts BackupParts) Backup {
 	if parts.Preferences {
 		s := d.Settings
 		b.Preferences = &BackupSettings{Settings: portableSettings(s),
+			CloseWithCtrlW: new(s.CloseWithCtrlW), DoubleClickUpload: new(s.DoubleClickUpload),
 			EnterCopy: new(s.EnterCopy), HistoryMiB: new(s.HistoryMiB), WorkspaceLayout: new(s.WorkspaceLayout)}
 	}
 	if parts.Profiles {
@@ -264,6 +275,8 @@ func (b Backup) Subset(ids map[string]bool, prefix string, flatten bool) (Backup
 		s.EnterCopy = clonePreference(s.EnterCopy)
 		s.HistoryMiB = clonePreference(s.HistoryMiB)
 		s.WorkspaceLayout = clonePreference(s.WorkspaceLayout)
+		s.CloseWithCtrlW = clonePreference(s.CloseWithCtrlW)
+		s.DoubleClickUpload = clonePreference(s.DoubleClickUpload)
 		out.Preferences = &s
 	}
 	if len(b.References) != 0 {

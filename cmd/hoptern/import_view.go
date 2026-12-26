@@ -36,6 +36,10 @@ func (a *app) xshellAuthStatus(e xshell.AuthEvidence) []string {
 }
 
 func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []string, pickKeys func(mygo.OpenDialogOptions) ([]string, error)) {
+	sessions := v.src.sessionSource() != ""
+	if v.src.tabby != nil {
+		a.tabbyHeader(v, pickKeys)
+	}
 	if v.src.xshell {
 		if v.src.sourceName != "" {
 			ui.Text(v.src.sourceName).Tooltip(v.src.sourceName).Style(s.SingleLine(true), s.Width(s.Fill), s.FontWeight(s.Semibold))
@@ -102,11 +106,11 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 						badge.Set(err == nil && (secrets[id] != "" || keys[id] != nil))
 					}
 					switch {
-					case v.src.xshell && len(sel.ids) == 0:
+					case sessions && len(sel.ids) == 0:
 						summary.Set(a.tr("请至少勾选一个会话", "Select at least one session"))
-					case v.src.xshell && err != nil:
+					case sessions && err != nil:
 						summary.Set(a.tr("请检查分组和重复项，或选择重命名副本。", "Check the group and duplicates, or choose Rename copies."))
-					case v.src.xshell:
+					case sessions:
 						summary.Set(fmt.Sprintf(a.tr("已选 %d / %d 个会话 · 重复 %d", "Selected %d of %d · Duplicates %d"), len(sel.ids), len(v.checked), plan.Summary.Duplicate))
 					case err != nil:
 						summary.Set(a.tr("请补齐用户名和跳板，检查冲突或取消勾选。", "Supply users and jumps, check conflicts or deselect rows."))
@@ -125,7 +129,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 		if len(v.checked) == 0 {
 			return
 		}
-		if !v.src.xshell {
+		if !sessions {
 			ui.Text(a.tr("名称 · 分组 · 地址 · 认证 · 状态", "Name · Group · Address · Authentication · Status")).Style(s.TextColor(formHint))
 		}
 		required := map[string]bool{}
@@ -149,13 +153,16 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				}
 			}
 			var status []string
+			if stats := v.src.tabby; stats != nil {
+				status = a.tabbyStatus(p, stats.keyCounts[p.ID])
+			}
 			if row, ok := v.src.xshellRows[p.ID]; ok {
 				if row.hasRouteSettings {
 					status = append(status, a.tr("直连，未导入代理或跳板", "Direct, proxy or jump settings skipped"))
 				}
 				status = append(status, a.xshellAuthStatus(row.evidence)...)
 			}
-			if auth == "pending" && v.src.xshell && mode == profile.Overwrite {
+			if auth == "pending" && sessions && mode == profile.Overwrite && !p.RoutePending {
 				status = append(status, a.tr("首次打开时按需补充", "Finish setup on first open if needed"))
 			} else if auth == "pending" {
 				status = append(status, a.tr("首次打开时补充", "Finish setup on first open"))
@@ -182,7 +189,7 @@ func (a *app) importRows(v *importView, policy *ui.Signal[string], policies []st
 				status = append(status, "Xshell "+version)
 			}
 			label := fmt.Sprintf("%s · /%s · %s@%s:%d · %s · %s", p.Name, group, p.User, p.Host, p.Port, auth, strings.Join(status, ", "))
-			if v.src.xshell {
+			if sessions {
 				address := fmt.Sprintf("%s:%d", p.Host, p.Port)
 				if p.User != "" {
 					address = p.User + "@" + address

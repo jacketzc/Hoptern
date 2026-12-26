@@ -101,6 +101,18 @@ func (m *Manager) dial(ctx context.Context, t Target, p Prompts) (*link, error) 
 }
 
 func (m *Manager) dialHop(parent context.Context, e Endpoint, p Prompts, isJump bool, jump *link) (*link, error) {
+	l, err := m.handshake(parent, e, p, isJump, jump)
+	rejected := e.method() == "password" && errors.Is(err, errAuth) ||
+		e.method() == "key" && errors.Is(err, errPassphrase)
+	if rejected && parent.Err() == nil && p.RetrySecret != nil && p.RetrySecret(e, isJump) {
+		// Repeat only this leg, including host verification. Never replay
+		// the other leg's input or reuse the rejected SSH connection.
+		return m.handshake(parent, e, p, isJump, jump)
+	}
+	return l, err
+}
+
+func (m *Manager) handshake(parent context.Context, e Endpoint, p Prompts, isJump bool, jump *link) (*link, error) {
 	ctx, cancel := context.WithTimeout(parent, e.timeout())
 	defer cancel()
 	algs, err := e.policy()

@@ -36,23 +36,26 @@ type Settings struct {
 	WorkspaceLayout                          string
 	RestoreWindow, Tray, HideOnClose         bool
 	ShowHidden, DoubleClickEdit              bool
+	DoubleClickUpload                        bool
 	FileLocalDir, FileRemoteDir, Editor      string
 	GlobalTransfers, HostTransfers           int
 	RateLimit                                int64
 	Notifications                            string
 	Terminal                                 Terminal
 	CopySelection, RightPaste, TerminalCtrlK bool
+	CloseWithCtrlW                           bool `json:",omitempty"`
 	Algorithms                               [5]string
 	Timeout, Keepalive                       int
 	Keys                                     map[string]string
 	LocalShell, LocalDir                     string
+	GitBashPath                              string   `json:",omitempty"`
 	LocalArgs                                []string `json:",omitempty"`
 	Language, Theme                          string
 	Zoom, Points                             int
 }
 
 // encoding/json otherwise treats null as absent for both seeded scalars
-// and optional pointers. Check only the three fields that default on absence.
+// and optional pointers. Check the fields that default on absence.
 type nonNullPreference struct{}
 
 func (*nonNullPreference) UnmarshalJSON(raw []byte) error {
@@ -64,6 +67,7 @@ func (*nonNullPreference) UnmarshalJSON(raw []byte) error {
 
 type preferenceCheck struct {
 	EnterCopy, HistoryMiB, WorkspaceLayout nonNullPreference
+	CloseWithCtrlW, DoubleClickUpload      nonNullPreference
 }
 
 func validHistory(n int) bool      { return n >= 1 && n <= 500 }
@@ -183,7 +187,9 @@ func Load(dir string) (Data, *os.File, error) {
 	const trayDefault = runtime.GOOS == "windows"
 	d := Data{Version: 2, Settings: Settings{
 		EnterCopy: true, HistoryMiB: 10, WorkspaceLayout: "Islands",
-		Zoom: 100, Points: 12, RestoreWindow: true, Tray: trayDefault, HideOnClose: trayDefault,
+		// Only a new store opts into sending local files on double-click.
+		DoubleClickUpload: true,
+		Zoom:              100, Points: 12, RestoreWindow: true, Tray: trayDefault, HideOnClose: trayDefault,
 		GlobalTransfers: 4, HostTransfers: 2, Notifications: "batch",
 	}}
 	if e := os.MkdirAll(dir, 0700); e != nil {

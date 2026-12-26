@@ -34,7 +34,7 @@ func (a *app) watchNativeEnter() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Hoptern: Enter copy focus recovery unavailable:", err)
 		if a.data.Settings.EnterCopy && a.notice != nil {
-			a.notice.Set(failure(a.tr("焦点切换时长按 Enter 复制可能会发送回车", "Holding Enter to copy across focus changes may send a return")))
+			a.warn(a.tr("焦点切换时长按 Enter 复制可能会发送回车", "Holding Enter to copy across focus changes may send a return"))
 		}
 		return
 	}

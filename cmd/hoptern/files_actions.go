@@ -32,11 +32,13 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 			}
 		})
 	}
-	m.Item(a.tr("打开", "Open")).Disabled(!one || !p.ready()).OnClick(func() {
-		if active() {
-			a.activateFile(t, p, entries[0])
-		}
-	})
+	if !p.remote || one && !entries[0].Mode().IsRegular() {
+		m.Item(a.tr("打开", "Open")).Disabled(!one || !p.ready()).OnClick(func() {
+			if active() {
+				a.activateFile(t, p, entries[0])
+			}
+		})
+	}
 	other := t.files.other(p)
 	otherRev := other.rev
 	m.Item(a.transferVerb(p) + "    " + a.keyText("transfer")).Disabled(none || !t.files.online || !p.ready() || !other.ready()).OnClick(func() {
@@ -102,7 +104,11 @@ func (a *app) fileMenu(m *ui.Menu, t *tab, p *filePane, width int) {
 	m.Submenu(a.tr("位置", "Go"), func(m *ui.Menu) {
 		m.Item(a.tr("后退", "Back") + "    " + a.keyText("back")).Disabled(p.index < 1).OnClick(func() { a.fileHistory(t, p, -1) })
 		m.Item(a.tr("前进", "Forward") + "    " + a.keyText("forward")).Disabled(p.index+1 >= len(p.history)).OnClick(func() { a.fileHistory(t, p, 1) })
-		m.Item(a.tr("上级", "Parent") + "    " + a.keyText("parent")).OnClick(func() { a.readFiles(t, p, filePaths(p.remote).Dir(p.dir)) })
+		m.Item(a.parentLabel() + "    " + a.keyText("parent")).Disabled(p.parentDir() == "").OnClick(func() {
+			if p.rev == rev {
+				a.fileParent(t, p)
+			}
+		})
 		m.Separator()
 		a.filePlacesMenu(m, t, p)
 	})
@@ -232,7 +238,7 @@ func (a *app) fileProperties(t *tab, p *filePane, e fileEntry) {
 		if ctx.Err() != nil || rev != p.rev || a.current.Peek() != t {
 			return
 		}
-		a.show(&dialog{build: func() {
+		a.show(&dialog{buttonsOnly: true, build: func() {
 			ui.Text(text).Style(s.Shrink(1), s.Overflow(s.Scroll))
 			if target != "" {
 				ui.Text("→ "+fileText(target)).Style(s.Shrink(1), s.Overflow(s.Scroll))
@@ -243,7 +249,7 @@ func (a *app) fileProperties(t *tab, p *filePane, e fileEntry) {
 					}
 				})
 			}
-			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
+			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish).Focus()
 		}})
 	}
 	if !e.link() {
@@ -264,8 +270,10 @@ func (a *app) fileProperties(t *tab, p *filePane, e fileEntry) {
 	})
 }
 
+// Enter and explicit Open do not inherit either double-click preference.
+// Remote regular files have separate Download and Edit menu items.
 func (a *app) activateFile(t *tab, p *filePane, e fileEntry) {
-	if !p.ready() || a.current.Peek() != t || filePaths(p.remote).Dir(e.path) != p.dir {
+	if !a.currentEntry(t, p, e) {
 		return
 	}
 	switch {
@@ -275,26 +283,85 @@ func (a *app) activateFile(t *tab, p *filePane, e fileEntry) {
 		a.readFiles(t, p, e.path)
 	case !e.Mode().IsRegular():
 		a.fileProperties(t, p, e)
+	case p.remote:
+		a.transferEntries(t, p, []fileEntry{e})
+	default:
+		a.openLocalText(t, e)
+	}
+}
+
+func (a *app) currentEntry(t *tab, p *filePane, e fileEntry) bool {
+	if !p.ready() || a.current.Peek() != t || t.files.ctx == nil || t.files.ctx.Err() != nil || filePaths(p.remote).Dir(e.path) != p.dir {
+		return false
+	}
+	current, ok := p.visible[e.path]
+	return ok && sameFileEntry(e, current.FileInfo, p.remote)
+}
+
+func (a *app) doubleClickFile(t *tab, p *filePane, e fileEntry, click fileClick) {
+	if !e.Mode().IsRegular() {
+		a.activateFile(t, p, e)
+		return
+	}
+	if !a.currentEntry(t, p, e) {
+		return
+	}
+	switch {
 	case p.remote && a.data.Settings.DoubleClickEdit:
 		a.startEdit(t, e, false)
-	case p.remote:
-		a.sendFiles(t, p, []string{e.path}, t.files.local.dir)
+	case !p.remote && !a.data.Settings.DoubleClickUpload:
+		a.openLocalText(t, e)
+	case !click.foldersReady:
+		a.notice.Set(failure(a.tr("请先确认两侧目录", "Confirm both folders first")))
+	case p.remote || click.pending != nil:
+		a.transferEntries(t, p, []fileEntry{e})
 	default:
-		ctx := t.files.ctx
-		a.jobs.Go(func() {
-			err := checkFileEntry(nil, e)
-			if err == nil && ctx.Err() == nil {
-				err = mygo.Shell.OpenPath(e.path)
+		if a.fileLeaseOpen(t.files) {
+			a.checkClickedUpload(t, p, e, click)
+		}
+	}
+}
+
+// A closed lease can precede the UI's stopBrowser callback. The queue can
+// acquire a separate connection, so check the browser lease at admission.
+func (f *filePage) leaseOpen() bool {
+	select {
+	case <-f.lease.Done:
+		return false
+	default:
+		return f.online
+	}
+}
+
+func (a *app) fileLeaseOpen(f *filePage) bool {
+	if f.leaseOpen() {
+		return true
+	}
+	a.notice.Set(failure(a.tr("连接已断开，请重新连接", "Disconnected. Reconnect before transferring.")))
+	return false
+}
+
+func (a *app) checkClickedUpload(t *tab, p *filePane, e fileEntry, click fileClick) {
+	// Local mounts can block. Compare the actual source with the listing,
+	// then revalidate both panes and the original connection on the UI thread.
+	f, ctx, route := t.files, t.files.ctx, t.actual
+	a.jobs.Go(func() {
+		err := checkFileDir(nil, filepath.Dir(e.path))
+		if err == nil {
+			err = checkFileEntry(nil, e)
+		}
+		a.post(func() {
+			if ctx.Err() != nil || t.files != f || t.actual != route || !a.data.Settings.DoubleClickUpload ||
+				!a.currentEntry(t, p, e) || p.clickTarget(f, e) != click {
+				return
 			}
 			if err != nil {
-				a.post(func() {
-					if ctx.Err() == nil && a.current.Peek() == t {
-						a.notice.Set(failure(fileText(err.Error())))
-					}
-				})
+				a.notice.Set(failure(a.tr("来源文件已更改或不可用，请刷新后重新选择", "Source changed or unavailable. Refresh and select again.")))
+				return
 			}
+			a.transferEntries(t, p, []fileEntry{e})
 		})
-	}
+	})
 }
 
 // A server-side operation has no local payload. Publish only after copy-data closes both handles and the size agrees.
@@ -406,7 +473,15 @@ func (a *app) downloadTo(t *tab, e fileEntry) {
 				a.notice.Set(failure(a.tr("请重新选择源文件", "Select the source file again")))
 				return
 			}
-			a.enqueueBatch(t, []transfer.Request{{Target: t.actual, Source: e.path, Destination: dest, HostKey: f.lease.HostKey, JumpKey: f.lease.JumpKey}})
+			a.enqueueDownloadTo(t, e.path, dest)
 		})
 	})
+}
+
+func (a *app) enqueueDownloadTo(t *tab, source, dest string) {
+	lease := t.files.lease
+	a.enqueueBatch(t, []transfer.Request{{
+		Target: a.liveRoute(t.actual), Source: source, Destination: dest,
+		HostKey: lease.HostKey, JumpKey: lease.JumpKey,
+	}})
 }

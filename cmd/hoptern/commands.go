@@ -43,7 +43,7 @@ func (a *app) menus() {
 			a.newMenu(m)
 			m.Separator()
 			m.Item(a.tr("导出配置…", "Export backup…")).OnClick(a.exportBackup)
-			m.Item(a.tr("导入配置…", "Import backup…")).OnClick(a.importBackup)
+			m.Item(a.tr("导入配置…", "Import configuration…")).OnClick(a.importBackup)
 			m.Separator()
 			if t := a.current.Peek(); t != nil {
 				m.Item(a.tr("关闭标签", "Close tab")).OnClick(func() { a.closeTab(t) })
@@ -114,6 +114,7 @@ func (a *app) newMenu(m *ui.Menu) {
 	m.Item(a.tr("新建连接", "New connection") + "    " + a.keyText("new")).Icon(menuIcon("server")).OnClick(func() { a.editor(profile.Profile{}) })
 	m.Item(a.tr("快速连接", "Quick connect") + "    " + a.keyText("quick")).Icon(menuIcon("arrow-right")).OnClick(a.quickDialog)
 	m.Item(a.tr("本地终端", "Local terminal") + "    " + a.keyText("local")).Icon(menuIcon("terminal")).OnClick(a.localTerminal)
+	a.gitBashMenu(m)
 	m.Separator()
 	t := a.current.Peek()
 	m.Item(a.tr("复制当前会话", "Duplicate session") + "    " + a.keyText("duplicate")).Icon(menuIcon("copy")).Disabled(t == nil || t.mappingFilter != nil || t.queueView != nil).OnClick(func() {

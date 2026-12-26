@@ -529,7 +529,9 @@ func (m *Manager) Disconnect(id string) {
 	}
 }
 
-func (m *Manager) Reconnect(t remote.Target) {
+// Remembered versions can keep their existing jobs during a live login.
+// Never authorize an unmatched manifest or rewrite the job's route hash.
+func (m *Manager) Reconnect(t remote.Target, remembered ...remote.Target) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closing {
@@ -541,7 +543,7 @@ func (m *Manager) Reconnect(t remote.Target) {
 		if j.Target.ID != t.ID || terminal(j.State) && !j.discard {
 			continue
 		}
-		j.mismatch = j.Route != route
+		j.mismatch = j.Route != route && !j.rememberedRoute(t, remembered)
 		if j.mismatch {
 			j.revokeUpload()
 			if j.discard {
@@ -552,7 +554,9 @@ func (m *Manager) Reconnect(t remote.Target) {
 			}
 			continue
 		}
-		j.Target = t
+		if j.Route == route {
+			j.Target = t
+		}
 		if j.State == Disconnected || j.State == Waiting && j.retry != nil || j.State == Conflict && j.RecheckUpload {
 			j.stop(Queued, j.Reason)
 			j.failures = 0

@@ -20,6 +20,9 @@ import (
 )
 
 func (a *app) queueStatus(t transfer.Task) string {
+	if writeDenied(t) {
+		return a.tr("写入被拒绝 · 请改选目录", "Write denied · choose another folder")
+	}
 	if t.State == transfer.Verifying {
 		switch t.Phase {
 		case transfer.Publish:
@@ -170,6 +173,9 @@ func (a *app) queueTaskMenu(m *ui.Menu, id string) {
 		label = a.tr("处理冲突", "Resolve conflict")
 	}
 	m.Item(label).OnClick(func() { a.queueDetails(id) })
+	if writeDenied(task) {
+		m.Item(a.tr("改选上传目录…", "Choose upload folder…")).OnClick(func() { a.chooseUploadFolder(task) })
+	}
 	m.Item(a.tr("打开所在目录", "Open containing folder")).OnClick(func() {
 		if task.Upload {
 			if !a.currentRoute(task.Target) {
@@ -312,7 +318,7 @@ func (a *app) queuePerform(ids []string, action string, batch bool) {
 				}
 				apply()
 			})
-		})
+		}).Focus()
 	}})
 }
 
@@ -370,7 +376,7 @@ func (a *app) promptUploadConflict(tasks []transfer.Task) {
 			a.readyReviews = slices.Delete(a.readyReviews, i, i+1)
 			continue
 		}
-		if t.files != nil && t.actual != r.task.Target {
+		if t.files != nil && !a.sameLiveRoute(t.actual, r.task.Target) {
 			i++
 			continue
 		}
@@ -383,7 +389,7 @@ func (a *app) promptUploadConflict(tasks []transfer.Task) {
 		return
 	}
 	for _, task := range tasks {
-		if task.State != transfer.Conflict || !task.PromptUpload || t.files != nil && t.actual != task.Target {
+		if task.State != transfer.Conflict || !task.PromptUpload || t.files != nil && !a.sameLiveRoute(t.actual, task.Target) {
 			continue
 		}
 		if a.queue.TakeUploadConflict(task) {
@@ -491,7 +497,7 @@ func (a *app) showQueueDetails(task transfer.Task) {
 			}
 			if conflict && task.UploadUnavailable {
 				ui.Text(a.tr("服务器不支持 posix-rename@openssh.com，请重命名或跳过。", "Server lacks posix-rename@openssh.com. Rename or skip this file.")).Style(s.TextColor(danger))
-			} else if task.Reason != "" {
+			} else if task.Reason != "" && !writeDenied(task) {
 				ui.Text(fileText(task.Reason)).Style(s.TextColor(danger))
 			}
 		})
@@ -505,12 +511,15 @@ func (a *app) showQueueDetails(task transfer.Task) {
 			}
 			ui.Text(problem).Style(s.TextColor(danger))
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true), s.NoShrink(true), s.Justify(s.End)).Children(func() {
-			ui.Button(a.tr("关闭", "Close")).OnClick(func() { a.finish() })
+		dialogButtons(ui.Row()).Style(s.Width(s.Fill), s.Gap(5), s.Wrap(true), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish).Focus()
 			if task.State == transfer.Paused && task.Reason == transfer.MissingLocal {
 				ui.Button(a.tr("重新下载", "Download again")).OnClick(func() { a.finish(); a.queuePerform([]string{id}, "resume", false) })
 			}
 			if task.State == transfer.Failed {
+				if writeDenied(task) {
+					ui.Button(a.tr("改选上传目录…", "Choose upload folder…")).OnClick(func() { a.finish(); a.chooseUploadFolder(task) })
+				}
 				ui.Button(a.tr("重试", "Retry")).OnClick(func() { a.finish(); a.queuePerform([]string{id}, "retry", false) })
 			}
 			if restart {
@@ -552,7 +561,7 @@ func (a *app) confirmUpload(t transfer.Task, batch bool) {
 			ui.Text(a.tr("原内容将丢失。保留普通权限位，属主、组、ACL、扩展属性及硬链接关系可能变化。", "Original contents will be lost. Ordinary permissions are retained. Owner, group, ACLs, extended attributes and hard links may change.")).Style(s.TextColor(danger))
 			ui.Text(problem).Style(s.TextColor(danger))
 		})
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Justify(s.End)).Children(func() {
+		dialogButtons(ui.Row()).Style(s.Width(s.Fill), s.Gap(6), s.Justify(s.End)).Children(func() {
 			ui.Button(a.tr("返回", "Back")).OnClick(func() { dismiss(); a.finish(); a.queueDetails(t.ID) })
 			ui.PrimaryButton(a.tr("确认覆盖", "Confirm and overwrite")).OnClick(func() {
 				if err := a.authorizeTask(t); err != nil {
@@ -579,11 +588,12 @@ func (a *app) compareTask(task transfer.Task) {
 	}
 	p, _ := a.saved(task.Target.ID)
 	prompts := a.prompts(a.data, p, "")
+	target := a.liveRoute(task.Target)
 	a.notice.Set(message{text: a.tr("正在完整比对 SHA-256…", "Comparing SHA-256…")})
 	a.jobs.Go(func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		lease, err := a.filePool.Open(ctx, task.Target, prompts)
+		lease, err := a.filePool.Open(ctx, target, prompts)
 		var same bool
 		if err == nil {
 			defer lease.Release()
@@ -597,18 +607,20 @@ func (a *app) compareTask(task transfer.Task) {
 				same, err = transfer.CompareSHA256(ctx, lease.Client, local, remoteName)
 			}
 		}
-		a.post(func() {
-			name := fileText(task.Destination)
-			switch {
-			case err != nil:
-				a.notice.Set(failure(a.tr("SHA-256 比对失败", "SHA-256 comparison failed") + " · " + name + " · " + fileText(err.Error())))
-			case !same:
-				a.notice.Set(failure(a.tr("SHA-256 不同", "SHA-256 differs") + " · " + name))
-			default:
-				a.notice.Set(message{text: a.tr("SHA-256 相同", "SHA-256 matches") + " · " + name})
-			}
-		})
+		a.post(func() { a.comparisonResult(task, same, err) })
 	})
+}
+
+func (a *app) comparisonResult(task transfer.Task, same bool, err error) {
+	name := fileText(a.queueHost(task.Target)) + " · " + fileText(task.Destination)
+	switch {
+	case err != nil:
+		a.addWarning(warning{taskID: task.ID, text: a.tr("SHA-256 比对失败", "SHA-256 comparison failed") + " · " + name + " · " + fileText(err.Error())})
+	case !same:
+		a.addWarning(warning{taskID: task.ID, text: a.tr("SHA-256 不同", "SHA-256 differs") + " · " + name})
+	default:
+		a.notice.Set(message{text: a.tr("SHA-256 相同", "SHA-256 matches") + " · " + name})
+	}
 }
 
 func (a *app) clearFinished() {

@@ -193,6 +193,9 @@ func fetchEdit(ctx context.Context, c *sftp.Client, dir string, key editIdentity
 	if c == nil || key.HostKey == "" || e.path != key.Remote || !e.Mode().IsRegular() {
 		return r, os.ErrInvalid
 	}
+	if !textCandidate(e.Name(), e.Mode()) {
+		return r, errNotText
+	}
 	if err := checkFileDir(c, path.Dir(e.path)); err != nil {
 		return r, err
 	}
@@ -208,6 +211,11 @@ func fetchEdit(ctx context.Context, c *sftp.Client, dir string, key editIdentity
 	}
 	defer os.Remove(f.Name())
 	r.Original, err = readEdit(ctx, c, key.Remote, f)
+	if err == nil {
+		if _, err = f.Seek(0, io.SeekStart); err == nil {
+			err = checkTextContent(ctx, f)
+		}
+	}
 	if err == nil {
 		err = f.Sync()
 	}

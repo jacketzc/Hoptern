@@ -91,8 +91,14 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 	term := terminalForm(p.Terminal)
 	page := ui.NewSignal(0)
 
-	d := &dialog{form: true, restore: a.current.Peek(), cancel: func() { secret.Set("") }}
+	d := &dialog{form: true, restore: a.current.Peek()}
+	probe := newEditorProbe(a, d, problem)
+	d.cancel = func() {
+		probe.reset()
+		secret.Set("")
+	}
 	d.build = func() {
+		probe.mount()
 		ui.Effect(func() {
 			host.Get()
 			port.Get()
@@ -104,8 +110,7 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 			secret.Set("")
 			remember.Set(false)
 		})
-		// A probe reopens this dialog with the same draft. Only a subsequent
-		// edit invalidates the result, not rebuilding controls or changing tabs.
+		// Name, group, page and save preferences do not affect authentication.
 		mounted := false
 		ui.Effect(func() {
 			host.Get()
@@ -123,12 +128,16 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 			secret.Get()
 			forget.Get()
 			if mounted && !a.writing {
-				problem.Set(message{})
+				probe.reset()
 			}
 			mounted = true
 		})
 		confirmation := ui.NewSignal[*jumpChange](nil)
 		d.dismissChild = func() bool {
+			if probe.child.Peek() != nil {
+				probe.stop()
+				return true
+			}
 			if confirmation.Peek() == nil {
 				return false
 			}
@@ -136,7 +145,7 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 			return true
 		}
 		attempt := func(save, connect, test, manage bool, approved *jumpChange) {
-			if a.writing || confirmation.Peek() != nil || !a.modal.Peek() || len(a.dialogs) == 0 || a.dialogs[0] != d {
+			if a.writing || a.testing != nil || confirmation.Peek() != nil || !probe.visible() {
 				return
 			}
 			if p.ID != "" {
@@ -198,13 +207,7 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 			}
 			input := secret.Peek()
 			if test {
-				if a.testing != nil {
-					problem.Set(message{text: a.tr("已有测试进行中", "A test is already running")})
-					return
-				}
-				secret.Set("")
-				a.finish()
-				a.testProfile(q, input, func(msg message) { problem.Set(msg); a.show(d) })
+				probe.start(q, input)
 				return
 			}
 			finish := func(saved profile.Profile) {
@@ -219,7 +222,7 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 				if manage {
 					a.openMappings(saved.ID)
 				} else if connect {
-					a.connect(saved, input, nil)
+					a.connect(saved, input, nil, false)
 				}
 			}
 			if save {
@@ -292,7 +295,7 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 						ui.Text(r.Name + " · " + a.mappingKind(r.Kind) + " · " + r.Listen() + " → " + a.mappingTarget(r))
 					}
 				}
-				formButton(a.tr("保存连接并管理映射", "Save profile & manage mappings"), func() { submit(true, false, false, true) })
+				formButton(a.tr("保存连接并管理映射", "Save profile & manage mappings"), func() { submit(true, false, false, true) }).Disabled(probe.busy)
 			case 3:
 				a.terminalEditor(term, nil)
 			default:
@@ -346,12 +349,13 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 					case "agent":
 						formField(a.tr("指纹", "Fingerprint"), fingerprint, func() {
 							formButton(a.tr("读取身份", "List keys"), func() {
+								before := problem.Peek()
 								a.jobs.Go(func() {
 									ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 									defer cancel()
 									ids, err := remote.AgentIdentities(ctx)
 									a.post(func() {
-										if len(a.dialogs) == 0 || a.dialogs[0] != d || auth.Peek() != "agent" {
+										if !probe.visible() || auth.Peek() != "agent" || probe.busy.Peek() || problem.Peek() != before {
 											return
 										}
 										if err != nil || len(ids) == 0 {
@@ -363,7 +367,7 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 										agentIDs.Set(strings.Join(ids, ","))
 									})
 								})
-							})
+							}).Disabled(probe.busy)
 						})
 						ui.Dynamic(func() {
 							for _, id := range strings.Split(agentIDs.Get(), ",") {
@@ -414,14 +418,13 @@ func (a *app) editProfile(p profile.Profile, options profileEditorOptions) {
 			}
 		})
 		formFooter(func() {
-			formButton(a.tr("测试连接", "Test"), func() { submit(false, false, true, false) })
-			formMessage(problem)
+			probe.controls(func() { submit(false, false, true, false) })
 			a.cancelButton()
 			if p.ID == "" {
-				formButton(a.tr("仅连接", "Connect once"), func() { submit(false, true, false, false) })
+				formButton(a.tr("仅连接", "Connect once"), func() { submit(false, true, false, false) }).Disabled(probe.busy)
 			}
-			formButton(a.tr("保存", "Save"), func() { submit(true, false, false, false) })
-			primaryAction(a.tr("保存并连接", "Save & connect")).OnClick(func() { submit(true, true, false, false) })
+			formButton(a.tr("保存", "Save"), func() { submit(true, false, false, false) }).Disabled(probe.busy)
+			primaryAction(a.tr("保存并连接", "Save & connect")).Disabled(probe.busy).OnClick(func() { submit(true, true, false, false) })
 		})
 	}
 	a.show(d)

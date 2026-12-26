@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -100,6 +101,9 @@ func (a *app) projectFiles(t *tab, p *filePane) {
 			}
 			p.applyRows(entries, visible)
 			p.projecting = false
+			if u := t.files.upload.Peek(); u != nil && !p.remote {
+				u.selectSources(p)
+			}
 		})
 	})
 }
@@ -214,7 +218,79 @@ func (a *app) fileCell(e fileEntry, id string) string {
 	return ""
 }
 
-func (a *app) fileTable(t *tab, p *filePane, width func() int) {
+func (p *filePane) parentDir() string {
+	paths := filePaths(p.remote)
+	if !paths.IsAbs(p.dir) || !p.remote && p.dir == filepath.VolumeName(p.dir) {
+		return ""
+	}
+	parent := paths.Dir(p.dir)
+	if parent == p.dir {
+		return ""
+	}
+	return parent
+}
+
+func (p *filePane) hasParent() bool {
+	p.rows.Get() // Each committed listing publishes its directory with the rows.
+	return p.parentDir() != ""
+}
+
+func (a *app) parentLabel() string { return a.tr("返回上级目录", "Go to parent folder") }
+
+func (a *app) fileParent(t *tab, p *filePane) {
+	if dir := p.parentDir(); dir != "" && a.current.Peek() == t && !p.loading && !p.busy {
+		a.readFiles(t, p, dir)
+	}
+}
+
+// Keep navigation outside the selectable rows and their drag indices.
+// Consume drops here so the enclosing pane cannot treat ".." as its background.
+func (a *app) parentRow(t *tab, p *filePane, pane filePaneSize) {
+	ui.Show(p.hasParent, func() {
+		label := a.parentLabel()
+		row := ui.Row().Style(s.Width(s.Fill), s.Height(28), s.When(pane.compact, s.Height(14), s.FontSize(11)), s.NoShrink(true), s.Align(s.Center), s.PaddingX(6), s.Gap(5), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer)).Label(label).Tooltip(label)
+		row.OnDrop(func(fileDrag, ui.Point) {})
+		if p.remote {
+			row.OnFileDrop(func([]string) {})
+		}
+		row.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 1 {
+				p.table.Focus()
+				a.fileParent(t, p)
+			}
+		}).Children(func() {
+			icon("arrow-up", 16).Style(s.When(pane.compact, s.Height(12), s.Width(12)))
+			ui.Text("..")
+		})
+	})
+}
+
+// MyGo calls OnActivate from both Enter and the second pointer press.
+// Bind that press to the item and both listings seen on the first press.
+// A newly exposed first file after navigating up has no matching press.
+type fileClick struct {
+	path                    string
+	rev, viewRev, targetRev int
+	destination             string
+	foldersReady            bool
+	pending                 *sshUpload
+	client                  *sftp.Client
+	done                    <-chan struct{}
+	hostKey, jumpKey        string
+}
+
+func (p *filePane) clickTarget(f *filePage, e fileEntry) fileClick {
+	other := f.other(p)
+	return fileClick{
+		path: e.path, rev: p.rev, viewRev: p.viewRev, targetRev: other.rev, destination: other.dir,
+		foldersReady: f.online && f.lease.Client != nil && other.ready() && p.address.Peek() == p.dir && other.address.Peek() == other.dir,
+		pending:      f.upload.Peek(), client: f.lease.Client, done: f.lease.Done,
+		hostKey: f.lease.HostKey, jumpKey: f.lease.JumpKey,
+	}
+}
+
+func (a *app) fileTable(t *tab, p *filePane, pane filePaneSize) {
+	width := pane.width
 	cols := a.fileColumns(p)
 	// Row and header widths share one calculation, including at narrow zooms.
 	layout := ui.NewMemo(func() [7]int {
@@ -242,7 +318,19 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 		}
 		return float64(w)
 	}
-	header := ui.Row().Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Background(bar), s.Overflow(s.Clip)).ContextMenu(func(m *ui.Menu) { a.columnMenu(m, p, width()) })
+	// Reserve the compact parent row before allocating space to headings.
+	hideHeadings := func() bool {
+		available := pane.Get().Height
+		if !pane.hideTools() {
+			available -= 28
+		}
+		if p.hasParent() {
+			available -= 14
+		}
+		return available < 60
+	}
+	header := ui.Row().Hidden(hideHeadings).Style(s.Width(s.Fill), s.Height(28), s.NoShrink(true), s.Background(bar), s.Overflow(s.Clip),
+		s.When(pane.compact, s.Height(16), s.FontSize(11))).ContextMenu(func(m *ui.Menu) { a.columnMenu(m, p, width()) })
 	header.Children(func() {
 		for i, col := range cols {
 			ui.Show(func() bool { return layout.Get()[i] > 0 }, func() {
@@ -256,7 +344,7 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 							return col.label + " ↓"
 						}
 						return col.label + " ↑"
-					}).Style(s.Grow(1), s.SingleLine(true), s.Padding(4, 6), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer)).OnClick(func() {
+					}).Style(s.Grow(1), s.SingleLine(true), s.Padding(4, 6), s.When(pane.compact, s.PaddingY(0)), s.Hover(s.Background(selected)), s.Cursor(s.CursorPointer)).OnClick(func() {
 						o := p.sort.Peek()
 						p.sort.Set(ui.SortOrder{Column: col.id, Descending: o.Column == col.id && !o.Descending})
 						a.projectFiles(t, p)
@@ -280,8 +368,35 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 			})
 		}
 	})
+	a.parentRow(t, p, pane)
+	var first fileClick
+	// MyGo can still count the next press as a double click after an
+	// interruption. Only pair presses made without leaving this list.
+	clearPress := func() { first = fileClick{} }
+	active := ui.Current().WindowActive()
+	ui.Effect(func() {
+		if !active.Get() {
+			clearPress()
+		}
+	})
+	var keyboard bool
 	list := ui.List(p.rows, func(e fileEntry) string { return e.path }, func(e fileEntry, r ui.ListRow) {
 		el := r.Element()
+		el.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerCancel {
+				clearPress()
+			}
+			if ev.Kind != ui.PointerPress {
+				return
+			}
+			keyboard = false
+			if ev.Clicks != 2 {
+				clearPress()
+				if ev.Button == 0 && ev.Clicks == 1 && p.ready() && a.current.Peek() == t {
+					first = p.clickTarget(t.files, e)
+				}
+			}
+		})
 		el.ContextMenu(func(m *ui.Menu) { a.fileMenu(m, t, p, width()) })
 		if e.IsDir() {
 			a.fileDropTarget(el, t, p, e.path)
@@ -309,8 +424,23 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 				})
 			}
 		})
-	}).SelectMany(p.selected).RowHeight(28).RowWidth(total).ScrollWith(header).RowLabel(func(e fileEntry) string { return fileText(e.Name()) }).OnActivate(func(e fileEntry) { a.activateFile(t, p, e) }).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
-	p.table = list.Element
+	}).SelectMany(p.selected).RowHeight(28).RowWidth(total).ScrollWith(header).RowLabel(func(e fileEntry) string { return fileText(e.Name()) }).OnActivate(func(e fileEntry) {
+		if keyboard {
+			// MyGo keeps a keyboard cursor even after an orphan press
+			// is removed from the selection below.
+			if p.selected.PeekHas(e.path) {
+				a.activateFile(t, p, e)
+			}
+		} else if first == p.clickTarget(t.files, e) {
+			a.doubleClickFile(t, p, e, first)
+		} else if first.rev != p.rev || first.path == "" {
+			// MyGo selects before activation. Undo an orphan second press
+			// when the parent row has disappeared at the root.
+			p.selected.Delete(e.path)
+		}
+		clearPress()
+	}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+	p.table = list.Element.Style(s.Background(bg)).OnFocusLeave(clearPress)
 	p.list = list
 	scroll := ui.NewScrollState()
 	p.table.TrackScroll(scroll)
@@ -325,7 +455,11 @@ func (a *app) fileTable(t *tab, p *filePane, width func() int) {
 		scroll.Y()
 		p.interaction++
 	})
-	p.table.ContextMenu(func(m *ui.Menu) { a.fileMenu(m, t, p, width()) }).OnKey(func(e ui.KeyEvent) bool { return a.fileKeys(t, &e) })
+	p.table.ContextMenu(func(m *ui.Menu) { a.fileMenu(m, t, p, width()) }).OnKey(func(e ui.KeyEvent) bool {
+		keyboard = e.Key == ui.KeyEnter && e.Mods == 0
+		clearPress()
+		return a.fileKeys(t, &e)
+	})
 	list.DragRows(func(rows []int) any { return fileDragStart(t, p, rows) })
 	list.DragLabel(func(rows []int) string {
 		name := fileText(p.rows.Peek()[rows[0]].Name())

@@ -80,13 +80,13 @@ func (m *Manager) scan(ctx context.Context, r *record, src, dst filesystem) erro
 		if dst.client == nil {
 			err = mkdirLocal(r.Destination)
 		} else {
-			err = dst.client.Mkdir(r.Destination)
+			err = dst.writeError(dst.client.Mkdir(r.Destination))
 		}
 		if err != nil {
 			return err
 		}
 	case err != nil:
-		return err
+		return dst.writeError(err)
 	case !info.IsDir():
 		r.ExistingSize, r.ExistingModified = info.Size(), info.ModTime()
 		return errors.Join(errConflict, errors.New("directory requires a different name"))

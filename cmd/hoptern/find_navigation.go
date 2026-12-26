@@ -353,11 +353,12 @@ func (n *findNavigation) moveNative(step int) bool {
 	return true
 }
 
-func bindFindNavigation(t *tab, text *ui.Signal[string], exact *ui.Signal[bool]) (func(int), func() string) {
-	n := findNavigation{term: t.term}
+func bindFindNavigation(t *tab, f *paneFind) (func(int), func() string) {
+	n := &f.navigation
+	text, exact := f.text, f.exact
 	// OnSearch can continue to report progress without a native selection.
 	// In that case the toolbar shows the directly positioned result.
-	direct := ui.NewSignal("")
+	direct := f.direct
 	seek := func(step int) {
 		direct.Set(n.seek(step))
 		t.view.DrawOver(n.drawCurrent)
@@ -380,7 +381,10 @@ func bindFindNavigation(t *tab, text *ui.Signal[string], exact *ui.Signal[bool])
 				view.DrawOver(nil)
 			}
 		})
-		n = findNavigation{term: t.term, output: t.output, query: q.text, exact: q.exact}
+		if n.term == t.term && n.query == q.text && n.exact == q.exact {
+			return
+		}
+		*n = findNavigation{term: t.term, output: t.output, query: q.text, exact: q.exact}
 		t.exactFind = q.exact
 		direct.Set("")
 		if q.exact {

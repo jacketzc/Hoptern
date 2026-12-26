@@ -13,7 +13,7 @@ func (a *app) settleKeys(d profile.Data, choice keyDecision) bool {
 		return true
 	}
 	warn := func() {
-		a.notice.Set(failure(a.tr("清理未完成，将稍后重试", "Cleanup pending. Hoptern will retry.")))
+		a.warn(a.tr("清理未完成，将稍后重试", "Cleanup pending. Hoptern will retry."))
 	}
 	if managedkeys.SyncDir(a.dir) != nil {
 		a.post(warn)
@@ -34,7 +34,7 @@ func (a *app) offerKeyRemoval(key managedkeys.Record) {
 	if usedKey(root, key, a.data) {
 		return
 	}
-	a.show(&dialog{build: func() {
+	a.show(&dialog{buttonsOnly: true, build: func() {
 		ui.Text(a.tr("已没有连接使用此托管私钥。要从本机删除它吗？", "No saved connection uses this managed private key. Delete it from this computer?"))
 		ui.Text(key.Path(root))
 		decide := func(remove bool) {
@@ -56,7 +56,7 @@ func (a *app) offerKeyRemoval(key managedkeys.Record) {
 				a.writing = false
 				a.finish()
 				if err != nil {
-					a.notice.Set(failure(a.tr("私钥已保留，无法保存配置", "Key kept. Could not save configuration.")))
+					a.warn(a.tr("私钥已保留，无法保存配置", "Key kept. Could not save configuration."))
 				}
 				a.save()
 			}}

@@ -60,6 +60,11 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 	f := t.files
 	first := !p.loaded
 	open := func(previous string) {
+		p.loadingPlaces = false
+		if u := f.upload.Peek(); u != nil {
+			a.openUploadPane(t, p, u)
+			return
+		}
 		preferred := ""
 		if first {
 			preferred = a.data.Settings.FileLocalDir
@@ -86,6 +91,7 @@ func (a *app) loadPlaces(t *tab, p *filePane) {
 		return
 	}
 	p.loading = true
+	p.loadingPlaces = true
 	ctx := f.ctx
 	name := filepath.Join(a.storageDir(), fmt.Sprintf("places-%x-%t.json", sha256.Sum256([]byte(t.actual.ID)), p.remote))
 	rev := p.rev

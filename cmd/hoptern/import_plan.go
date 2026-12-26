@@ -56,10 +56,7 @@ type importView struct {
 }
 
 func newImportView(src importSource) *importView {
-	prefix := ""
-	if src.xshell {
-		prefix = "Xshell"
-	}
+	prefix := src.sessionSource()
 	v := &importView{
 		required: ui.NewSignal(importApprovals{}), expose: ui.NewSignal(false),
 		src: src, checked: map[string]*ui.Signal[bool]{},
@@ -116,10 +113,11 @@ type importCredentials struct {
 	hasAuth       bool
 	total, failed int
 	xshell        bool
+	tabby         *tabbyPreview
 }
 
 func (v *importView) request() importCredentials {
-	r := importCredentials{xshell: v.src.xshell, failed: len(v.src.failed), replace: v.replaceSecrets.Peek()}
+	r := importCredentials{xshell: v.src.xshell, tabby: v.src.tabby, failed: len(v.src.failed), replace: v.replaceSecrets.Peek()}
 	if keys := v.localKeys.Peek(); keys != nil {
 		r.localKeyIDs = keys.digests
 	}
@@ -149,11 +147,14 @@ func (v *importView) request() importCredentials {
 	return r
 }
 
-// Reuse a previously confirmed Direct login only for an exact Xshell
+// Reuse a previously confirmed Direct login only for an exact session
 // overwrite. Turning it back into a draft would retire the vault binding,
 // including bindings of other profiles that use this one as a jump.
 func (r importCredentials) plan(b profile.Backup, base profile.Data, mode profile.DuplicatePolicy) (profile.ImportPlan, error) {
-	if r.xshell && mode == profile.Overwrite {
+	if r.tabby != nil && mode == profile.Skip {
+		return tabbySkip(b, base)
+	}
+	if (r.xshell || r.tabby != nil) && mode == profile.Overwrite {
 		existing := make(map[[2]string]profile.Profile)
 		for _, p := range base.Profiles {
 			existing[[2]string{p.Group, p.Name}] = p
@@ -172,7 +173,21 @@ func (r importCredentials) plan(b profile.Backup, base profile.Data, mode profil
 			}
 		}
 	}
-	return b.Plan(base, mode)
+	plan, err := b.Plan(base, mode)
+	if err == nil && r.tabby != nil && mode == profile.Overwrite {
+		// Tabby supplies paths only. Groups synthesized by Plan have no
+		// fold state to restore over the local connection tree.
+		folded := make(map[string]bool, len(base.Groups))
+		for _, g := range base.Groups {
+			folded[g.Path] = g.Folded
+		}
+		for i, g := range plan.Data.Groups {
+			if state, exists := folded[g.Path]; exists {
+				plan.Data.Groups[i].Folded = state
+			}
+		}
+	}
+	return plan, err
 }
 
 func (r importCredentials) resolve(plan profile.ImportPlan, base profile.Data) (map[string]string, map[string][]byte) {

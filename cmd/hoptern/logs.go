@@ -161,7 +161,7 @@ func (a *app) recordingMenu(m *ui.Menu, t *tab) {
 						if t.output.stopIf(sink) {
 							t.recording.Set(false)
 						}
-						a.notice.Set(failure(a.tr("会话日志写入失败，已停止", "Session log write failed. Recording stopped.")))
+						a.warn(a.tr("会话日志写入失败，已停止", "Session log write failed. Recording stopped."))
 					})
 				}
 			})
@@ -192,7 +192,7 @@ func (a *app) helpMenu(m *ui.Menu) {
 	m.Item(a.tr("反馈问题", "Report an issue")).OnClick(open(projectHome+"/issues/new", true))
 	m.Item(a.tr("检查更新…", "Check for updates…")).OnClick(a.checkForUpdates)
 	m.Item(a.tr("关于 Hoptern", "About Hoptern")).OnClick(func() {
-		a.show(&dialog{build: func() {
+		a.show(&dialog{buttonsOnly: true, build: func() {
 			icon("hoptern", 40)
 			ui.Text("Hoptern   v" + hoptern.Version() + "   ·   " + runtime.GOOS + " / " + runtime.GOARCH)
 			ui.Text(projectHome)
@@ -200,7 +200,7 @@ func (a *app) helpMenu(m *ui.Menu) {
 			if exe, err := os.Executable(); err == nil {
 				ui.Button(a.tr("第三方许可", "Third-party licenses")).OnClick(open(filepath.Join(filepath.Dir(exe), "LICENSES.txt"), false))
 			}
-			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish)
+			ui.Button(a.tr("关闭", "Close")).OnClick(a.finish).Focus()
 		}})
 	})
 }

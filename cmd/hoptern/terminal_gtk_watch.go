@@ -86,7 +86,7 @@ func (g enterGTK) watchX11(k *enterKeys, display uintptr, surface func() uintptr
 		return nil, errors.New("XInputExtension unavailable")
 	}
 	cb := g.callback(func(_ uintptr, ev *enterXCookie, _ uintptr) int32 {
-		if k != nil && k.held != 0 && ev.keyPress(opcode) {
+		if k != nil && k.trackingPress() && ev.keyPress(opcode) {
 			if s := surface(); s != 0 {
 				k.x11Press(ev, opcode, xid(s))
 			}
@@ -103,7 +103,7 @@ func (g enterGTK) watchX11(k *enterKeys, display uintptr, surface func() uintptr
 	}
 	return func() {
 		if k != nil {
-			k.resumed = 0
+			k.clearResumed()
 			k = nil
 			disconnect(display, id)
 		}
@@ -154,7 +154,7 @@ func (g enterGTK) watchWayland(k *enterKeys, display uintptr, surface func() uin
 	}
 	stop := func() {
 		if k != nil {
-			k.resumed = 0
+			k.clearResumed()
 			k = nil
 			marshal(keyboard, keyboardRelease, 0, version, destroy, nil)
 		}
@@ -175,11 +175,11 @@ func (g enterGTK) watchWayland(k *enterKeys, display uintptr, surface func() uin
 			focused = s != 0 && k.waylandEnter((*enterWLFocus)(args), wlSurface(s))
 		case leave:
 			if focused {
-				k.resumed = 0
+				k.clearResumed()
 			}
 			focused = false
 		case key:
-			if focused && k.held != 0 {
+			if focused && k.trackingPress() {
 				k.waylandKey((*[4]uintptr)(args))
 			}
 		}

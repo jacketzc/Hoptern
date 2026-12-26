@@ -2,15 +2,50 @@ package main
 
 import (
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
 // Native edit roles dispatch through the focused terminal's TextClient,
 // including its clipboard and multi-line paste policy.
 func (a *app) terminalMenu(t *tab) {
-	if a.w == nil || a.data.Settings.RightPaste {
+	a.bindTerminalMenu(t, func(menu *mygo.Menu) {
+		if a.w != nil {
+			menu.Popup(a.w)
+		}
+	})
+}
+
+func (a *app) bindTerminalMenu(t *tab, present func(*mygo.Menu)) {
+	view, term := t.view, t.term
+	show := func() {
+		a.post(func() {
+			if a.current.Peek() != t || a.modal.Peek() || !a.liveTab(t) || t.view != view || !view.Valid() {
+				return
+			}
+			view.Focus()
+			present(a.terminalPopup(t))
+		})
+	}
+	if !a.data.Settings.RightPaste {
+		view.ContextMenu(func(*ui.Menu) { show() })
 		return
 	}
+	// MyGo runs OnMenuPress before the terminal's context handler. That
+	// handler bypasses mouse reporting with Shift, but would still paste.
+	// Choose the action on every press so an ordinary click keeps MyGo's
+	// mouse tracking, selection clearing and guarded clipboard handling.
+	view.OnMenuPress(func(ui.Point) {
+		if a.c.Modifiers()&ui.Shift == 0 {
+			term.SetRightClick(terminal.RightClickPaste)
+			return
+		}
+		term.SetRightClick(terminal.RightClickIgnore)
+		show()
+	})
+}
+
+func (a *app) terminalPopup(t *tab) *mygo.Menu {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: a.tr("复制", "Copy"), Role: mygo.RoleCopy},
 		{Label: a.tr("粘贴", "Paste"), Role: mygo.RolePaste},
@@ -19,7 +54,7 @@ func (a *app) terminalMenu(t *tab) {
 		{Label: a.tr("查找", "Find") + "    " + a.keyText("find"), Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.post(func() {
 				if a.current.Peek() == t && !a.modal.Peek() {
-					t.find.Set(true)
+					t.openFind()
 				}
 			})
 		}},
@@ -35,13 +70,6 @@ func (a *app) terminalMenu(t *tab) {
 			}})
 		}
 	}
-	t.view.ContextMenu(func(*ui.Menu) {
-		a.post(func() {
-			if a.current.Peek() != t || a.modal.Peek() {
-				return
-			}
-			t.view.Focus()
-			menu.Popup(a.w)
-		})
-	})
+	a.nativePaneMenu(menu, t)
+	return menu
 }

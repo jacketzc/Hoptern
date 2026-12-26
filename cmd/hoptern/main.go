@@ -32,6 +32,7 @@ type app struct {
 	temporaryRules                   []profile.Mapping
 	mappingRev                       *ui.Signal[int]
 	fileRoutes                       map[string]remote.Target
+	loginRoutes                      map[remote.Target]remote.Target
 	filePool                         *remote.FilePool
 	sshConfigs                       []profile.Profile
 	sshConfigHops                    []profile.Profile
@@ -41,16 +42,15 @@ type app struct {
 	sshConfigFolded                  bool
 	recentExpanded                   *ui.Signal[bool]
 	queue                            *transfer.Manager
-	fileRev                          *ui.Signal[int]
+	fileRev, pendingTransfers        *ui.Signal[int]
 	stopQueueUI                      context.CancelFunc
 	uploadReviews                    int
 	readyReviews                     []uploadReview
 	fileErr                          error
 	shutdownDone                     chan struct{}
 	shutdownErr                      error
-	probing                          *ui.Signal[bool]
 	writing                          bool
-	testing                          context.CancelFunc
+	testing                          *probeRequest
 	search                           ui.Element
 	dir, dataDir                     string
 	data                             profile.Data
@@ -63,6 +63,7 @@ type app struct {
 	w                                *mygo.Window
 	closing                          bool
 	tabs                             []*tab
+	canvas                           ui.Element
 	current                          *ui.Signal[*tab]
 	revision, treeRev                *ui.Signal[int]
 	selectedRow                      *ui.Signal[treeRow]
@@ -70,9 +71,11 @@ type app struct {
 	theme                            *ui.Signal[*ui.Theme]
 	language, selected, query, quick *ui.Signal[string]
 	notice                           *ui.Signal[message]
+	warnings                         *ui.Signal[[]warning]
 	openMenus                        int
 	sidebar, modal                   *ui.Signal[bool]
 	dialogs                          []*dialog
+	tabbyDropBatch                   uint64
 	marked                           map[string]bool
 }
 
@@ -198,7 +201,7 @@ func (a *app) shutdown() {
 		a.stopMapping(id)
 	}
 	if a.testing != nil {
-		a.testing()
+		a.testing.cancel()
 	}
 	for _, t := range a.tabs {
 		a.dispose(t)

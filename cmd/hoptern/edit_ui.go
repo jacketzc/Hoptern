@@ -2,9 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -13,25 +12,48 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/jacketzc/Hoptern/internal/remote"
 )
 
+// An existing copy keeps the route hashed into its record and upload tasks.
+// Only a successful Remember can link it to a newer browser in this session.
+func (a *app) editForPath(t *tab, name string) (editIdentity, remote.Target) {
+	current := a.liveRoute(t.actual)
+	key := editKey(current, t.files.lease, name)
+	if a.edits.copies[key] != nil {
+		return key, current
+	}
+	for _, old := range a.previousRoutes(current) {
+		previous := editKey(old, t.files.lease, name)
+		if a.edits.copies[previous] != nil {
+			return previous, old
+		}
+	}
+	return key, current
+}
+
 func (a *app) startEdit(t *tab, e fileEntry, other bool) {
-	if a.edits == nil || !t.files.online || !a.currentRoute(t.actual) || !e.Mode().IsRegular() || !filePaths(true).ValidName(e.Name()) || e.path != path.Join(t.files.remote.dir, e.Name()) {
+	if !textCandidate(e.Name(), e.Mode()) {
+		a.textError(true)
 		return
 	}
-	key := editKey(t.actual, t.files.lease, e.path)
+	if a.edits == nil || !t.files.online || !a.fileLeaseOpen(t.files) || !a.currentRoute(t.actual) || !filePaths(true).ValidName(e.Name()) || e.path != path.Join(t.files.remote.dir, e.Name()) {
+		return
+	}
+	key, target := a.editForPath(t, e.path)
 	if c := a.edits.copies[key]; c != nil {
 		if c.record.Uploaded != "" {
-			c.activate(t.actual)
+			c.activate(target)
 			a.launchEdit(c, other)
 		}
 		return
 	}
 	dir := filepath.Join(a.edits.root, editHash(key))
 	c := &editCopy{dir: dir, busy: true}
-	c.activate(t.actual)
+	c.activate(target)
 	a.edits.copies[key] = c
-	ctx, client := t.files.ctx, t.files.lease.Client
+	f := t.files
+	ctx, client := f.ctx, f.lease.Client
 	a.jobs.Go(func() {
 		r, err := downloadEdit(ctx, client, dir, key, e)
 		a.post(func() {
@@ -39,12 +61,16 @@ func (a *app) startEdit(t *tab, e fileEntry, other bool) {
 				c.stop()
 				delete(a.edits.copies, key)
 				if ctx.Err() == nil {
+					if errors.Is(err, errNotText) {
+						a.textError(true)
+						return
+					}
 					a.notice.Set(failure(a.tr("无法创建编辑副本", "Cannot create edit copy") + " · " + fileText(err.Error())))
 				}
 				return
 			}
 			c.record, c.latest, c.busy = r, r.Original, false
-			if ctx.Err() != nil || c.ctx == nil || !a.currentRoute(t.actual) {
+			if ctx.Err() != nil || c.ctx == nil || !a.currentRoute(t.actual) || !a.fileLeaseOpen(f) {
 				c.stop()
 				return
 			}
@@ -58,6 +84,11 @@ func validEditor(exe string) bool {
 }
 
 func (a *app) launchEdit(c *editCopy, other bool) {
+	if !textCandidate(c.record.Remote, c.record.Mode) {
+		c.stop()
+		a.textError(true)
+		return
+	}
 	name, ctx := c.record.filename(c.dir), c.ctx
 	exe := a.data.Settings.Editor
 	opts := mygo.OpenDialogOptions{Parent: a.w, Title: a.tr("选择可信编辑程序", "Select a trusted editor executable")}
@@ -74,47 +105,38 @@ func (a *app) launchEdit(c *editCopy, other bool) {
 				exe = files[0]
 			}
 		}
-		if exe != "" && !validEditor(exe) {
-			err = os.ErrInvalid
-		}
-		if ctx.Err() != nil {
-			return
-		}
 		if err == nil {
-			var f *os.File
-			f, err = openLocalEntry(name, false)
-			if err == nil {
-				st, e := f.Stat()
-				f.Close()
-				if e != nil || !st.Mode().IsRegular() {
-					err = errStaleEntry
-				}
-			}
-		}
-		if err == nil && exe == "" {
-			err = mygo.Shell.OpenPath(name)
-		}
-		if err == nil && exe != "" {
-			// No shell, command line interpolation or remote arguments.
-			cmd := exec.Command(exe, name)
-			if err = cmd.Start(); err == nil {
-				go cmd.Wait()
-			}
+			err = launchText(ctx, exe, name)
 		}
 		if err != nil {
 			a.post(func() {
 				if ctx.Err() == nil {
-					a.editError(c, err)
+					if errors.Is(err, errNotText) {
+						c.stop()
+						a.textError(true)
+						return
+					}
+					a.editError(c, errors.New(a.tr("无法启动文本编辑器，请检查文件或选择可信编辑器。", "Cannot launch text editor. Check the file or select a trusted editor.")))
 				}
 			})
 		}
 	})
 }
 
+func (a *app) editRoutes(t *tab) map[string]remote.Target {
+	current := a.liveRoute(t.actual)
+	routes := map[string]remote.Target{editHash(current): current}
+	for _, old := range a.previousRoutes(current) {
+		routes[editHash(old)] = old
+	}
+	return routes
+}
+
 func (a *app) matchesEdit(t *tab, c *editCopy) bool {
 	f := t.files
-	return f.online && f.lease.Client != nil && a.currentRoute(t.actual) &&
-		editKey(t.actual, f.lease, c.record.Remote) == c.record.editIdentity
+	target, ok := a.editRoutes(t)[c.record.Route]
+	return ok && f.leaseOpen() && f.lease.Client != nil && a.currentRoute(t.actual) &&
+		editKey(target, f.lease, c.record.Remote) == c.record.editIdentity
 }
 
 func (a *app) editMenu(m *ui.Menu, t *tab) {
@@ -123,31 +145,31 @@ func (a *app) editMenu(m *ui.Menu, t *tab) {
 	}
 	m.Item(fmt.Sprintf(a.tr("未上传的编辑副本 · %d", "Pending edit copies · %d"), a.pendingEdits())).Disabled(true)
 	var copies []*editCopy
+	routes := a.editRoutes(t)
 	for key, c := range a.edits.copies {
-		if key.Route == editHash(t.actual) && c.record.Uploaded != "" {
+		if _, ok := routes[key.Route]; ok && c.record.Uploaded != "" {
 			copies = append(copies, c)
 		}
 	}
 	slices.SortFunc(copies, func(x, y *editCopy) int { return strings.Compare(x.record.Remote, y.record.Remote) })
 	for _, c := range copies {
+		target := routes[c.record.Route]
 		m.Submenu(fileText(c.record.Remote), func(sub *ui.Menu) {
-			matches := func() bool {
-				return a.matchesEdit(t, c)
-			}
-			sub.Item(a.tr("继续编辑", "Resume editing")).Disabled(!matches()).OnClick(func() {
-				if matches() {
-					c.activate(t.actual)
+			matches := a.matchesEdit(t, c)
+			sub.Item(a.tr("继续编辑", "Resume editing")).Disabled(!matches).OnClick(func() {
+				if a.matchesEdit(t, c) {
+					c.activate(target)
 					a.launchEdit(c, false)
 				}
 			})
-			sub.Item(a.tr("重新加载远程版本…", "Reload from server…")).Disabled(!matches() || c.taskID != "" || c.busy).OnClick(func() {
+			sub.Item(a.tr("重新加载远程版本…", "Reload from server…")).Disabled(!matches || c.taskID != "" || c.busy).OnClick(func() {
 				a.confirmReloadEdit(t, c)
 			})
-			sub.Item(a.tr("检查并另存到服务器…", "Review and save as on server…")).Disabled(!matches() || c.taskID != "" || c.busy).OnClick(func() {
-				if !matches() || c.taskID != "" || c.busy {
+			sub.Item(a.tr("检查并另存到服务器…", "Review and save as on server…")).Disabled(!matches || c.taskID != "" || c.busy).OnClick(func() {
+				if !a.matchesEdit(t, c) || c.taskID != "" || c.busy {
 					return
 				}
-				c.activate(t.actual)
+				c.activate(target)
 				c.last, c.offered, c.autoName = nil, "", ""
 				a.scanEdit(c)
 			})

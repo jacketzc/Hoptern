@@ -67,7 +67,10 @@ func (s *replacementConn) PosixRename(r *sftp.Request) error {
 		s.before()
 	}
 	if s.fail("reject") {
-		return os.ErrPermission
+		return sftp.ErrSSHFxPermissionDenied
+	}
+	if s.fail("failure") {
+		return sftp.ErrSSHFxFailure
 	}
 	if s.fail("disconnect") {
 		s.Close()
@@ -88,7 +91,7 @@ func (s *replacementConn) Filecmd(r *sftp.Request) error {
 	if r.Method == "Setstat" && r.AttrFlags().Permissions {
 		mode := r.Attributes().FileMode().Perm()
 		if mode == 0751 && s.fail("chmod") {
-			return os.ErrPermission
+			return sftp.ErrSSHFxPermissionDenied
 		}
 		s.modes.Store(r.Filepath, mode)
 		if mode == 0751 && s.chmod != nil {
@@ -200,7 +203,7 @@ func approveReplacement(t *testing.T, m *Manager, j Task, batch bool) {
 }
 
 func TestUploadReplacementRecovery(t *testing.T) {
-	for _, fault := range []string{"lost", "disconnect", "cleanup", "reject", "ambiguous"} {
+	for _, fault := range []string{"lost", "disconnect", "cleanup", "reject", "failure", "ambiguous"} {
 		t.Run(fault, func(t *testing.T) {
 			s, r, c := replacementFixture(t)
 			dir := t.TempDir()
@@ -232,9 +235,12 @@ func TestUploadReplacementRecovery(t *testing.T) {
 				if !j.ReplacementDone || j.State != Failed {
 					t.Fatal("cleanup failure not differentiated", j.State, j.Reason)
 				}
-			case "reject":
+			case "reject", "failure":
 				if j.ReplacementPending || j.State != Failed {
 					t.Fatal("server rejection not differentiated")
+				}
+				if (j.Reason == UploadDenied) != (fault == "reject") {
+					t.Fatal("only a definite permission refusal should offer another folder", j.Reason)
 				}
 			default:
 				if !j.ReplacementPending {
@@ -253,7 +259,7 @@ func TestUploadReplacementRecovery(t *testing.T) {
 				must(t, restored.Action(j.ID, "retry", "", false))
 			}
 			switch fault {
-			case "disconnect", "reject":
+			case "disconnect", "reject", "failure":
 				j = await(t, restored, 0, state(Conflict))
 				checkReplacement(t, c, r.Destination, "original")
 				if s.calls.Load() != 1 || j.InCommit {
@@ -356,6 +362,9 @@ func TestUploadReplacementChanges(t *testing.T) {
 				release()
 			}
 			got := await(t, m, 0, state(want))
+			if what == "chmod" && got.Reason != UploadDenied {
+				t.Fatal("staging permission refusal did not offer another folder", got.Reason)
+			}
 			if what == "symlink" && got.CanOverwrite {
 				t.Fatal("symlink eligible")
 			}

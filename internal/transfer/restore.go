@@ -1,6 +1,10 @@
 package transfer
 
-import "github.com/jacketzc/Hoptern/internal/remote"
+import (
+	"slices"
+
+	"github.com/jacketzc/Hoptern/internal/remote"
+)
 
 // RestoreTargets runs once before the UI starts. Match the entire original
 // route (including both credential versions) before restoring in-memory refs.
@@ -35,9 +39,16 @@ func (m *Manager) RestoreTargets(targets map[string]remote.Target) {
 	}
 }
 
+// An earlier version can only keep an already bound job. Redacted or
+// mismatched manifests still need an exact original route to be restored.
+func (j *job) rememberedRoute(current remote.Target, previous []remote.Target) bool {
+	return !j.mismatch && slices.Contains(previous, j.Target) &&
+		redact(j.Target) == redact(current) && fingerprint(j.Target) == j.Route
+}
+
 // Authorize binds a user action to one exact task. Unlike host reconnect,
 // this only reopens admission, leaving other disconnected tasks untouched.
-func (m *Manager) Authorize(id string, target remote.Target) bool {
+func (m *Manager) Authorize(id string, target remote.Target, remembered ...remote.Target) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closing {
@@ -45,7 +56,10 @@ func (m *Manager) Authorize(id string, target remote.Target) bool {
 	}
 	route := fingerprint(target)
 	for _, j := range m.jobs {
-		if j.ID == id && j.Route == route && !terminal(j.State) {
+		if j.ID != id || terminal(j.State) {
+			continue
+		}
+		if j.Route == route {
 			delete(m.blocked, target.ID)
 			for _, other := range m.jobs {
 				if other.Route == route {
@@ -55,6 +69,11 @@ func (m *Manager) Authorize(id string, target remote.Target) bool {
 			}
 			return true
 		}
+		if j.rememberedRoute(target, remembered) {
+			delete(m.blocked, target.ID)
+			return true
+		}
+		return false
 	}
 	return false
 }

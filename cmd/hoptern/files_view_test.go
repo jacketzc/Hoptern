@@ -21,9 +21,11 @@ func browserWindow(t *testing.T) (*app, *tab, *ui.Tester) {
 	w := ui.NewTester(func() {
 		a.c = ui.Current()
 		a.language = ui.NewSignal("en")
+		a.treeRev = ui.NewSignal(0)
 		a.modal = ui.NewSignal(false)
 		a.theme = ui.NewSignal[*ui.Theme](nil)
 		a.notice = ui.NewSignal(message{})
+		a.warnings = ui.NewSignalFunc([]warning(nil), nil)
 		tabView = &tab{failed: ui.NewSignal(false), state: ui.NewSignal("Connected")}
 		a.current = ui.NewSignal(tabView)
 		f := a.newFilePage(tabView)

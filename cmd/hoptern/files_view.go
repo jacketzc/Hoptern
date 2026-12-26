@@ -9,27 +9,56 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func (a *app) fileGap() float32 {
+	if a.islands.Get() {
+		return islandGap
+	}
+	return 1
+}
+
+func (a *app) styleFileSplit(split *ui.SplitElement) {
+	split.Style(s.Width(s.Fill), s.Background(border), s.When(a.islands.Get, s.Background(bar)))
+	ui.Effect(func() { split.Gap(a.fileGap()) })
+}
+
 func (a *app) fileView(t *tab) ui.Element {
-	f := t.files
-	return ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		ui.Row().Style(s.Height(32), s.NoShrink(true), s.PaddingX(8), s.Align(s.Center), s.Gap(6), s.Background(side)).Children(func() {
-			icon("server", 16)
-			ui.Text(endpoint(t.p)).Style(s.Grow(1), s.SingleLine(true))
-			ui.Button(a.tr("打开终端", "Open terminal")).OnClick(func() { a.fileTerminal(t, "") })
-			a.menuTool("ellipsis", a.tr("编辑副本", "Edit copies")).PopoverMenuButton(func(m *ui.Menu) { a.editMenu(m, t) }, a.menuOptions())
-			ui.Text(t.state).Style(s.SingleLine(true)).Tooltip(t.state)
-			ui.Show(t.failed, func() { tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.reconnectFiles(t) }) })
-		})
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.DynamicOn(f.maximized.Get, func(only *filePane) {
-				if only != nil {
-					a.filePaneView(t, only)
-					return
-				}
-				ui.SplitPercent(f.split, func() { a.filePaneView(t, f.local) }, func() { a.filePaneView(t, f.remote) }).Reset(50).Limits(ui.SplitLimits{FirstMin: 100, SecondMin: 100}).Style(s.Width(s.Fill), s.Height(s.Fill))
+	page := ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.When(a.islands.Get, s.Background(bar)))
+	size := page.Size()
+	return page.Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Background(side), s.Overflow(s.Clip),
+			s.When(a.islands.Get, s.Radius(islandRadius), s.MarginBottom(islandGap))).Children(func() {
+			ui.Row().Style(s.Height(32), s.NoShrink(true), s.PaddingX(8), s.Align(s.Center), s.Gap(6),
+				s.When(a.islands.Get, s.Height(42), s.PaddingX(10)),
+				s.When(func() bool { return size.Get().Height < 300 }, s.Height(28))).Children(func() {
+				icon("server", 16)
+				ui.Text(endpoint(t.p)).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				ui.Button(a.tr("打开终端", "Open terminal")).OnClick(func() { a.fileTerminal(t, "") })
+				a.menuTool("ellipsis", a.tr("编辑副本", "Edit copies")).PopoverMenuButton(func(m *ui.Menu) { a.editMenu(m, t) }, a.menuOptions())
+				ui.Text(t.state).Style(s.SingleLine(true)).Tooltip(t.state)
+				ui.Show(t.failed, func() { tool("refresh-cw", a.tr("重连", "Reconnect"), 16, func() { a.reconnectFiles(t) }) })
 			})
+			// Long drop notes scroll within the preview. Reserve both bars,
+			// gaps and a compact file pane below the confirmation actions.
+			preview := ui.NewScrollState()
+			ui.Column().TrackScroll(preview).Style(s.Width(s.Fill), s.Overflow(s.Scroll), s.MaxHeight(func() float32 {
+				return max(44, size.Get().Height-170)
+			})).Children(func() { a.uploadPreview(t, func() bool { return size.Get().Height < 270 || preview.MaxY() > 0 }) })
 		})
-		a.queuePanel(t)
+		a.transferQueue(t, false)
+	})
+}
+
+func (a *app) filePair(t *tab) {
+	f := t.files
+	ui.DynamicOn(f.maximized.Get, func(only *filePane) {
+		if only != nil {
+			a.filePaneView(t, only)
+			return
+		}
+		split := ui.SplitPercent(f.split, func() { a.filePaneView(t, f.local) }, func() { a.filePaneView(t, f.remote) }).
+			Reset(50).Limits(ui.SplitLimits{FirstMin: 100, SecondMin: 100})
+		split.Style(s.Height(s.Fill))
+		a.styleFileSplit(split)
 	})
 }
 
@@ -72,6 +101,15 @@ func (a *app) transferVerb(p *filePane) string {
 	return a.tr("上传 →", "Upload →")
 }
 
+// At maximum zoom keep a 28 DIP file row and 2 DIP drop border.
+// Compact tools use 28 DIP, headings 16, status and parent navigation
+// 14 each. At 44 DIP only navigation and the file row fit.
+type filePaneSize struct{ ui.Reader[ui.Size] }
+
+func (p filePaneSize) width() int      { return int(p.Get().Width) - 2 }
+func (p filePaneSize) compact() bool   { return p.Get().Height < 180 }
+func (p filePaneSize) hideTools() bool { return p.Get().Height < 88 }
+
 func (a *app) filePaneView(t *tab, p *filePane) {
 	title, action := a.tr("本地", "Local"), "upload"
 	if p.remote {
@@ -79,19 +117,31 @@ func (a *app) filePaneView(t *tab, p *filePane) {
 	}
 	verb := a.transferVerb(p)
 	send := func() { a.transferSelection(t, p) }
-	pane := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip))
+	islands := func() bool { return a.islands != nil && a.islands.Get() }
+	pane := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(bg),
+		s.When(islands, s.Background(side), s.Radius(islandRadius)))
 	a.fileDropTarget(pane, t, p, "")
-	size := pane.Size()
-	width := func() int { return int(size.Get().Width) - 2 }
-	pane.Children(func() {
-		ui.Row().Style(s.Height(36), s.NoShrink(true), s.Background(side), s.PaddingX(3), s.Align(s.Center)).Children(func() {
-			ui.Text(title).Style(s.Grow(1), s.SingleLine(true), s.FontWeight(s.Bold))
+	size := filePaneSize{pane.Size()}
+	// Share one row with the address at high zoom. Keep the same input
+	// and table mounted so their focus, selection and offsets survive.
+	width := func() int {
+		if size.compact() {
+			return size.width() / 2
+		}
+		return size.width()
+	}
+	controls := func() {
+		ui.Row().Style(s.Height(36), s.NoShrink(true), s.Background(side), s.PaddingX(3), s.Align(s.Center), s.When(islands, s.PaddingX(9)),
+			s.When(size.compact, s.Width(s.Percent(50)), s.MinWidth(56), s.Height(28), s.PaddingX(0))).Children(func() {
+			ui.Text(title).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Bold))
 			ui.Show(func() bool { return width() >= 340 }, func() {
 				tool("arrow-left", a.tr("后退", "Back"), 16, func() { a.fileHistory(t, p, -1) })
 				tool("arrow-right", a.tr("前进", "Forward"), 16, func() { a.fileHistory(t, p, 1) })
 			})
 			ui.Show(func() bool { return width() >= 190 }, func() {
-				tool("folder-open", a.tr("上级", "Parent"), 16, func() { a.readFiles(t, p, filePaths(p.remote).Dir(p.dir)) })
+				ui.Show(p.hasParent, func() {
+					tool("arrow-up", a.parentLabel(), 16, func() { a.fileParent(t, p) })
+				})
 				tool("refresh-cw", a.tr("刷新", "Refresh"), 16, func() { a.readFiles(t, p, p.dir) })
 			})
 			ui.Show(func() bool { return width() >= 300 }, func() {
@@ -101,26 +151,33 @@ func (a *app) filePaneView(t *tab, p *filePane) {
 				tool("square", a.tr("最大化或还原", "Maximize or restore"), 16, func() { t.files.togglePane(p) })
 			})
 			ui.Show(func() bool { return width() >= 270 }, func() { ui.Button(verb).OnClick(send) }, func() { tool(action, verb, 16, send) })
-			a.menuTool("ellipsis", a.tr("文件操作", "File actions")).PopoverMenuButton(func(m *ui.Menu) { a.fileMenu(m, t, p, width()) }, a.menuOptions())
+			a.menuTool("ellipsis", a.tr("文件操作", "File actions")).PopoverMenuButton(func(m *ui.Menu) { a.fileMenu(m, t, p, size.width()) }, a.menuOptions())
 		})
-		ui.Row().Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Gap(4), s.When(islands, s.PaddingX(7), s.PaddingBottom(3)),
+			s.When(size.compact, s.Width(0), s.Grow(1), s.Height(28), s.Padding(0))).Children(func() {
 			p.addressBox = ui.TextInput(p.address).OnSubmit(func() {
 				a.readFiles(t, p, p.address.Peek())
 				p.table.Focus()
 			}).Style(s.Width(0), s.MinWidth(0), s.Grow(1))
 			p.addressBox.OnShortcut(0, ui.KeyEscape, func() { p.address.Set(p.dir); p.table.Focus() })
-			ui.Show(func() bool { return width() >= 240 }, func() {
+			// fileFilter uses the dialog when there is no mounted input.
+			ui.Show(func() bool { return !size.hideTools() && size.width() >= 240 }, func() {
 				p.filterBox = ui.TextInput(p.filter).Placeholder(a.tr("筛选", "Filter")).Search().OnChange(func() { a.projectFiles(t, p) }).OnSubmit(func() { p.table.Focus() }).Style(s.Width(s.Percent(35)), s.MinWidth(0))
 				p.filterBox.OnShortcut(0, ui.KeyEscape, func() { p.filter.Set(""); a.projectFiles(t, p); p.table.Focus() })
 			})
 		})
-		a.fileTable(t, p, width)
+	}
+	pane.Children(func() {
+		ui.Column().Hidden(size.hideTools).Style(s.Width(s.Fill), s.NoShrink(true),
+			s.When(size.compact, s.Direction(s.Horizontal))).Children(controls)
+		a.fileTable(t, p, size)
 		ui.Text(func() string {
 			if msg := p.status.Get(); msg != "" {
 				return fileText(msg)
 			}
 			return fmt.Sprintf(a.tr("%d 项 · 已选 %d", "%d items · %d selected"), len(p.rows.Get()), p.selected.Len())
-		}).Style(s.Height(20), s.NoShrink(true), s.FontSize(12), s.SingleLine(true), s.PaddingX(6)).Tooltip(p.status)
+		}).Hidden(func() bool { return p.hasParent() && size.Get().Height < 58 }).Style(s.Height(20), s.NoShrink(true), s.FontSize(12), s.SingleLine(true), s.PaddingX(6), s.When(islands, s.PaddingX(9), s.Height(24)),
+			s.When(size.compact, s.Height(14), s.FontSize(11))).Tooltip(p.status)
 	})
 }
 
@@ -166,7 +223,7 @@ func (a *app) fileKeys(t *tab, e *ui.KeyEvent) bool {
 		case "refresh":
 			a.readFiles(t, p, p.dir)
 		case "parent":
-			a.readFiles(t, p, filePaths(p.remote).Dir(p.dir))
+			a.fileParent(t, p)
 		case "back":
 			a.fileHistory(t, p, -1)
 		case "forward":
@@ -177,6 +234,12 @@ func (a *app) fileKeys(t *tab, e *ui.KeyEvent) bool {
 			a.toggleHidden(t, p)
 		case "address":
 			p.addressBox.Focus()
+			// A hidden toolbar keeps its address input mounted but cannot take focus.
+			if !p.addressBox.FocusWithin() {
+				a.fileInput(a.tr("地址栏", "Address"), p.address.Peek(), func(dir string) {
+					a.readFiles(t, p, dir)
+				})
+			}
 		case "filter":
 			a.fileFilter(t, p)
 		case "delete", "rename", "properties", "mkdir", "move":
