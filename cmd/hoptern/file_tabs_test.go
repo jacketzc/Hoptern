@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -296,12 +297,18 @@ func TestServerSideCopy(t *testing.T) {
 	if err = os.WriteFile(src, content, 0600); err != nil {
 		t.Fatal(err)
 	}
-	st, err := s.Client.Lstat(src)
+	lease := transfer.Lease(s)
+	if runtime.GOOS == "windows" && !privateCopyModes(t, lease, peer.root, src) {
+		// Keep the real OpenSSH copy-data channel. Use the Windows fixture
+		// for POSIX metadata on the same temporary files.
+		lease.Client = browserSFTP(t, peer.root)
+	}
+	st, err := lease.Client.Lstat(src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	run := func() error {
-		return copyRemoteFiles(t.Context(), transfer.Lease(s), peer.root, dst, []fileEntry{{st, src}})
+		return copyRemoteFiles(t.Context(), lease, peer.root, dst, []fileEntry{{st, src}})
 	}
 	if err := run(); err != nil {
 		t.Fatal(err)
@@ -317,6 +324,44 @@ func TestServerSideCopy(t *testing.T) {
 	if err != nil || len(listing) != 1 {
 		t.Fatal("staged copy leaked")
 	}
+}
+
+// Some Windows OpenSSH builds advertise copy-data but cannot represent
+// private POSIX modes on NTFS. Probe independently of the copy under test.
+func privateCopyModes(t *testing.T, lease transfer.Lease, dir, src string) bool {
+	t.Helper()
+	dst := path.Join(dir, "mode-probe")
+	c := lease.Client
+	if err := c.Mkdir(dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Chmod(dst, 0700); err != nil {
+		t.Fatal(err)
+	}
+	info, err := c.Lstat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() == 0700 {
+		return true
+	}
+	t.Logf("native directory mode after chmod 0700: %04o", info.Mode().Perm())
+	st, err := c.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.CopyData = func(string, string, int64) error {
+		t.Fatal("copy-data started without private staging")
+		return nil
+	}
+	err = copyRemoteFiles(t.Context(), lease, dir, dst, []fileEntry{{st, src}})
+	if err == nil || err.Error() != "server copy staging is not private" {
+		t.Fatalf("expected refusal of non-private staging, got %v", err)
+	}
+	if _, err := os.Lstat(path.Join(dst, st.Name())); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("destination after refused copy: %v", err)
+	}
+	return false
 }
 
 func TestDisconnectFileTasks(t *testing.T) {
