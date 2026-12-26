@@ -142,6 +142,7 @@ func (a *app) importFiles(paths []string) {
 		}
 	}
 	ext := strings.ToLower(filepath.Ext(names[0]))
+	dropBatch := a.tabbyDropBatch
 	a.jobs.Go(func() {
 		var src importSource
 		var err error
@@ -158,8 +159,12 @@ func (a *app) importFiles(paths []string) {
 		case len(names) == 1 && (ext == ".yaml" || ext == ".yml"):
 			src, err = readTabby(names[0])
 			if err != nil {
-				// A tree drop has no chooser to keep open.
-				a.post(func() { a.showImportSource(mygo.Dialog.Open, a.tabbyError(err)) })
+				// Only failures belong to the chooser. Valid drops have independent previews.
+				a.post(func() {
+					if dropBatch == a.tabbyDropBatch {
+						a.showImportSource(mygo.Dialog.Open, a.tabbyError(err))
+					}
+				})
 				return
 			}
 		default:

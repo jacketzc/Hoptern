@@ -290,6 +290,64 @@ func TestImportTabbyRepeatedInvalidDrop(t *testing.T) {
 	a.jobs.Wait()
 }
 
+func TestImportTabbyLateDrop(t *testing.T) {
+	invalid := tabbyFile(t, "profiles: [")
+	valid := tabbyFile(t, tabbyFixture)
+	const problem = "Invalid or unsupported Tabby YAML"
+
+	t.Run("cancel and reopen", func(t *testing.T) {
+		a, w := jumpEditor(t)
+		// Queue both reads before the frame, with cancellation and reopening
+		// between their UI callbacks. Neither read sees the new chooser.
+		a.importFiles([]string{invalid})
+		a.jobs.Wait()
+		a.post(a.cancelForm)
+		a.post(func() { a.chooseImportSource(nil) })
+		a.importFiles([]string{invalid})
+		a.jobs.Wait()
+		w.Frame()
+		if len(a.dialogs) != 1 || !w.HasText("Choose Tabby configuration") || w.HasText(problem) || a.notice.Peek().text != "" {
+			t.Fatal("late drop contaminated the reopened chooser")
+		}
+	})
+
+	t.Run("successful selection", func(t *testing.T) {
+		a, w := jumpEditor(t)
+		release := make(chan struct{})
+		a.chooseImportSource(func(mygo.OpenDialogOptions) ([]string, error) {
+			<-release
+			return []string{valid}, nil
+		})
+		w.Frame()
+		clickTabby(t, w, "Choose Tabby configuration (.yaml, .yml)…")
+		// Post the picker success first, but start the drop before the UI
+		// processes that success and closes the chooser.
+		close(release)
+		a.jobs.Wait()
+		a.importFiles([]string{invalid})
+		a.jobs.Wait()
+		awaitTabby(t, w, "Tabby sessions")
+		a.jobs.Wait()
+		if len(a.dialogs) != 1 || w.HasText(problem) || a.notice.Peek().text != "" {
+			t.Fatal("late drop queued an error behind the successful preview")
+		}
+	})
+
+	t.Run("valid drop survives cancellation", func(t *testing.T) {
+		a, w := jumpEditor(t)
+		a.importFiles([]string{invalid})
+		a.jobs.Wait()
+		a.post(a.cancelForm)
+		a.importFiles([]string{valid})
+		a.jobs.Wait()
+		awaitTabby(t, w, "Tabby sessions")
+		a.jobs.Wait()
+		if len(a.dialogs) != 1 || w.HasText(problem) || a.writing {
+			t.Fatal("expected an independent valid preview")
+		}
+	})
+}
+
 func TestImportTabbyChooseLocalKey(t *testing.T) {
 	src, err := readTabby(tabbyFile(t, "profiles:\n  - type: ssh\n    options: {host: 127.0.0.1, user: tester, auth: publicKey, privateKeys: [/foreign/one, /foreign/two]}"))
 	if err != nil {

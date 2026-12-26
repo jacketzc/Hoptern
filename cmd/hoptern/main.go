@@ -75,6 +75,7 @@ type app struct {
 	openMenus                        int
 	sidebar, modal                   *ui.Signal[bool]
 	dialogs                          []*dialog
+	tabbyDropBatch                   uint64
 	marked                           map[string]bool
 }
 

@@ -64,6 +64,10 @@ func (a *app) dialogHost() {
 		d := a.dialogs[0]
 		a.dialogs[0] = nil
 		a.dialogs = a.dialogs[1:]
+		if d.tabbyProblem != nil {
+			// Both cancellation and successful selection retire pending drop errors.
+			a.tabbyDropBatch++
+		}
 		if d.cancel != nil {
 			d.cancel()
 		}
