@@ -27,7 +27,7 @@ func textExtension(name string) bool {
 	return false
 }
 
-// Scan the whole opened file, including bytes past the initial MIME sniff.
+// Scan the whole opened file and check for launcher headers after leading whitespace.
 // Bound reads to its original size and reject changes before handing it off.
 func checkTextContent(ctx context.Context, f *os.File) error {
 	st, err := f.Stat()
@@ -38,11 +38,11 @@ func checkTextContent(ctx context.Context, f *os.File) error {
 		return errNotText
 	}
 	r := bufio.NewReader(fileCopyReader{ctx, io.LimitReader(f, st.Size())})
-	prefix, _ := r.Peek(512)
-	header := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(string(prefix), "\ufeff")))
-	if strings.HasPrefix(header, "#!") || strings.HasPrefix(header, "[desktop entry]") || strings.HasPrefix(header, "[internetshortcut]") {
-		return errNotText
-	}
+	const shortcut = "[internetshortcut]"
+	// Keep only enough bytes to recognize the longest header, with room for
+	// the final UTF-8 rune. Leading whitespace never occupies this buffer.
+	var prefix [len(shortcut) + utf8.UTFMax - 1]byte
+	header := prefix[:0]
 	var n int64
 	for n < st.Size() {
 		ch, size, err := r.ReadRune()
@@ -52,7 +52,13 @@ func checkTextContent(ctx context.Context, f *os.File) error {
 		if ch == utf8.RuneError && size == 1 || unicode.IsControl(ch) && ch != '\n' && ch != '\r' && ch != '\t' {
 			return errNotText
 		}
+		if len(header) < len(shortcut) && !(len(header) == 0 && (unicode.IsSpace(ch) || n == 0 && ch == '\ufeff')) {
+			header = utf8.AppendRune(header, unicode.ToLower(ch))
+		}
 		n += int64(size)
+	}
+	if h := string(header); strings.HasPrefix(h, "#!") || strings.HasPrefix(h, "[desktop entry]") || strings.HasPrefix(h, shortcut) {
+		return errNotText
 	}
 	if err := ctx.Err(); err != nil {
 		return err
