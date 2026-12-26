@@ -27,7 +27,7 @@ func textExtension(name string) bool {
 	return false
 }
 
-// Scan the whole opened file and check for launcher headers after leading whitespace.
+// Reject launcher headers immediately and scan all remaining candidates to EOF.
 // Bound reads to its original size and reject changes before handing it off.
 func checkTextContent(ctx context.Context, f *os.File) error {
 	st, err := f.Stat()
@@ -54,11 +54,12 @@ func checkTextContent(ctx context.Context, f *os.File) error {
 		}
 		if len(header) < len(shortcut) && !(len(header) == 0 && (unicode.IsSpace(ch) || n == 0 && ch == '\ufeff')) {
 			header = utf8.AppendRune(header, unicode.ToLower(ch))
+			switch string(header) {
+			case "#!", "[desktop entry]", shortcut:
+				return errNotText
+			}
 		}
 		n += int64(size)
-	}
-	if h := string(header); strings.HasPrefix(h, "#!") || strings.HasPrefix(h, "[desktop entry]") || strings.HasPrefix(h, shortcut) {
-		return errNotText
 	}
 	if err := ctx.Err(); err != nil {
 		return err

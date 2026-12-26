@@ -2,11 +2,55 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestFileTextScanOffset(t *testing.T) {
+	// End each marker on a reader buffer boundary. Even one more ReadRune
+	// would fetch part of the trailing text and advance the file offset.
+	const boundary = 8192
+	tail := strings.Repeat("a", 64*1024)
+	for _, tc := range []struct {
+		name, marker string
+		want         error
+	}{
+		{"shebang", "#!", errNotText},
+		{"desktop entry", "[Desktop Entry]", errNotText},
+		{"shortcut", "[InternetShortcut]", errNotText},
+		{"ordinary text", "[InternetShortcuts]", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := filepath.Join(t.TempDir(), "input.txt")
+			content := strings.Repeat(" ", boundary-len(tc.marker)) + tc.marker + tail
+			if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err := checkTextContent(t.Context(), f); !errors.Is(err, tc.want) {
+				t.Fatalf("checkTextContent() = %v, want %v", err, tc.want)
+			}
+			offset, err := f.Seek(0, io.SeekCurrent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOffset := int64(boundary)
+			if tc.want == nil {
+				wantOffset = int64(len(content))
+			}
+			if offset != wantOffset {
+				t.Fatalf("read offset = %d, want %d", offset, wantOffset)
+			}
+		})
+	}
+}
 
 func TestFileTextLeadingWhitespace(t *testing.T) {
 	for _, tc := range []struct {
