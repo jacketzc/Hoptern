@@ -239,13 +239,16 @@ func (a *app) enqueueTyped(t *tab, upload bool, sources []string, destDir string
 }
 
 func (a *app) enqueueBatch(t *tab, batch []transfer.Request) bool {
+	if !a.fileLeaseOpen(t.files) {
+		return false
+	}
 	if err := a.queue.Enqueue(batch); err != nil {
 		a.notice.Set(failure(err.Error()))
 		return false
 	}
 	t.files.trackTransfers(a.queue.Snapshot())
 	bump(a.fileRev)
-	a.notice.Set(message{text: fmt.Sprintf(a.tr("已加入队列 · %d", "Queued · %d"), len(batch))})
+	a.notice.Set(message{text: fmt.Sprintf(a.tr("已加入队列 · %d", "Queued · %d"), len(batch)) + " · " + fileText(a.queueHost(t.actual))})
 	return true
 }
 

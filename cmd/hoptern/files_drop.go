@@ -99,9 +99,10 @@ func (a *app) fileDropTarget(el ui.Element, t *tab, p *filePane, folder string) 
 		// Capture the visible object by its full path. A later projection can
 		// put a different folder at the same row while Lstat is running.
 		dest, rev := p.dropDir(folder), p.rev
-		if !p.ready() || !f.online || dest == "" || len(sources) == 0 {
+		if !p.ready() || !f.online || dest == "" || len(sources) == 0 || !a.directUploadReady(t) {
 			return
 		}
+		ctx, lease := f.ctx, f.lease
 		// Native drops only supply paths. Snapshot their types before queue admission.
 		a.jobs.Go(func() {
 			dirs := make(map[string]bool, len(sources))
@@ -116,7 +117,8 @@ func (a *app) fileDropTarget(el ui.Element, t *tab, p *filePane, folder string) 
 				dirs[source] = info.IsDir()
 			}
 			a.post(func() {
-				if a.current.Peek() == t && t.files == f && p.rev == rev && p.ready() && f.online && p.dropDir(folder) == dest {
+				if a.current.Peek() == t && t.files == f && ctx.Err() == nil && f.lease.Client == lease.Client &&
+					f.lease.Done == lease.Done && p.rev == rev && p.ready() && f.online && p.dropDir(folder) == dest && a.directUploadReady(t) {
 					a.enqueueTyped(t, true, sources, dest, dirs)
 				}
 			})

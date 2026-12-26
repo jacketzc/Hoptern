@@ -425,11 +425,17 @@ func (a *app) transferSelection(t *tab, p *filePane) {
 	a.transferEntries(t, p, p.selectedEntries())
 }
 
-func (a *app) transferEntries(t *tab, p *filePane, entries []fileEntry) {
-	if !p.remote && t.files.upload.Peek() != nil {
-		a.notice.Set(failure(a.tr("请先确认或取消拖入的上传", "Confirm or cancel the dropped upload first")))
-		return
+// Direct transfers must not bypass the SSH drop preview, even if the
+// preview appeared while the OS drop handler was reading local metadata.
+func (a *app) directUploadReady(t *tab) bool {
+	if t.files.upload.Peek() != nil {
+		a.notice.Set(failure(a.tr("请先确认或取消拖入的上传", "Confirm or cancel the dropped upload first") + " · " + fileText(a.queueHost(t.actual))))
+		return false
 	}
+	return true
+}
+
+func (a *app) transferEntries(t *tab, p *filePane, entries []fileEntry) {
 	paths := make([]string, len(entries))
 	for i, e := range entries {
 		if !e.IsDir() && !e.Mode().IsRegular() {
@@ -454,6 +460,9 @@ func (a *app) sendFiles(t *tab, p *filePane, sources []string, dest string) {
 	f := t.files
 	if a.current.Peek() != t || !f.online || !f.other(p).ready() || dest == "" || len(sources) == 0 {
 		a.notice.Set(failure(a.tr("请连接后选择文件及目标目录", "Connect and select files and a destination")))
+		return
+	}
+	if !p.remote && !a.directUploadReady(t) {
 		return
 	}
 	dirs := make(map[string]bool, len(sources))

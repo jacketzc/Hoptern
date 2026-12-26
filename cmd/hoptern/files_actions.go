@@ -313,21 +313,20 @@ func (a *app) doubleClickFile(t *tab, p *filePane, e fileEntry, click fileClick)
 		a.openLocalText(t, e)
 	case !click.foldersReady:
 		a.notice.Set(failure(a.tr("请先确认两侧目录", "Confirm both folders first")))
-	case !a.clickLeaseOpen(click):
-		return
 	case p.remote || click.pending != nil:
-		// transferEntries also owns the pending-upload rejection and prompt.
 		a.transferEntries(t, p, []fileEntry{e})
 	default:
-		a.checkClickedUpload(t, p, e, click)
+		if a.fileLeaseOpen(t.files) {
+			a.checkClickedUpload(t, p, e, click)
+		}
 	}
 }
 
 // A closed lease can precede the UI's stopBrowser callback. The queue can
 // acquire a separate connection, so check the browser lease at admission.
-func (a *app) clickLeaseOpen(click fileClick) bool {
+func (a *app) fileLeaseOpen(f *filePage) bool {
 	select {
-	case <-click.done:
+	case <-f.lease.Done:
 		a.notice.Set(failure(a.tr("连接已断开，请重新连接", "Disconnected. Reconnect before transferring.")))
 		return false
 	default:
@@ -353,9 +352,7 @@ func (a *app) checkClickedUpload(t *tab, p *filePane, e fileEntry, click fileCli
 				a.notice.Set(failure(a.tr("来源文件已更改或不可用，请刷新后重新选择", "Source changed or unavailable. Refresh and select again.")))
 				return
 			}
-			if a.clickLeaseOpen(click) {
-				a.transferEntries(t, p, []fileEntry{e})
-			}
+			a.transferEntries(t, p, []fileEntry{e})
 		})
 	})
 }

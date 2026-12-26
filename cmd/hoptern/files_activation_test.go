@@ -273,6 +273,45 @@ func TestFilesClosedLease(t *testing.T) {
 			t.Errorf("admitted %s on a closed lease", name)
 		}
 	}
+	w.Key(0, ui.KeyEnter)
+	w.ClickAt(filePoint(t, w, "local.bin"))
+	w.Key(ui.Ctrl, ui.KeyEnter)
+	w.DropFiles(filePoint(t, w, "remote.bin"), filepath.Join(v.files.local.dir, "local.bin"))
+	a.jobs.Wait()
+	w.Frame()
+	if len(a.queue.Snapshot()) != 0 {
+		t.Fatal("keyboard or native drop admitted a transfer on a closed lease")
+	}
+}
+
+func TestFilesPendingDropAdmission(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		a, v, w := activationWindow(t)
+		f := v.files
+		file := filepath.Join(f.local.dir, "local.bin")
+		v.p.Host = "fixture.invalid"
+		a.data = a.data.With(v.p, false)
+		v.actual = destination(a.data, v.p)
+		if !late {
+			f.upload.Set(&sshUpload{})
+		}
+		if !w.DropFiles(filePoint(t, w, "remote.bin"), file) {
+			t.Fatal("drop missed remote pane")
+		}
+		if late {
+			f.upload.Set(&sshUpload{})
+		}
+		a.jobs.Wait()
+		w.Frame()
+		if !strings.Contains(a.notice.Peek().text, "fixture.invalid") {
+			t.Fatal("pending drop did not identify the connection")
+		}
+		a.sendFiles(v, f.local, []string{file}, f.remote.dir)
+		f.upload.Set(nil)
+		if len(a.queue.Snapshot()) != 0 {
+			t.Fatal("direct upload bypassed the preview")
+		}
+	}
 }
 
 func TestFilesDoubleClickReplacedSource(t *testing.T) {
@@ -390,6 +429,16 @@ func TestFilesManagedText(t *testing.T) {
 	awaitUpload(t, w, func() bool { return a.notice.Peek().text != "" })
 	if !strings.Contains(a.notice.Peek().text, "Use Download") || len(a.edits.copies) != 1 || a.edits.copies[key] != c {
 		t.Fatal("explicit edit replaced or launched a modified binary copy")
+	}
+	done := make(chan struct{})
+	f.lease.Done = done
+	close(done)
+	a.notice.Set(message{})
+	a.data.Settings.DoubleClickEdit = true
+	w.ClickCount(pos, 1)
+	w.ClickCount(pos, 2)
+	if !strings.Contains(a.notice.Peek().text, "Disconnected") {
+		t.Fatal("closed lease did not block opening an existing copy")
 	}
 }
 

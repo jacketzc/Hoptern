@@ -37,7 +37,7 @@ func (a *app) startEdit(t *tab, e fileEntry, other bool) {
 		a.textError(true)
 		return
 	}
-	if a.edits == nil || !t.files.online || !a.currentRoute(t.actual) || !filePaths(true).ValidName(e.Name()) || e.path != path.Join(t.files.remote.dir, e.Name()) {
+	if a.edits == nil || !t.files.online || !a.fileLeaseOpen(t.files) || !a.currentRoute(t.actual) || !filePaths(true).ValidName(e.Name()) || e.path != path.Join(t.files.remote.dir, e.Name()) {
 		return
 	}
 	key, target := a.editForPath(t, e.path)
@@ -52,7 +52,8 @@ func (a *app) startEdit(t *tab, e fileEntry, other bool) {
 	c := &editCopy{dir: dir, busy: true}
 	c.activate(target)
 	a.edits.copies[key] = c
-	ctx, client := t.files.ctx, t.files.lease.Client
+	f := t.files
+	ctx, client := f.ctx, f.lease.Client
 	a.jobs.Go(func() {
 		r, err := downloadEdit(ctx, client, dir, key, e)
 		a.post(func() {
@@ -69,7 +70,7 @@ func (a *app) startEdit(t *tab, e fileEntry, other bool) {
 				return
 			}
 			c.record, c.latest, c.busy = r, r.Original, false
-			if ctx.Err() != nil || c.ctx == nil || !a.currentRoute(t.actual) {
+			if ctx.Err() != nil || c.ctx == nil || !a.currentRoute(t.actual) || !a.fileLeaseOpen(f) {
 				c.stop()
 				return
 			}
