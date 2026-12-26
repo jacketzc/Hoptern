@@ -87,11 +87,19 @@ func (a *app) feedback() {
 				return a.tr("关闭提示", "Dismiss notification")
 			}
 			// Replacing the button cancels any pointer or Space press it owns.
-			// Enter activates on key-down, so ignore repeats on its successor.
+			// Enter activates on key-down. Let the window own the rest of
+			// the press even if focus moves back to the terminal.
 			ui.DynamicOn(current.Get, func(shown *message) {
 				ui.ButtonBase().Label(label).Tooltip(label).Style(s.Width(26), s.Height(26), s.NoShrink(true), s.Radius(controlRadius),
 					s.TextColor(muted), s.Cursor(s.CursorPointer), s.Hover(s.Background(selected)), s.Focused(s.Background(selected))).
-					OnKey(func(e ui.KeyEvent) bool { return e.Key == ui.KeyEnter && e.Repeat }).
+					OnKey(func(e ui.KeyEvent) bool {
+						if e.Key == ui.KeyEnter && e.Mods == 0 && !e.Repeat {
+							key := enterFor(e.Key, e.Code)
+							a.terminalEnter.held |= key
+							a.terminalEnter.text = key
+						}
+						return e.Key == ui.KeyEnter && e.Repeat
+					}).
 					OnClick(func() { dismiss(shown) }).Children(func() { icon("x", 16) })
 			})
 		})

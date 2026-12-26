@@ -330,6 +330,42 @@ func TestFeedbackEnterRepeat(t *testing.T) {
 	}
 }
 
+func TestFeedbackHeldEnterAcrossFocus(t *testing.T) {
+	a, w := terminalFixture(t)
+	p := attachProbe(t, a, w, false, nil)
+	p.term.Feed([]byte("\x1b[>11u")) // Report releases as well as presses.
+	w.Key(0, ui.KeyEnter)
+	control := p.delta(t)
+	if control == "" {
+		t.Fatal("missing Enter control")
+	}
+	a.notice.Set(message{text: "Temporary"})
+	w.Frame()
+	if err := w.Focus("Dismiss notification"); err != nil {
+		t.Fatal(err)
+	}
+	w.KeyPress(0, ui.KeyEnter)
+	if w.HasText("Temporary") {
+		t.Fatal("Enter did not dismiss the notice on press")
+	}
+	if err := w.Focus("Terminal"); err != nil {
+		t.Fatal(err)
+	}
+	w.KeyRepeat(0, ui.KeyEnter)
+	a.notice.Set(message{text: "Replacement"})
+	w.Frame()
+	w.KeyRepeat(0, ui.KeyEnter)
+	w.Type("\r")
+	w.KeyRelease(0, ui.KeyEnter)
+	if p.delta(t) != "" {
+		t.Fatal("held dismissal Enter reached the terminal")
+	}
+	w.Key(0, ui.KeyEnter)
+	if p.delta(t) != control || !w.Focused("Terminal") || !w.HasText("Replacement") {
+		t.Fatal("independent Enter or replacement notice changed")
+	}
+}
+
 func TestFeedbackFileWarnings(t *testing.T) {
 	a, w := fixtureWindow(t)
 	for _, id := range []string{"one", "two", "two"} {
