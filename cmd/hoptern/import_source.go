@@ -73,8 +73,18 @@ func (a *app) chooseImportSource(open func(mygo.OpenDialogOptions) ([]string, er
 }
 
 func (a *app) showImportSource(open func(mygo.OpenDialogOptions) ([]string, error), tabbyProblem string) {
+	// Overlapping tree drops can fail while the chooser is open or queued.
+	// Update its inline message without rebuilding the focused controls.
+	if tabbyProblem != "" {
+		for _, d := range a.dialogs {
+			if d.tabbyProblem != nil {
+				d.tabbyProblem.Set(tabbyProblem)
+				return
+			}
+		}
+	}
 	page := ui.NewSignal(0)
-	owner := &dialog{form: true, compact: true}
+	owner := &dialog{form: true, compact: true, tabbyProblem: ui.NewSignal(tabbyProblem)}
 	owner.build = func() {
 		a.formHeader(a.tr("导入", "Import"), "download", page, a.tr("选择来源", "Choose source"))
 		formPages(page, func(int) {
@@ -109,7 +119,7 @@ func (a *app) showImportSource(open func(mygo.OpenDialogOptions) ([]string, erro
 			formButton(a.tr("选择 Xshell 会话目录…", "Choose Xshell Sessions folder…"), func() {
 				pick(mygo.OpenDialogOptions{Title: a.tr("选择 Xshell 会话目录", "Select an Xshell Sessions folder"), Directory: true})
 			})
-			a.tabbySources(owner, open, tabbyProblem)
+			a.tabbySources(owner, open)
 		})
 		formFooter(a.cancelButton)
 	}

@@ -237,6 +237,59 @@ func TestImportTabbyInvalidFiles(t *testing.T) {
 	}
 }
 
+func TestImportTabbyRepeatedInvalidDrop(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("APPDATA", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	if err := os.Mkdir(filepath.Join(root, "tabby"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "tabby", "config.yaml"), []byte(tabbyFixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, w := jumpEditor(t)
+	path := tabbyFile(t, "profiles: [")
+	const problem = "Invalid or unsupported Tabby YAML"
+	dropTwice := func() {
+		t.Helper()
+		for range 2 {
+			a.importFiles([]string{path})
+		}
+		// Deliver both read results before interacting with the chooser.
+		a.jobs.Wait()
+		awaitTabby(t, w, problem)
+		if len(a.dialogs) != 1 || a.notice.Peek().text != "" || !w.HasText("Choose configuration file…") {
+			t.Fatalf("expected one inline error, got %d dialogs", len(a.dialogs))
+		}
+	}
+	dropTwice()
+	clickTabby(t, w, "Cancel")
+	w.Frame()
+	if a.modal.Peek() || len(a.dialogs) != 0 || w.HasText(problem) {
+		t.Fatal("one cancellation did not dismiss the failed drops")
+	}
+
+	dropTwice()
+	owner := a.dialogs[0]
+	const local = "Open local Tabby configuration"
+	if err := w.Focus(local); err != nil {
+		t.Fatal(err)
+	}
+	// Another failure arriving after focus moved must reuse the mounted chooser.
+	a.importFiles([]string{tabbyFile(t, "")})
+	a.jobs.Wait()
+	w.Frame()
+	if len(a.dialogs) != 1 || a.dialogs[0] != owner || !w.Focused(local) || !w.HasText("configuration is empty") || w.HasText(problem) {
+		t.Fatal("late drop failed to update the focused chooser in place")
+	}
+	w.Key(0, ui.KeyEnter)
+	awaitTabby(t, w, "Tabby sessions")
+	if len(a.dialogs) != 1 || w.HasText("configuration is empty") || a.writing || len(a.data.Profiles) != 0 {
+		t.Fatal("retry did not produce a single clean preview")
+	}
+	a.jobs.Wait()
+}
+
 func TestImportTabbyChooseLocalKey(t *testing.T) {
 	src, err := readTabby(tabbyFile(t, "profiles:\n  - type: ssh\n    options: {host: 127.0.0.1, user: tester, auth: publicKey, privateKeys: [/foreign/one, /foreign/two]}"))
 	if err != nil {

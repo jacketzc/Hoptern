@@ -30,8 +30,8 @@ func (src importSource) sessionSource() string {
 	return ""
 }
 
-func (a *app) tabbySources(owner *dialog, open func(mygo.OpenDialogOptions) ([]string, error), initial string) {
-	problem := ui.NewSignal(initial)
+func (a *app) tabbySources(owner *dialog, open func(mygo.OpenDialogOptions) ([]string, error)) {
+	problem := owner.tabbyProblem
 	busy := false
 	// Keep the chooser (and its focus owner) mounted until we have a
 	// valid preview. A cancelled native picker leaves the last error intact.

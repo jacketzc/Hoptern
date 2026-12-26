@@ -15,6 +15,7 @@ type dialog struct {
 	buttonsOnly  bool
 	form         bool
 	compact      bool
+	tabbyProblem *ui.Signal[string]
 	restore      *tab
 	ctx          context.Context
 	build        func()
